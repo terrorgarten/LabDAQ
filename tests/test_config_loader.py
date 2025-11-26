@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from src.core.config.loader import load_system_config
+
+
+def test_load_system_config(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+        read:
+          mode: single
+          rate_hz: 1
+    csv_sink:
+      enabled: true
+      directory: data
+    ui:
+      enabled: false
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    cfg = load_system_config(file_path)
+    assert cfg.devices[0].id == "dev1"
+    assert cfg.signals[0].device == "dev1"
+
+
+def test_signal_references_unknown_device(tmp_path: Path) -> None:
+    content = """
+    devices: []
+    signals:
+      - id: sig1
+        device: missing
+        channel: ch1
+        unit: V
+    csv_sink:
+      enabled: true
+      directory: data
+    ui:
+      enabled: false
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        load_system_config(file_path)

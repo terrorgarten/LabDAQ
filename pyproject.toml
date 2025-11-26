@@ -14,6 +14,8 @@ authors = [
 ]
 dependencies = [
     "numpy>=1.26",
+    "pyyaml>=6.0",
+    "pyvisa>=1.14",
 ]
 
 [project.optional-dependencies]

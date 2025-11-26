@@ -65,31 +65,28 @@ def test_discover_driver_cls_prefers_hint():
     assert isinstance(drv, MockDmm6500)
 
 
-def test_build_read_plan_single_and_buffered():
+def test_configure_channels_single_and_buffered():
     sess = MockSession("MOCK_DMM6500::SIM")
     dev = MockDmm6500("dev1", sess)
 
     single_settings = ReadSettings(
         mode=ReadMode.SINGLE,
         rate_hz=10.0,
-        batch_size=10,  # should be overridden to 1 for SINGLE
+        batch_size=10,
         options={},
     )
-    plan_single = dev.build_read_plan("ch1", single_settings)
-    assert plan_single.settings.mode is ReadMode.SINGLE
-    assert plan_single.settings.batch_size == 1
-    assert plan_single.settings.rate_hz == 10.0
-
     buffered_settings = ReadSettings(
         mode=ReadMode.BUFFERED,
         rate_hz=100.0,
         batch_size=50,
         options={},
     )
-    plan_buf = dev.build_read_plan("ch1", buffered_settings)
-    assert plan_buf.settings.mode is ReadMode.BUFFERED
-    assert plan_buf.settings.batch_size == 50
-    assert plan_buf.settings.rate_hz == 100.0
+
+    dev.configure_channels({"ch1": single_settings})
+    assert dev._channel_settings["ch1"].batch_size == 1
+
+    dev.configure_channels({"ch1": buffered_settings})
+    assert dev._channel_settings["ch1"].batch_size == 50
 
 
 def test_start_acquisition_and_read_single_and_buffered_shapes():
@@ -102,25 +99,24 @@ def test_start_acquisition_and_read_single_and_buffered_shapes():
         batch_size=10,
         options={},
     )
-    plan_single = dev.build_read_plan("ch1", single_settings)
-
     buffered_settings = ReadSettings(
         mode=ReadMode.BUFFERED,
         rate_hz=100.0,
         batch_size=32,
         options={},
     )
-    plan_buf = dev.build_read_plan("ch1", buffered_settings)
 
-    # start_acquisition should not fail for mock
+    dev.configure_channels({"ch1": single_settings})
     dev.start_acquisition()
-
-    batch_single = dev.read_batch(plan_single)
+    chunks_single = dev.read()
+    batch_single = chunks_single["ch1"]
     assert batch_single.values.shape == (1,)
     assert batch_single.dt is None
     assert batch_single.meta.get("mode") == "single"
 
-    batch_buf = dev.read_batch(plan_buf)
+    dev.configure_channels({"ch1": buffered_settings})
+    dev.start_acquisition()
+    batch_buf = dev.read()["ch1"]
     assert batch_buf.values.shape == (32,)
     assert batch_buf.dt == pytest.approx(0.01, rel=1e-2)
     assert batch_buf.meta.get("mode") == "buffered"
@@ -136,12 +132,12 @@ def test_read_batch_time_monotonic_in_single_mode():
         batch_size=1,
         options={},
     )
-    plan = dev.build_read_plan("ch1", settings)
+    dev.configure_channels({"ch1": settings})
     dev.start_acquisition()
 
-    b1 = dev.read_batch(plan)
+    b1 = dev.read()["ch1"]
     time.sleep(0.05)
-    b2 = dev.read_batch(plan)
+    b2 = dev.read()["ch1"]
 
     assert b2.t0 > b1.t0
     assert b1.values.shape == (1,)

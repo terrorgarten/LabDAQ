@@ -1,3 +1,84 @@
+from __future__ import annotations
 
-import pydantic
+from pathlib import Path
+from typing import Any, Literal
 
+import yaml
+from pydantic import BaseModel, Field, RootModel, model_validator
+
+from src.core.models import ReadMode, ReadSettings
+
+
+class DeviceConfig(BaseModel):
+    id: str
+    resource: str
+    driver_hint: str | None = None
+
+
+class SignalReadConfig(BaseModel):
+    mode: Literal["single", "buffered"] = "single"
+    rate_hz: float = 1.0
+    batch_size: int = 1
+    options: dict[str, Any] = Field(default_factory=dict)
+
+    def to_read_settings(self) -> ReadSettings:
+        return ReadSettings(
+            mode=ReadMode(self.mode),
+            rate_hz=self.rate_hz,
+            batch_size=self.batch_size,
+            options=self.options,
+        )
+
+
+class PluginConfig(BaseModel):
+    type: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class SignalConfig(BaseModel):
+    id: str
+    device: str
+    channel: str
+    unit: str
+    read: SignalReadConfig = Field(default_factory=SignalReadConfig)
+    plugins: list[PluginConfig] = Field(default_factory=list)
+
+
+class CsvSinkConfig(BaseModel):
+    enabled: bool = True
+    directory: str = "data"
+
+
+class UiConfig(BaseModel):
+    enabled: bool = False
+    endpoint: str | None = None
+    topic_prefix: str = "ui."
+
+
+class PluginsConfig(BaseModel):
+    search_path: list[str] = Field(default_factory=list)
+
+
+class SystemConfig(BaseModel):
+    devices: list[DeviceConfig]
+    signals: list[SignalConfig]
+    csv_sink: CsvSinkConfig = Field(default_factory=CsvSinkConfig)
+    ui: UiConfig = Field(default_factory=UiConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+
+    @model_validator(mode="after")
+    def validate_references(self) -> "SystemConfig":
+        device_ids = {d.id for d in self.devices}
+        for signal in self.signals:
+            if signal.device not in device_ids:
+                msg = f"Signal {signal.id} references unknown device {signal.device}"
+                raise ValueError(msg)
+        return self
+
+
+class SystemConfigFile(RootModel[SystemConfig]):
+    @classmethod
+    def load(cls, path: str | Path) -> SystemConfig:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = yaml.safe_load(fh)
+        return SystemConfig.model_validate(raw)

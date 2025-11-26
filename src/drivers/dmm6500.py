@@ -197,7 +197,16 @@ class Dmm6500Driver(BaseReadDevice):
         values = self._parse_buffer(raw)
         now = time.time()
         dt = 1.0 / settings.rate_hz if settings.rate_hz else None
-        t0 = now - (len(values) - 1) * dt if dt is not None and len(values) else now
+        if not values:
+            return {"ch1": SampleChunk(
+                signal_id="",
+                t0=now,
+                dt=None,
+                values=np.asarray([], dtype=float),
+                mode=ReadMode.BUFFERED,
+                meta={"mode": "buffered", "empty": True},
+            )}
+        t0 = now - (len(values) - 1) * dt if dt is not None else now
         chunk = SampleChunk(
             signal_id="",
             t0=t0,

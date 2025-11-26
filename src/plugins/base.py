@@ -2,21 +2,15 @@ from abc import abstractmethod, ABC
 
 from src.core.models import SampleChunk
 
+
 class BaseSignalPlugin(ABC):
     """Base class for signal processing plugins."""
 
     @abstractmethod
     def process(self, sample_chunk: SampleChunk) -> SampleChunk:
-        """Process the input signal.
-
-        Args:
-            signal: The input signal to be processed.
-
-        Returns:
-            The processed signal.
-            :param sample_chunk:
-        """
+        """Process the input sample chunk and return the transformed chunk."""
         ...
+
 
 class PluginChain:
     """Chain multiple signal processing plugins together."""
@@ -29,12 +23,8 @@ class PluginChain:
         return [plugin.__class__.__name__ for plugin in self.plugins]
 
     def process(self, sample_chunk: SampleChunk) -> SampleChunk:
-        """Process the input signal through the chain of plugins.
-
-        Args:
-            signal: The input signal to be processed.
-
-        Returns:
-            The processed signal.
-            :param sample_chunk:
-        """
+        """Process the input chunk through the plugin chain sequentially."""
+        chunk = sample_chunk
+        for plugin in self.plugins:
+            chunk = plugin.process(chunk)
+        return chunk

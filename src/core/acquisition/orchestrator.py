@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import threading
+from typing import Dict, List, Optional
+
+import pyvisa
+
+from src.core.acquisition.discovery import build_channel_settings, discover_devices
+from src.core.acquisition.worker import DeviceWorker, SignalMapping
+from src.core.bus.base import AbstractBus
+from src.core.config.models import SystemConfig
+from src.drivers.base import BaseReadDevice
+from src.plugins.base import BaseSignalPlugin, PluginChain
+
+
+class AcquisitionOrchestrator:
+    def __init__(
+        self,
+        config: SystemConfig,
+        bus: AbstractBus,
+        resource_manager: Optional[pyvisa.ResourceManager] = None,
+    ) -> None:
+        self.config = config
+        self.bus = bus
+        self._workers: List[DeviceWorker] = []
+        self._stop_event = threading.Event()
+        self._visa_rm = resource_manager
+        self._devices: Dict[str, BaseReadDevice] = {}
+        self._owns_rm = resource_manager is None
+
+    def start(self) -> None:
+        if self._visa_rm is None:
+            self._visa_rm = pyvisa.ResourceManager()
+
+        self._devices = discover_devices(self._visa_rm, self.config.devices)
+        channel_settings = build_channel_settings(self.config.signals)
+
+        for device_id, driver in self._devices.items():
+            settings = channel_settings.get(device_id, {})
+            if not settings:
+                continue
+            driver.configure_channels(settings)
+            signal_mappings = self._build_signal_mappings(device_id)
+            worker = DeviceWorker(
+                device=driver,
+                signal_mappings=signal_mappings,
+                bus=self.bus,
+                stop_event=self._stop_event,
+            )
+            worker.start()
+            self._workers.append(worker)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        for worker in self._workers:
+            worker.join(timeout=2.0)
+        self._workers.clear()
+        for driver in self._devices.values():
+            driver.shutdown()
+        self._devices.clear()
+        if self._visa_rm and self._owns_rm:
+            try:
+                self._visa_rm.close()
+            except Exception:
+                pass
+        self._visa_rm = None
+
+    def _build_signal_mappings(self, device_id: str) -> List[SignalMapping]:
+        mappings: List[SignalMapping] = []
+        for signal in self.config.signals:
+            if signal.device != device_id:
+                continue
+            plugin_chain = PluginChain(self._instantiate_plugins(signal.plugins))
+            mappings.append((signal.id, signal.channel, plugin_chain))
+        return mappings
+
+    def _instantiate_plugins(self, plugin_configs) -> List[BaseSignalPlugin]:
+        # Placeholder: actual plugin instantiation/loading will come later.
+        return []
