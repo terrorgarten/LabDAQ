@@ -64,7 +64,7 @@ class DeviceScanner:
                         idn = "unknown ID"
                     logger.error("No driver matched %s (%s)", resource, idn)
                     session.close()
-                    return []
+                    continue
                 channels = driver.list_channels()
                 devices.append(
                     ScannedDevice(

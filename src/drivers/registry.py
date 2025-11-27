@@ -70,5 +70,8 @@ def create_driver_for_session(
 
 def _ensure_default_drivers() -> None:
     """Import default drivers once to populate registry."""
-    if not any(cls.__module__ == "src.drivers.daq6510" for cls in _DRIVER_REGISTRY):
+    modules = {cls.__module__ for cls in _DRIVER_REGISTRY}
+    if "src.drivers.daq6510" not in modules:
         from . import daq6510  # noqa: F401
+    if "src.drivers.dmm7510" not in modules:
+        from . import dmm7510  # noqa: F401
