@@ -43,6 +43,7 @@ class Dmm7510Driver(BaseReadDevice):
         self._sample_rate: float | None = None
         self._sample_count: int | None = None
         self._log_prefix = f"[{self.id}]"
+        self._buffer_name = "defbuffer1"
 
     @classmethod
     def detect(cls, session: InstrumentSession) -> bool:
@@ -110,41 +111,64 @@ class Dmm7510Driver(BaseReadDevice):
     def start_acquisition(self) -> None:
         if not self._channel_settings or self._mode is None:
             raise RuntimeError("No channels configured")
-        self._write("*RST")
-        self._write("*CLS")
+
+        # 1. Initialize logic fixed to remove TSP commands
+        self._initialize_instrument()
+
         if self._mode == ReadMode.BUFFERED:
-            self._configure_digitizing()
-            self._write("INIT")
+            self._configure_buffered_mode()
         else:
             self._apply_standard_config()
-            self._write("FORM:ELEM READ")
+            self._write(":FORM:ELEM READ")
+
+    def _initialize_instrument(self) -> None:
+        # FIX: Removed 'ABORT' and 'SCRIPT:STOP' which cause -113 in SCPI mode
+        # Only use standard SCPI abort
+        try:
+            self._write(":ABOR")
+            time.sleep(0.05)
+        except Exception:
+            logger.debug("%s init command failed", self._log_prefix)
+
+        self._write("*RST")
+        self._write("*CLS")
+        time.sleep(0.2)
 
     def _apply_standard_config(self) -> None:
         cfg = self._config
         func = cfg["func"]
         rng = cfg["range"]
-        self._write(f"SENS:FUNC '{func}'")
+        self._write(f":SENS:FUNC '{func}'")
         if rng == "AUTO":
-            self._write(f"SENS:{func}:RANG:AUTO ON")
+            self._write(f":SENS:{func}:RANG:AUTO ON")
         else:
-            self._write(f"SENS:{func}:RANG {rng}")
-        self._write(f"SENS:{func}:NPLC {cfg['nplc']}")
-        self._write(f"SENS:{func}:AZER {cfg['autozero']}")
-        self._write(f"SENS:{func}:DIG {cfg['digits']}")
+            self._write(f":SENS:{func}:RANG {rng}")
+        self._write(f":SENS:{func}:NPLC {cfg['nplc']}")
+        self._write(f":SENS:{func}:AZER {cfg['autozero']}")
+        self._write(f":SENS:{func}:DIG {cfg['digits']}")
 
-    def _configure_digitizing(self) -> None:
+    def _configure_buffered_mode(self) -> None:
         cfg = self._config
-        func = cfg["func"]
-        sample_rate = cfg["sample_rate"]
         sample_count = cfg["sample_count"]
-        self._write("TRAC:CLE")
-        self._write(f"TRAC:POIN {sample_count}")
-        digi = self._config.get("digitizing_func", "VOLT")
-        self._write(f"SENS:DIG:FUNC '{digi}'")
-        self._write(f"SENS:DIG:COUN {sample_count}")
-        self._write(f"SENS:DIG:SRAT {sample_rate}")
-        self._write("TRAC:FEED SENS")
-        self._write("TRAC:FEED:CONT NEV")
+        # Ensure we don't divide by zero
+        rate = max(self._channel_settings["ch1"].rate_hz, 1e-6)
+        interval = 1.0 / rate
+
+        self._apply_standard_config()
+
+        # Clear buffer
+        self._write(f":TRAC:CLE '{self._buffer_name}'")
+        self._write(f":TRAC:POIN {sample_count},'{self._buffer_name}'")
+        self._write(":TRAC:FEED SENS")
+        self._write(":TRAC:FEED:CONT NEXT")
+
+        # FIX: Use the 'SimpleLoop' macro.
+        # This is the correct way to set up N samples at T interval on DMM7510.
+        # Syntax: :TRIG:LOAD "SimpleLoop", <count>, <delay>, <buffer>
+        self._write(f':TRIG:LOAD "SimpleLoop", {sample_count}, {interval}, "{self._buffer_name}"')
+
+        # Start the trigger model
+        self._write(":INIT")
 
     def read(self) -> Dict[str, SampleChunk]:
         if self._mode == ReadMode.BUFFERED:
@@ -152,7 +176,7 @@ class Dmm7510Driver(BaseReadDevice):
         return self._read_single()
 
     def _read_single(self) -> Dict[str, SampleChunk]:
-        resp = self._query("READ?")
+        resp = self._query(":READ?")
         value = self._parse_value(resp)
         chunk = SampleChunk(
             signal_id="",
@@ -165,15 +189,37 @@ class Dmm7510Driver(BaseReadDevice):
         return {"ch1": chunk}
 
     def _read_buffered(self) -> Dict[str, SampleChunk]:
+        # Poll the number of readings actually in the buffer
         try:
-            resp = self._query("SENS:DIG:DATA?")
+            resp = self._query(f":TRAC:ACT? '{self._buffer_name}'")
+            points = int(float(resp)) # float cast handles cases like 1.00E+01
         except Exception:
             return {}
+
+        # If buffer isn't full yet (based on batch_size), return empty and wait for next poll
+        if points < self._sample_count:
+            return {}
+
+        # Buffer is full, read data
+        resp = self._query(
+            f":TRAC:DATA? 1, {self._sample_count}, '{self._buffer_name}'"
+        )
         values = self._parse_list(resp)
+
         if not values:
             return {}
+
+        # Clear buffer to reset indices
+        self._write(f":TRAC:CLE '{self._buffer_name}'")
+
+        # FIX: Re-Arm the trigger model for the NEXT batch
+        # The SimpleLoop stops (goes to IDLE) after count is reached.
+        # We must restart it to keep measuring.
+        self._write(":INIT")
+
         dt = 1.0 / (self._sample_rate or self._channel_settings["ch1"].rate_hz)
         t0 = time.time() - len(values) * dt
+
         chunk = SampleChunk(
             signal_id="",
             t0=t0,
@@ -186,7 +232,7 @@ class Dmm7510Driver(BaseReadDevice):
 
     def stop_acquisition(self) -> None:
         try:
-            self._write("ABOR")
+            self._write(":ABOR")
         except Exception:
             logger.debug("%s ABOR failed", self._log_prefix)
 
@@ -207,12 +253,11 @@ class Dmm7510Driver(BaseReadDevice):
         return values
 
     def _write(self, cmd: str) -> None:
-        logger.debug("%s >> %s", self._log_prefix, cmd)
+        logger.info("%s >> %s", self._log_prefix, cmd)
         self.session.write(cmd)
 
     def _query(self, cmd: str) -> str:
-        logger.debug("%s ?? %s", self._log_prefix, cmd)
+        logger.info("%s ?? %s", self._log_prefix, cmd)
         resp = self.session.query(cmd)
-        logger.debug("%s << %s", self._log_prefix, resp)
+        logger.info("%s << %s", self._log_prefix, resp)
         return resp
-

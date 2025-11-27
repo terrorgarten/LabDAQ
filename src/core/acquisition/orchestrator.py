@@ -11,6 +11,7 @@ from src.core.acquisition.worker import DeviceWorker, SignalMapping
 from src.core.bus.base import AbstractBus
 from src.core.config.models import SystemConfig
 from src.core.sinks.base import BaseSink
+from src.core.sinks.csv_sink import CsvSink
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin, PluginChain
 
@@ -56,6 +57,17 @@ class AcquisitionOrchestrator:
             worker.start()
             self._workers.append(worker)
 
+        if not self._sinks:
+            cfg = self.config.csv_sink
+            if cfg.enabled:
+                self._sinks.append(
+                    CsvSink(
+                        directory=cfg.directory,
+                        filename=cfg.filename,
+                        flush_every=cfg.flush_every,
+                        topic_prefix=cfg.topic_prefix,
+                    )
+                )
         for sink in self._sinks:
             try:
                 sink.attach(self.bus)

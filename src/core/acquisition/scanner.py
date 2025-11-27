@@ -113,7 +113,13 @@ class DeviceScanner:
         config = {
             "devices": [d.model_dump() for d in devices_cfg],
             "signals": signals_cfg,
-            "csv_sink": {"enabled": True, "directory": "data"},
+            "csv_sink": {
+                "enabled": True,
+                "directory": "data",
+                "filename": "labdaq.csv",
+                "flush_every": 100,
+                "topic_prefix": "data.",
+            },
             "ui": {"enabled": False},
             "plugins": {"search_path": []},
         }

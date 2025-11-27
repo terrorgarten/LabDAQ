@@ -47,6 +47,9 @@ class SignalConfig(BaseModel):
 class CsvSinkConfig(BaseModel):
     enabled: bool = True
     directory: str = "data"
+    filename: str = "labdaq.csv"
+    flush_every: int = Field(default=50, ge=1)
+    topic_prefix: str = "data."
 
 
 class UiConfig(BaseModel):

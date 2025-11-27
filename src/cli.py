@@ -9,7 +9,6 @@ from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
-from src.core.sinks.log_sink import LogSink
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -18,8 +17,7 @@ logging.basicConfig(level=logging.INFO)
 def run_acquisition(config_path: Path) -> None:
     cfg = load_system_config(config_path)
     bus = LocalBus()
-    sinks = [LogSink()]
-    orchestrator = AcquisitionOrchestrator(cfg, bus, sinks=sinks)
+    orchestrator = AcquisitionOrchestrator(cfg, bus)
     try:
         orchestrator.start()
         logging.info("Acquisition started. Press Ctrl+C to stop.")

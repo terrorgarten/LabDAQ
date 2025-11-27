@@ -60,7 +60,7 @@ def test_configure_single(session: MockSession) -> None:
     )
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
-    assert "SENS:FUNC 'VOLT:DC'" in session.writes
+    assert ":SENS:FUNC 'VOLT:DC'" in session.writes
 
 
 def test_read_single(session: MockSession) -> None:
@@ -71,7 +71,7 @@ def test_read_single(session: MockSession) -> None:
         batch_size=1,
         options={},
     )
-    session.responses["READ?"] = ["1.23"]
+    session.responses[":READ?"] = ["1.23"]
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
     chunk = driver.read()["ch1"]
@@ -87,7 +87,8 @@ def test_buffered_config_and_read(session: MockSession) -> None:
         batch_size=4,
         options={"sample_rate": 2000.0},
     )
-    session.responses["SENS:DIG:DATA?"] = ["1,2,3,4"]
+    session.responses[":TRAC:ACT? 'DEFBUFFER1'"] = ["4"]
+    session.responses[":TRAC:DATA? 1, 4, 'DEFBUFFER1'"] = ["1,2,3,4"]
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
     chunk = driver.read()["ch1"]
