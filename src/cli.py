@@ -2,20 +2,24 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from pathlib import Path
 
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
+from src.core.sinks.log_sink import LogSink
 
+logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
 
 
 def run_acquisition(config_path: Path) -> None:
     cfg = load_system_config(config_path)
     bus = LocalBus()
-    orchestrator = AcquisitionOrchestrator(cfg, bus)
+    sinks = [LogSink()]
+    orchestrator = AcquisitionOrchestrator(cfg, bus, sinks=sinks)
     try:
         orchestrator.start()
         logging.info("Acquisition started. Press Ctrl+C to stop.")
@@ -23,6 +27,8 @@ def run_acquisition(config_path: Path) -> None:
             pass
     except KeyboardInterrupt:
         logging.info("Stopping acquisition...")
+    except Exception as exc:
+        logger.exception("Acquisition failed: %s", exc)
     finally:
         orchestrator.stop()
         bus.close()
@@ -30,6 +36,10 @@ def run_acquisition(config_path: Path) -> None:
 
 def scan_resources(output_path: Path) -> None:
     scanner = DeviceScanner()
+    resources = scanner.list_resources()
+    if not resources:
+        logging.info("No VISA resources found; nothing to scaffold.")
+        return
     scanner.scaffold_config(output_path)
     logging.info("Device scaffold written to %s", output_path)
 
@@ -60,4 +70,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

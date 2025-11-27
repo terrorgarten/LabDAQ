@@ -1,0 +1,55 @@
+# Example system configuration for LabDAQ
+# This file documents the core sections and illustrates typical values.
+
+# List of physical devices (one per VISA resource)
+devices:
+  - id: dmm1                  # Logical name referenced by signals
+    resource: TCPIP0::192.168.0.10::INSTR
+    driver_hint: dmm6500      # Optional hint to speed up driver selection
+
+  - id: scanner1
+    resource: GPIB0::5::INSTR
+    driver_hint: daq6510
+
+# Signals describe logical data streams mapped to device channels
+signals:
+  - id: voltage_ch1
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: buffered          # "single" for on-demand, "buffered" for batch
+      rate_hz: 10.0
+      batch_size: 16
+      options:
+        range: 10
+        nplc: 1.0
+    plugins: []               # Will hold signal-level processing steps
+
+  - id: temp_probe_101
+    device: scanner1
+    channel: "101"
+    unit: C
+    read:
+      mode: single
+      rate_hz: 1.0
+      batch_size: 1
+      options:
+        measurement_type: TEMP
+    plugins: []
+
+# CSV sink configuration (passive subscriber)
+csv_sink:
+  enabled: true
+  directory: data            # Relative or absolute path for CSV output
+
+# UI sink / publisher configuration (future use)
+ui:
+  enabled: false
+  endpoint: null
+  topic_prefix: ui.
+
+# Plugin subsystem configuration (future dynamic loading)
+plugins:
+  search_path: []            # Additional directories to scan for plugins
+

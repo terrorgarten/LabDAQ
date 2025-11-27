@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+import logging
 import pyvisa
 
 from .base import InstrumentSession
+
+logger = logging.getLogger(__name__)
 
 
 class VisaSession(InstrumentSession):
@@ -31,16 +34,16 @@ class VisaSession(InstrumentSession):
         # Best-effort default configuration
         try:
             self._inst.timeout = timeout_ms
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to set timeout for %s: %s", resource_name, exc)
         try:
             self._inst.chunk_size = chunk_size
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to set chunk size for %s: %s", resource_name, exc)
         try:
             self._inst.encoding = encoding
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to set encoding for %s: %s", resource_name, exc)
 
     @property
     def resource_name(self) -> str:
@@ -61,12 +64,13 @@ class VisaSession(InstrumentSession):
     def close(self) -> None:
         try:
             self._inst.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to close VISA session %s: %s", self._resource_name, exc)
 
     # Convenience helper for ID query
     def ask_idn(self) -> str:
         try:
             return self.query("*IDN?")
-        except Exception:
+        except Exception as exc:
+            logger.error("Failed to query *IDN? for %s: %s", self._resource_name, exc)
             return ""

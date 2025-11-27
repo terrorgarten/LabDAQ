@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pyvisa
 import yaml
 
 from src.core.config.models import DeviceConfig
+from src.drivers.registry import create_driver_for_session
+from src.drivers.session.visa_session import VisaSession
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ScannedDevice:
+    resource: str
+    driver_name: Optional[str]
+    driver_hint: Optional[str]
+    channels: List[str]
 
 
 class DeviceScanner:
@@ -14,37 +28,100 @@ class DeviceScanner:
         self._rm = pyvisa.ResourceManager()
 
     def list_resources(self) -> List[str]:
-        return list(self._rm.list_resources())
+        try:
+            resources = list(self._rm.list_resources())
+        except Exception as exc:
+            logger.error("Failed to list VISA resources: %s", exc)
+            return []
+        return resources
 
     def identify(self, resource: str) -> Dict[str, Any]:
-        from src.drivers.session.visa_session import VisaSession
-
         session = VisaSession(resource, rm=self._rm)
         try:
             idn = session.query("*IDN?")
         except Exception as exc:  # pragma: no cover - depends on hardware
             session.close()
             raise RuntimeError(f"Failed to query {resource}: {exc}")
-        session.close()
+        finally:
+            session.close()
         return {"resource": resource, "idn": idn.strip()}
 
-    def scaffold_config(self, path: str | Path) -> None:
+    def scan(self) -> List[ScannedDevice]:
+        devices: List[ScannedDevice] = []
         resources = self.list_resources()
-        devices: List[DeviceConfig] = []
-        for idx, resource in enumerate(resources, start=1):
+        for resource in resources:
             try:
-                info = self.identify(resource)
-            except Exception:
+                session = VisaSession(resource, rm=self._rm)
+            except Exception as exc:
+                logger.warning("Unable to open session for %s: %s", resource, exc)
                 continue
-            devices.append(DeviceConfig(id=f"dev{idx}", resource=resource, driver_hint=None))
+            try:
+                driver = create_driver_for_session(device_id=resource, session=session)
+                if driver is None:
+                    try:
+                        idn = session.query("*IDN?").strip()
+                    except Exception:
+                        idn = "unknown ID"
+                    logger.error("No driver matched %s (%s)", resource, idn)
+                    session.close()
+                    return []
+                channels = driver.list_channels()
+                devices.append(
+                    ScannedDevice(
+                        resource=resource,
+                        driver_name=driver.__class__.__name__,
+                        driver_hint=driver.__class__.__name__.lower(),
+                        channels=channels,
+                    )
+                )
+            except Exception as exc:
+                logger.warning("Failed to scan %s: %s", resource, exc)
+            finally:
+                session.close()
+        return devices
+
+    def scaffold_config(self, path: str | Path) -> List[ScannedDevice]:
+        scanned = self.scan()
+        devices_cfg: List[DeviceConfig] = []
+        signals_cfg: List[Dict[str, Any]] = []
+        for idx, device in enumerate(scanned, start=1):
+            dev_id = f"dev{idx}"
+            devices_cfg.append(
+                DeviceConfig(
+                    id=dev_id,
+                    resource=device.resource,
+                    driver_hint=device.driver_hint,
+                )
+            )
+            for channel in device.channels:
+                signals_cfg.append(
+                    {
+                        "id": f"{dev_id}_{channel}",
+                        "device": dev_id,
+                        "channel": channel,
+                        "unit": "",
+                        "read": {
+                            "mode": "single",
+                            "rate_hz": 1.0,
+                            "batch_size": 1,
+                            "options": {},
+                        },
+                        "plugins": [],
+                    }
+                )
 
         config = {
-            "devices": [d.model_dump() for d in devices],
-            "signals": [],
+            "devices": [d.model_dump() for d in devices_cfg],
+            "signals": signals_cfg,
             "csv_sink": {"enabled": True, "directory": "data"},
             "ui": {"enabled": False},
             "plugins": {"search_path": []},
         }
 
         path = Path(path)
-        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        if scanned:
+            path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+            logger.info("Scaffold written to %s with %d devices", path, len(scanned))
+        else:
+            logger.info("No devices discovered; scaffold not written")
+        return scanned

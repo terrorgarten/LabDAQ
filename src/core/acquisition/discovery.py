@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import Path
+import logging
 from typing import Dict, Iterable
 
 import pyvisa
@@ -10,6 +10,8 @@ from src.core.models import ReadSettings
 from src.drivers.base import BaseReadDevice
 from src.drivers.registry import create_driver_for_session
 from src.drivers.session.visa_session import VisaSession
+
+logger = logging.getLogger(__name__)
 
 
 class DeviceDiscoveryError(RuntimeError):
@@ -22,7 +24,12 @@ def discover_devices(
 ) -> Dict[str, BaseReadDevice]:
     devices: Dict[str, BaseReadDevice] = {}
     for dev_cfg in device_configs:
+        logger.info("Connecting to %s (%s)", dev_cfg.id, dev_cfg.resource)
         session = VisaSession(dev_cfg.resource, rm=resource_manager)
+        try:
+            idn = session.query("*IDN?").strip()
+        except Exception:
+            idn = ""
         driver = create_driver_for_session(
             device_id=dev_cfg.id,
             session=session,
@@ -30,7 +37,8 @@ def discover_devices(
         )
         if driver is None:
             session.close()
-            raise DeviceDiscoveryError(f"No driver matched device {dev_cfg.id}")
+            msg = f"No driver matched device {dev_cfg.id} ({idn or 'unknown ID'})"
+            raise DeviceDiscoveryError(msg)
         devices[dev_cfg.id] = driver
     return devices
 
@@ -47,4 +55,3 @@ def build_channel_settings(signals: Iterable[SignalConfig]) -> Dict[str, Dict[st
             )
         per_device[sig_cfg.channel] = settings
     return result
-

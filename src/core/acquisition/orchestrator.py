@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Dict, List, Optional
 
@@ -9,8 +10,11 @@ from src.core.acquisition.discovery import build_channel_settings, discover_devi
 from src.core.acquisition.worker import DeviceWorker, SignalMapping
 from src.core.bus.base import AbstractBus
 from src.core.config.models import SystemConfig
+from src.core.sinks.base import BaseSink
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin, PluginChain
+
+logger = logging.getLogger(__name__)
 
 
 class AcquisitionOrchestrator:
@@ -19,6 +23,7 @@ class AcquisitionOrchestrator:
         config: SystemConfig,
         bus: AbstractBus,
         resource_manager: Optional[pyvisa.ResourceManager] = None,
+        sinks: Optional[List[BaseSink]] = None,
     ) -> None:
         self.config = config
         self.bus = bus
@@ -27,6 +32,7 @@ class AcquisitionOrchestrator:
         self._visa_rm = resource_manager
         self._devices: Dict[str, BaseReadDevice] = {}
         self._owns_rm = resource_manager is None
+        self._sinks = sinks or []
 
     def start(self) -> None:
         if self._visa_rm is None:
@@ -50,8 +56,19 @@ class AcquisitionOrchestrator:
             worker.start()
             self._workers.append(worker)
 
+        for sink in self._sinks:
+            try:
+                sink.attach(self.bus)
+            except Exception as exc:
+                logger.exception("Failed to attach sink %s", sink)
+
     def stop(self) -> None:
         self._stop_event.set()
+        for sink in self._sinks:
+            try:
+                sink.detach()
+            except Exception:
+                logger.exception("Failed to detach sink %s", sink)
         for worker in self._workers:
             worker.join(timeout=2.0)
         self._workers.clear()

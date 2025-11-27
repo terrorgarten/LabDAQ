@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Dict, Iterable, List, Tuple
@@ -10,6 +11,8 @@ from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin, PluginChain
 
 SignalMapping = Tuple[str, str, PluginChain]  # (signal_id, channel_id, plugin chain)
+
+logger = logging.getLogger(__name__)
 
 
 class DeviceWorker(threading.Thread):
@@ -29,15 +32,32 @@ class DeviceWorker(threading.Thread):
         self.poll_interval = poll_interval
 
     def run(self) -> None:
-        self.device.start_acquisition()
+        logger.info("Worker starting for device %s", self.device.id)
+        try:
+            self.device.start_acquisition()
+        except Exception as exc:
+            logger.exception("Failed to start acquisition for %s: %s", self.device.id, exc)
+            return
         try:
             while not self.stop_event.is_set():
-                chunks = self.device.read()
-                self._publish(chunks)
+                try:
+                    chunks = self.device.read()
+                    self._publish(chunks)
+                except Exception as exc:
+                    logger.exception("Read loop error for %s: %s", self.device.id, exc)
+                    time.sleep(0.1)
+                    continue
                 time.sleep(self.poll_interval)
         finally:
-            self.device.stop_acquisition()
-            self.device.shutdown()
+            try:
+                self.device.stop_acquisition()
+            except Exception:
+                logger.exception("Failed to stop acquisition for %s", self.device.id)
+            try:
+                self.device.shutdown()
+            except Exception:
+                logger.exception("Failed to shutdown device %s", self.device.id)
+            logger.info("Worker stopped for device %s", self.device.id)
 
     def _publish(self, chunks: Dict[str, SampleChunk]) -> None:
         for signal_id, channel_id, plugin_chain in self.signal_mappings:
@@ -45,6 +65,8 @@ class DeviceWorker(threading.Thread):
             if chunk is None or chunk.values.size == 0:
                 continue
             chunk.signal_id = signal_id
-            processed = plugin_chain.process(chunk)
-            self.bus.publish(f"data.{signal_id}", processed)
-
+            try:
+                processed = plugin_chain.process(chunk)
+                self.bus.publish(f"data.{signal_id}", processed)
+            except Exception as exc:
+                logger.exception("Plugin/bus failure for %s: %s", signal_id, exc)

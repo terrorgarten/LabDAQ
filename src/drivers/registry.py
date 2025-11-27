@@ -2,7 +2,6 @@ from typing import List, Type, Optional
 
 from src.drivers.base import BaseReadDevice, InstrumentSession
 
-
 _DRIVER_REGISTRY: List[Type[BaseReadDevice]] = []
 
 
@@ -30,6 +29,7 @@ def discover_driver_cls(
     - Otherwise, try all registered drivers in registration order.
     - Each driver's detect(session) is called; the first that returns True is used.
     """
+    _ensure_default_drivers()
     candidates = iter_registered_drivers()
     if driver_hint:
         hint = driver_hint.lower()
@@ -66,3 +66,9 @@ def create_driver_for_session(
     if driver_cls is None:
         return None
     return driver_cls(device_id, session)
+
+
+def _ensure_default_drivers() -> None:
+    """Import default drivers once to populate registry."""
+    if not any(cls.__module__ == "src.drivers.daq6510" for cls in _DRIVER_REGISTRY):
+        from . import daq6510  # noqa: F401
