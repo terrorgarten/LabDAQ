@@ -4,18 +4,20 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: add experimental dmm7510 device driver">
-      <change afterPath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" afterDir="false" />
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: fix DMM7150 driver; add csv sink">
+      <change afterPath="$PROJECT_DIR$/docs/EXCEPTION_HANDLING.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/src/drivers/session/exceptions.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/tests/drivers/test_session_exceptions.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/copilotDiffState.xml" beforeDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/cli.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/cli.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/discovery.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/discovery.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/acquisition/scanner.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/scanner.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/bus/base.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/bus/base.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/drivers/dmm7510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm7510.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm7510.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm7510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/session/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/session/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/session/visa_session.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/session/visa_session.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/system.scaffold.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/system.scaffold.yaml" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -26,6 +28,7 @@
     <option name="RECENT_TEMPLATES">
       <list>
         <option value="Python Script" />
+        <option value="Jupyter Notebook" />
       </list>
     </option>
   </component>
@@ -109,7 +112,7 @@
       <workItem from="1764064133323" duration="5346000" />
       <workItem from="1764079839951" duration="2613000" />
       <workItem from="1764083445814" duration="9252000" />
-      <workItem from="1764149454551" duration="34943000" />
+      <workItem from="1764149454551" duration="51818000" />
     </task>
     <task id="LOCAL-00001" summary="initial commit">
       <option name="closed" value="true" />
@@ -143,7 +146,15 @@
       <option name="project" value="LOCAL" />
       <updated>1764253768259</updated>
     </task>
-    <option name="localTasksCounter" value="5" />
+    <task id="LOCAL-00005" summary="feat: fix DMM7150 driver; add csv sink">
+      <option name="closed" value="true" />
+      <created>1764264609024</created>
+      <option name="number" value="00005" />
+      <option name="presentableId" value="LOCAL-00005" />
+      <option name="project" value="LOCAL" />
+      <updated>1764264609024</updated>
+    </task>
+    <option name="localTasksCounter" value="6" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -154,7 +165,8 @@
     <MESSAGE value="feat: initial implementation of partial core functionality" />
     <MESSAGE value="feat: preparation for initial testing" />
     <MESSAGE value="feat: add experimental dmm7510 device driver" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat: add experimental dmm7510 device driver" />
+    <MESSAGE value="feat: fix DMM7150 driver; add csv sink" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat: fix DMM7150 driver; add csv sink" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

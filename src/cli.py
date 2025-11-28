@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
+from src.core.acquisition.discovery import DeviceDiscoveryError
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
@@ -15,21 +16,41 @@ logging.basicConfig(level=logging.INFO)
 
 
 def run_acquisition(config_path: Path) -> None:
-    cfg = load_system_config(config_path)
+    try:
+        cfg = load_system_config(config_path)
+    except FileNotFoundError:
+        logger.error("Configuration file not found: %s", config_path)
+        sys.exit(1)
+    except Exception as exc:
+        logger.error("Failed to load configuration: %s", exc)
+        sys.exit(1)
+
     bus = LocalBus()
     orchestrator = AcquisitionOrchestrator(cfg, bus)
+
     try:
         orchestrator.start()
-        logging.info("Acquisition started. Press Ctrl+C to stop.")
+        logger.info("Acquisition started. Press Ctrl+C to stop.")
         while True:
             pass
+    except DeviceDiscoveryError as exc:
+        logger.error("Device discovery failed: %s", exc)
+        sys.exit(1)
     except KeyboardInterrupt:
-        logging.info("Stopping acquisition...")
+        logger.info("Stopping acquisition...")
     except Exception as exc:
-        logger.exception("Acquisition failed: %s", exc)
+        logger.error("Acquisition failed: %s", exc)
+        logger.debug("Full traceback:", exc_info=True)
+        sys.exit(1)
     finally:
-        orchestrator.stop()
-        bus.close()
+        try:
+            orchestrator.stop()
+        except Exception as exc:
+            logger.error("Error during shutdown: %s", exc)
+        try:
+            bus.close()
+        except Exception as exc:
+            logger.error("Error closing bus: %s", exc)
 
 
 def scan_resources(output_path: Path) -> None:

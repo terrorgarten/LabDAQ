@@ -4,8 +4,16 @@ from typing import Any, Optional
 
 import logging
 import pyvisa
+from pyvisa.errors import VisaIOError
 
 from .base import InstrumentSession
+from .exceptions import (
+    SessionConnectionError,
+    SessionCommunicationError,
+    SessionConfigurationError,
+    SessionNotFoundError,
+    SessionTimeoutError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,17 +29,33 @@ class VisaSession(InstrumentSession):
             chunk_size: int = 102400,
             encoding: str = "ascii",
     ):
-        """
-        resource_name: VISA resource string, e.g. "TCPIP0::...::INSTR"
-        rm: optional existing ResourceManager; if None, a default one is created.
-        """
         if rm is None:
             rm = pyvisa.ResourceManager()
         self._rm = rm
         self._resource_name = resource_name
-        self._inst = rm.open_resource(resource_name)
 
-        # Best-effort default configuration
+        try:
+            self._inst = rm.open_resource(resource_name)
+        except VisaIOError as exc:
+            if exc.error_code == pyvisa.constants.StatusCode.error_resource_not_found:
+                raise SessionNotFoundError(
+                    f"Device not found at '{resource_name}'. "
+                    f"Please verify the device is connected and the resource address is correct."
+                ) from exc
+            elif exc.error_code == pyvisa.constants.StatusCode.error_timeout:
+                raise SessionTimeoutError(
+                    f"Timeout while connecting to '{resource_name}'. "
+                    f"Device may be unresponsive or the address may be incorrect."
+                ) from exc
+            else:
+                raise SessionConnectionError(
+                    f"Failed to connect to '{resource_name}': {exc}"
+                ) from exc
+        except Exception as exc:
+            raise SessionConnectionError(
+                f"Unexpected error connecting to '{resource_name}': {exc}"
+            ) from exc
+
         try:
             self._inst.timeout = timeout_ms
         except Exception as exc:
@@ -50,16 +74,72 @@ class VisaSession(InstrumentSession):
         return self._resource_name
 
     def write(self, cmd: str) -> None:
-        self._inst.write(cmd)
+        try:
+            self._inst.write(cmd)
+        except VisaIOError as exc:
+            if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
+                raise SessionTimeoutError(
+                    f"Timeout writing command to '{self._resource_name}'"
+                ) from exc
+            else:
+                raise SessionCommunicationError(
+                    f"Failed to write to '{self._resource_name}': {exc}"
+                ) from exc
+        except Exception as exc:
+            raise SessionCommunicationError(
+                f"Unexpected error writing to '{self._resource_name}': {exc}"
+            ) from exc
 
     def read(self) -> str:
-        return str(self._inst.read())
+        try:
+            return str(self._inst.read())
+        except VisaIOError as exc:
+            if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
+                raise SessionTimeoutError(
+                    f"Timeout reading from '{self._resource_name}'"
+                ) from exc
+            else:
+                raise SessionCommunicationError(
+                    f"Failed to read from '{self._resource_name}': {exc}"
+                ) from exc
+        except Exception as exc:
+            raise SessionCommunicationError(
+                f"Unexpected error reading from '{self._resource_name}': {exc}"
+            ) from exc
 
     def query(self, cmd: str) -> str:
-        return str(self._inst.query(cmd))
+        try:
+            return str(self._inst.query(cmd))
+        except VisaIOError as exc:
+            if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
+                raise SessionTimeoutError(
+                    f"Timeout querying '{self._resource_name}' with command '{cmd}'"
+                ) from exc
+            else:
+                raise SessionCommunicationError(
+                    f"Failed to query '{self._resource_name}': {exc}"
+                ) from exc
+        except Exception as exc:
+            raise SessionCommunicationError(
+                f"Unexpected error querying '{self._resource_name}': {exc}"
+            ) from exc
 
     def query_binary_values(self, cmd: str, **kwargs: Any):
-        return self._inst.query_binary_values(cmd, **kwargs)
+        try:
+            return self._inst.query_binary_values(cmd, **kwargs)
+        except VisaIOError as exc:
+            if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
+                raise SessionTimeoutError(
+                    f"Timeout querying binary values from '{self._resource_name}'"
+                ) from exc
+            else:
+                raise SessionCommunicationError(
+                    f"Failed to query binary values from '{self._resource_name}': {exc}"
+                ) from exc
+        except Exception as exc:
+            raise SessionCommunicationError(
+                f"Unexpected error querying binary values from '{self._resource_name}': {exc}"
+            ) from exc
 
     def close(self) -> None:
         try:

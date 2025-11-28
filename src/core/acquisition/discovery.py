@@ -10,6 +10,12 @@ from src.core.models import ReadSettings
 from src.drivers.base import BaseReadDevice
 from src.drivers.registry import create_driver_for_session
 from src.drivers.session.visa_session import VisaSession
+from src.drivers.session.exceptions import (
+    SessionError,
+    SessionNotFoundError,
+    SessionTimeoutError,
+    SessionConnectionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,20 +31,60 @@ def discover_devices(
     devices: Dict[str, BaseReadDevice] = {}
     for dev_cfg in device_configs:
         logger.info("Connecting to %s (%s)", dev_cfg.id, dev_cfg.resource)
-        session = VisaSession(dev_cfg.resource, rm=resource_manager)
+
+        try:
+            session = VisaSession(dev_cfg.resource, rm=resource_manager)
+        except SessionNotFoundError as exc:
+            logger.error("Device '%s' not found: %s", dev_cfg.id, exc)
+            raise DeviceDiscoveryError(
+                f"Device '{dev_cfg.id}' not found at resource '{dev_cfg.resource}'. "
+                f"Verify the device is connected and powered on."
+            ) from exc
+        except SessionTimeoutError as exc:
+            logger.error("Device '%s' connection timeout: %s", dev_cfg.id, exc)
+            raise DeviceDiscoveryError(
+                f"Timeout connecting to device '{dev_cfg.id}' at '{dev_cfg.resource}'. "
+                f"Device may be unresponsive or resource address may be incorrect."
+            ) from exc
+        except SessionConnectionError as exc:
+            logger.error("Failed to connect to device '%s': %s", dev_cfg.id, exc)
+            raise DeviceDiscoveryError(
+                f"Failed to connect to device '{dev_cfg.id}': {exc}"
+            ) from exc
+        except SessionError as exc:
+            logger.error("Session error for device '%s': %s", dev_cfg.id, exc)
+            raise DeviceDiscoveryError(
+                f"Session error for device '{dev_cfg.id}': {exc}"
+            ) from exc
+
         try:
             idn = session.query("*IDN?").strip()
-        except Exception:
+        except SessionError as exc:
+            logger.warning("Failed to query *IDN? for device '%s': %s", dev_cfg.id, exc)
             idn = ""
-        driver = create_driver_for_session(
-            device_id=dev_cfg.id,
-            session=session,
-            driver_hint=dev_cfg.driver_hint,
-        )
+        except Exception as exc:
+            logger.warning("Unexpected error querying *IDN? for device '%s': %s", dev_cfg.id, exc)
+            idn = ""
+
+        try:
+            driver = create_driver_for_session(
+                device_id=dev_cfg.id,
+                session=session,
+                driver_hint=dev_cfg.driver_hint,
+            )
+        except Exception as exc:
+            session.close()
+            logger.error("Failed to create driver for device '%s': %s", dev_cfg.id, exc)
+            raise DeviceDiscoveryError(
+                f"Failed to create driver for device '{dev_cfg.id}': {exc}"
+            ) from exc
+
         if driver is None:
             session.close()
-            msg = f"No driver matched device {dev_cfg.id} ({idn or 'unknown ID'})"
+            msg = f"No driver matched device '{dev_cfg.id}' ({idn or 'unknown ID'})"
+            logger.error(msg)
             raise DeviceDiscoveryError(msg)
+
         devices[dev_cfg.id] = driver
     return devices
 

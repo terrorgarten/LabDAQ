@@ -6,7 +6,7 @@ from typing import Dict, List, Optional
 
 import pyvisa
 
-from src.core.acquisition.discovery import build_channel_settings, discover_devices
+from src.core.acquisition.discovery import build_channel_settings, discover_devices, DeviceDiscoveryError
 from src.core.acquisition.worker import DeviceWorker, SignalMapping
 from src.core.bus.base import AbstractBus
 from src.core.config.models import SystemConfig

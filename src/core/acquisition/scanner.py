@@ -11,6 +11,7 @@ import yaml
 from src.core.config.models import DeviceConfig
 from src.drivers.registry import create_driver_for_session
 from src.drivers.session.visa_session import VisaSession
+from src.drivers.session.exceptions import SessionError
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +37,20 @@ class DeviceScanner:
         return resources
 
     def identify(self, resource: str) -> Dict[str, Any]:
-        session = VisaSession(resource, rm=self._rm)
+        try:
+            session = VisaSession(resource, rm=self._rm)
+        except SessionError as exc:
+            logger.error("Failed to connect to %s: %s", resource, exc)
+            raise RuntimeError(f"Failed to connect to {resource}: {exc}") from exc
+
         try:
             idn = session.query("*IDN?")
-        except Exception as exc:  # pragma: no cover - depends on hardware
-            session.close()
-            raise RuntimeError(f"Failed to query {resource}: {exc}")
+        except SessionError as exc:
+            logger.error("Failed to query %s: %s", resource, exc)
+            raise RuntimeError(f"Failed to query {resource}: {exc}") from exc
+        except Exception as exc:
+            logger.error("Unexpected error querying %s: %s", resource, exc)
+            raise RuntimeError(f"Failed to query {resource}: {exc}") from exc
         finally:
             session.close()
         return {"resource": resource, "idn": idn.strip()}
@@ -52,14 +61,20 @@ class DeviceScanner:
         for resource in resources:
             try:
                 session = VisaSession(resource, rm=self._rm)
-            except Exception as exc:
+            except SessionError as exc:
                 logger.warning("Unable to open session for %s: %s", resource, exc)
                 continue
+            except Exception as exc:
+                logger.warning("Unexpected error opening session for %s: %s", resource, exc)
+                continue
+
             try:
                 driver = create_driver_for_session(device_id=resource, session=session)
                 if driver is None:
                     try:
                         idn = session.query("*IDN?").strip()
+                    except SessionError:
+                        idn = "unknown ID"
                     except Exception:
                         idn = "unknown ID"
                     logger.error("No driver matched %s (%s)", resource, idn)
