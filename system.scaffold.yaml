@@ -1,16 +1,32 @@
 devices:
 - id: dev1
-  resource: TCPIP0::169.254.80.28::inst0::INSTR
+  resource: TCPIP0::169.254.161.197::inst0::INSTR
+  driver_hint: dmm6500driver
+- id: dev2
+  resource: TCPIP0::169.254.249.126::inst0::INSTR
   driver_hint: dmm7510driver
 signals:
 - id: dev1_ch1
   device: dev1
   channel: ch1
-  unit: ''
+  unit: 'V'
   read:
     mode: buffered
-    rate_hz: 10000.0
-    batch_size: 500
+    rate_hz: 1000.0
+    batch_size: 200
+    options:
+      range: 10
+      nplc: 0.01
+      autozero: OFF
+  plugins: [ ]
+- id: dev2_ch1
+  device: dev2
+  channel: ch1
+  unit: 'V'
+  read:
+    mode: buffered
+    rate_hz: 1000.0
+    batch_size: 200
     options:
       range: 10
       nplc: 0.01
@@ -19,7 +35,7 @@ signals:
 csv_sink:
   enabled: true
   directory: data
-  filename: labdaq.csv
+  filename: labdaq-2-dev.csv
   flush_every: 100
   topic_prefix: data.
 ui:
