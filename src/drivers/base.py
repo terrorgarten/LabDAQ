@@ -59,3 +59,6 @@ class BaseReadDevice(ABC):
             self.stop_acquisition()
         finally:
             self.session.close()
+
+    def _latest_rtt_ms(self) -> float | None:
+        return getattr(self.session, "last_rtt_ms", None)

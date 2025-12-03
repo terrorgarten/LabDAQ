@@ -6,7 +6,7 @@ import time
 from typing import Dict, Iterable, List, Tuple
 
 from src.core.bus.base import AbstractBus
-from src.core.models import SampleChunk
+from src.core.models import SampleChunk, SampleBatch
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin, PluginChain
 
@@ -67,6 +67,18 @@ class DeviceWorker(threading.Thread):
             chunk.signal_id = signal_id
             try:
                 processed = plugin_chain.process(chunk)
-                self.bus.publish(f"data.{signal_id}", processed)
+                batch = self._chunk_to_batch(signal_id, processed)
+                self.bus.publish(f"data.{signal_id}", batch)
             except Exception as exc:
                 logger.exception("Plugin/bus failure for %s: %s", signal_id, exc)
+
+    def _chunk_to_batch(self, signal_id: str, chunk: SampleChunk) -> SampleBatch:
+        return SampleBatch(
+            signal_id=signal_id,
+            t0=chunk.t0,
+            dt=chunk.dt,
+            values=chunk.values,
+            mode=chunk.mode,
+            meta=chunk.meta,
+            rtt_ms=chunk.rtt_ms,
+        )

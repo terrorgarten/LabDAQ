@@ -14,6 +14,7 @@ from .exceptions import (
     SessionNotFoundError,
     SessionTimeoutError,
 )
+from .timing import measure_rtt
 
 logger = logging.getLogger(__name__)
 
@@ -29,13 +30,12 @@ class VisaSession(InstrumentSession):
             chunk_size: int = 102400,
             encoding: str = "ascii",
     ):
-        if rm is None:
-            rm = pyvisa.ResourceManager()
-        self._rm = rm
+        super().__init__()
+        self._rm = rm if rm is not None else pyvisa.ResourceManager()
         self._resource_name = resource_name
 
         try:
-            self._inst = rm.open_resource(resource_name)
+            self._inst = self._rm.open_resource(resource_name)
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_resource_not_found:
                 raise SessionNotFoundError(
@@ -46,6 +46,7 @@ class VisaSession(InstrumentSession):
                 raise SessionTimeoutError(
                     f"Timeout while connecting to '{resource_name}'. "
                     f"Device may be unresponsive or the address may be incorrect."
+                    f"Also verify that no other application (such as NI MAX) is holding the resource session open."
                 ) from exc
             else:
                 raise SessionConnectionError(
@@ -75,7 +76,8 @@ class VisaSession(InstrumentSession):
 
     def write(self, cmd: str) -> None:
         try:
-            self._inst.write(cmd)
+            with measure_rtt() as timer:
+                self._inst.write(cmd)
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
                 raise SessionTimeoutError(
@@ -89,10 +91,13 @@ class VisaSession(InstrumentSession):
             raise SessionCommunicationError(
                 f"Unexpected error writing to '{self._resource_name}': {exc}"
             ) from exc
+        else:
+            self._set_last_rtt_seconds(timer.elapsed_seconds)
 
     def read(self) -> str:
         try:
-            return str(self._inst.read())
+            with measure_rtt() as timer:
+                result = str(self._inst.read())
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
                 raise SessionTimeoutError(
@@ -106,10 +111,14 @@ class VisaSession(InstrumentSession):
             raise SessionCommunicationError(
                 f"Unexpected error reading from '{self._resource_name}': {exc}"
             ) from exc
+        else:
+            self._set_last_rtt_seconds(timer.elapsed_seconds)
+            return result
 
     def query(self, cmd: str) -> str:
         try:
-            return str(self._inst.query(cmd))
+            with measure_rtt() as timer:
+                resp = str(self._inst.query(cmd))
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
                 raise SessionTimeoutError(
@@ -123,10 +132,14 @@ class VisaSession(InstrumentSession):
             raise SessionCommunicationError(
                 f"Unexpected error querying '{self._resource_name}': {exc}"
             ) from exc
+        else:
+            self._set_last_rtt_seconds(timer.elapsed_seconds)
+            return resp
 
     def query_binary_values(self, cmd: str, **kwargs: Any):
         try:
-            return self._inst.query_binary_values(cmd, **kwargs)
+            with measure_rtt() as timer:
+                resp = self._inst.query_binary_values(cmd, **kwargs)
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
                 raise SessionTimeoutError(
@@ -140,6 +153,9 @@ class VisaSession(InstrumentSession):
             raise SessionCommunicationError(
                 f"Unexpected error querying binary values from '{self._resource_name}': {exc}"
             ) from exc
+        else:
+            self._set_last_rtt_seconds(timer.elapsed_seconds)
+            return resp
 
     def close(self) -> None:
         try:

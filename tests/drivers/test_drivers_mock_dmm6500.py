@@ -18,6 +18,7 @@ class MockSession(InstrumentSession):
     """In-memory fake instrument session for testing drivers."""
 
     def __init__(self, resource_name: str, idn: str = "MOCK,DMM6500"):
+        super().__init__()
         self._resource_name = resource_name
         self._idn = idn
         self.writes: list[str] = []

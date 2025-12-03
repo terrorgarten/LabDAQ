@@ -47,8 +47,6 @@ class LocalBus(AbstractBus):
         self._lock = threading.Lock()
         self._closed = False
 
-    # ------- AbstractBus API -------
-
     def publish(self, topic: str, message: Any) -> None:
         with self._lock:
             if self._closed:
@@ -64,6 +62,7 @@ class LocalBus(AbstractBus):
                     state.queue.put((topic, message), block=False)
                 except queue.Full:
                     # In MVP: drop if subscriber is too slow. Later this could log or backpressure.
+                    # TODO
                     pass
 
     def subscribe(
@@ -113,8 +112,6 @@ class LocalBus(AbstractBus):
                 state.queue.put(None)
         for state in subs:
             state.thread.join(timeout=1.0)
-
-    # ------- Internal helpers -------
 
     def _unsubscribe(self, state: _LocalSubscriptionState) -> None:
         with self._lock:

@@ -82,7 +82,7 @@ class CsvSink(BaseSink):
 
     def _create_writer(self) -> csv.DictWriter:
         assert self._fh is not None
-        fieldnames = ["timestamp", "signal_id", "mode", "dt", "value_index", "value"]
+        fieldnames = ["timestamp", "signal_id", "mode", "dt", "value_index", "value", "rtt_ms"]
         writer = csv.DictWriter(self._fh, fieldnames=fieldnames)
         if self._fh.tell() == 0:
             writer.writeheader()
@@ -98,5 +98,6 @@ class CsvSink(BaseSink):
                 "dt": chunk.dt or "",
                 "value_index": idx,
                 "value": value,
+                "rtt_ms": chunk.rtt_ms if chunk.rtt_ms is not None else "",
             }
             self._csv_writer.writerow(row)

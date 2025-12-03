@@ -228,6 +228,7 @@ class Daq6510Driver(BaseReadDevice):
                 values=np.array([value], dtype=float),
                 mode=ReadMode.SINGLE,
                 meta={"mode": "single"},
+                rtt_ms=self._latest_rtt_ms(),
             )
         return results
 
@@ -263,6 +264,7 @@ class Daq6510Driver(BaseReadDevice):
                 values=np.array(values, dtype=float),
                 mode=ReadMode.BUFFERED,
                 meta={"mode": "buffered"},
+                rtt_ms=self._latest_rtt_ms(),
             )
         return results
 

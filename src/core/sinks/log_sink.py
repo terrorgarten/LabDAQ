@@ -30,4 +30,3 @@ class LogSink(BaseSink):
         if self._subscription:
             self._subscription.unsubscribe()
             self._subscription = None
-

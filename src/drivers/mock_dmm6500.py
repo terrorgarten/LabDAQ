@@ -90,6 +90,7 @@ class MockDmm6500(BaseReadDevice):
         now = time.time()
         for channel_id, settings in self._channel_settings.items():
             chunk = self._generate_chunk(now, settings)
+            chunk.rtt_ms = self._latest_rtt_ms()
             chunks[channel_id] = chunk
         self._last_time = now
         return chunks
@@ -115,4 +116,5 @@ class MockDmm6500(BaseReadDevice):
             values=values,
             mode=settings.mode,
             meta={"mode": settings.mode.value},
+            rtt_ms=self._latest_rtt_ms(),
         )

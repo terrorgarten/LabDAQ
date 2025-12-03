@@ -86,6 +86,7 @@ class MockDaq6510(BaseReadDevice):
             values=np.array([value], dtype=float),
             mode=ReadMode.SINGLE,
             meta={"mode": "single"},
+            rtt_ms=self._latest_rtt_ms(),
         )
 
     def _buffered_chunk(self, channel_id: str, now: float, settings: ReadSettings, phase: float) -> SampleChunk:
@@ -102,5 +103,5 @@ class MockDaq6510(BaseReadDevice):
             values=values,
             mode=ReadMode.BUFFERED,
             meta={"mode": "buffered", "channel": channel_id},
+            rtt_ms=self._latest_rtt_ms(),
         )
-

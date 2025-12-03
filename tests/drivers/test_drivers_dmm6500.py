@@ -12,6 +12,7 @@ from src.drivers.session.base import InstrumentSession
 
 class MockSession(InstrumentSession):
     def __init__(self, resource_name: str, idn: str = "KEITHLEY,DMM6500,1.0"):
+        super().__init__()
         self._resource_name = resource_name
         self._idn = idn
         self.writes: List[str] = []

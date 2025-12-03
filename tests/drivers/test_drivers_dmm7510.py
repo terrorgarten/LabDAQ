@@ -10,6 +10,7 @@ from src.drivers.session.base import InstrumentSession
 
 class MockSession(InstrumentSession):
     def __init__(self):
+        super().__init__()
         self.writes: list[str] = []
         self.queries: list[str] = []
         self.responses: dict[str, list[str]] = {}

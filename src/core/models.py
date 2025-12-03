@@ -38,6 +38,7 @@ class SampleChunk:
     values: np.ndarray
     mode: ReadMode
     meta: dict[str, Any]
+    rtt_ms: float | None = None
 
 
 ReadPlanData = dict[str, Any]
@@ -46,8 +47,10 @@ ReadPlanData = dict[str, Any]
 @dataclass
 class SampleBatch:
     """Single logical signal's data batch."""
-    signal_id: str        # logical id, filled by acquisition engine
-    t0: float             # seconds since run start or epoch
-    dt: float | None      # seconds between samples; None for irregular
-    values: np.ndarray    # 1D array of shape (N,)
-    meta: dict[str, Any]  # driver or plugin-specific metadata
+    signal_id: str
+    t0: float
+    dt: float | None
+    values: np.ndarray
+    mode: ReadMode
+    meta: dict[str, Any]
+    rtt_ms: float | None = None

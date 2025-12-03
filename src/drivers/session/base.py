@@ -6,7 +6,22 @@ class InstrumentSession(ABC):
     """Abstract session for talking to an instrument.
 
     Concrete implementations: VisaSession, TcpSession, SerialSession, etc.
+
+    Sessions can optionally track round-trip time (RTT) for profiling
+    device communication performance.
     """
+
+    def __init__(self) -> None:
+        self._last_rtt_ms: float | None = None
+
+    @property
+    def last_rtt_ms(self) -> float | None:
+        """Return the last measured IO round-trip time in milliseconds."""
+        return self._last_rtt_ms
+
+    def _set_last_rtt_seconds(self, seconds: float | None) -> None:
+        """Helper for concrete sessions to record RTT in seconds."""
+        self._last_rtt_ms = seconds * 1000.0 if seconds is not None else None
 
     @property
     @abstractmethod

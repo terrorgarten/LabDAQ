@@ -249,6 +249,7 @@ class Dmm7510Driver(BaseReadDevice):
             values=np.array([value], dtype=float),
             mode=ReadMode.SINGLE,
             meta={"mode": "single"},
+            rtt_ms=self._latest_rtt_ms(),
         )
         return {"ch1": chunk}
 
@@ -334,6 +335,7 @@ class Dmm7510Driver(BaseReadDevice):
                 "chunk_length": num,
                 "first_global_index": start_index,
             },
+            rtt_ms=self._latest_rtt_ms(),
         )
         return {"ch1": chunk}
 

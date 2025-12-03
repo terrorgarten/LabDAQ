@@ -9,8 +9,11 @@ from src.drivers.session.base import InstrumentSession
 
 class MockSession(InstrumentSession):
     def __init__(self, resource_name: str, idn: str = "MOCK,DAQ6510,1.0"):
+        super().__init__()
         self._resource_name = resource_name
         self._idn = idn
+        self.writes: list[str] = []
+        self.queries: list[str] = []
 
     @property
     def resource_name(self) -> str:

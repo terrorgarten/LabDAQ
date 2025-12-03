@@ -83,5 +83,7 @@ class AcquisitionEngine:
             t0=chunk.t0,
             dt=chunk.dt,
             values=values,
+            mode=chunk.mode,
             meta=chunk.meta,
+            rtt_ms=chunk.rtt_ms,
         )
