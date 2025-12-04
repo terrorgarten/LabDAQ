@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from typing import Any, Dict, List, Optional, Set, Tuple
 import logging
-import time
-from typing import Any, Dict, List
-
+import math
 import numpy as np
+import time
+import re
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
 from .base import BaseReadDevice
@@ -13,6 +14,9 @@ from .session.base import InstrumentSession
 
 logger = logging.getLogger(__name__)
 
+# =============================================================================
+# CONSTANTS & SCPI MAPPINGS
+# =============================================================================
 
 _MEASUREMENT_MODES: Dict[str, str] = {
     "DCV": "VOLT:DC",
@@ -28,271 +32,470 @@ _MEASUREMENT_MODES: Dict[str, str] = {
     "DIOD": "DIOD",
 }
 
-_AUTZERO_OPTIONS = ["ON", "OFF", "ONCE"]
-_NPLC_OPTIONS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
+_RANGES_BY_FUNCTION: Dict[str, List[str]] = {
+    "DCV": ["AUTO", "0.1", "1.0", "10.0", "100.0", "1000.0"],
+    "ACV": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "DCI": ["AUTO", "10e-6", "100e-6", "1e-3", "10e-3", "100e-3", "1.0", "3.0"],
+    "ACI": ["AUTO", "100e-6", "1e-3", "10e-3", "100e-3", "1.0", "3.0"],
+    "2WRES": ["AUTO", "10", "100", "1e3", "10e3", "100e3", "1e6", "10e6", "100e6"],
+    "4WRES": ["AUTO", "1", "10", "100", "1e3", "10e3", "100e3", "1e6", "10e6", "100e6"],
+}
+
+_NPLC_OPTIONS = [0.0005, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
+_AUTOZERO_OPTIONS = ["ON", "OFF", "ONCE"]
+
+_MAX_TRACE_POINTS = 1000000
+_POWER_LINE_FREQ = 60.0
+
+# Model 7700 Capabilities (Slot 1)
+_7700_GENERAL_CHANNELS = range(101, 121)
+_7700_CURRENT_CHANNELS = range(121, 123)
+
+_ALLOWED_GENERAL_FUNCS = {
+    "VOLT:DC", "VOLT:AC", "RES", "FRES", "FREQ", "PER", "TEMP", "CONT", "DIOD"
+}
+_ALLOWED_CURRENT_FUNCS = {"CURR:DC", "CURR:AC"}
 
 
 @register_driver
 class Daq6510Driver(BaseReadDevice):
-    """Driver for Keithley DAQ6510 scanning DMM."""
+    """
+    Production-ready driver for Keithley DAQ6510 with Model 7700 Multiplexer.
+    """
 
     def __init__(self, device_id: str, session: InstrumentSession):
         super().__init__(device_id, session)
-        self._channel_settings: Dict[str, ReadSettings] = {}
-        self._config_by_channel: Dict[str, Dict[str, Any]] = {}
+        self._channel_configs: Dict[str, Dict[str, Any]] = {}
+        self._scan_channels: List[str] = []
         self._mode: ReadMode | None = None
-        self._buffer_name = "defbuffer1"
-        self._scan_rate: float | None = None
-        self._scan_list = ""
-        self._cached_channels: List[str] | None = None
+        self._sample_rate: float | None = None
+        self._batch_size: int = 1
 
-    # ---- Detection -----------------------------------------------------
+        self._log_prefix = f"[{self.id}]"
+        self._buffer_name = "defbuffer1"
+        self._buffer_capacity = 0
+        self._read_cursor = 0
 
     @classmethod
     def detect(cls, session: InstrumentSession) -> bool:
         try:
+            session.write(":ABOR")
+            session.write("*CLS")
             idn = session.query("*IDN?").upper()
+            return "KEITHLEY" in idn and "DAQ6510" in idn
         except Exception:
             return False
-        return "KEITHLEY" in idn and "DAQ6510" in idn
-
-    # ---- Channels ------------------------------------------------------
 
     def list_channels(self) -> List[str]:
-        if self._cached_channels is not None:
-            return list(self._cached_channels)
-        try:
-            resp = self.session.query("ROUT:SCAN:LIST?")
-            channels = self._parse_channel_list(resp)
-            if channels:
-                self._cached_channels = channels
-            else:
-                self._cached_channels = self._default_channels()
-        except Exception as exc:
-            logger.warning("Failed to query channel list for %s: %s", self.id, exc)
-            self._cached_channels = self._default_channels()
-        return list(self._cached_channels)
-
-    def _parse_channel_list(self, resp: str) -> List[str]:
-        if not resp:
-            return []
-        cleaned = resp.strip().lstrip("@(").rstrip(")")
-        parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-        channels: List[str] = []
-        for part in parts:
-            if part.isdigit():
-                channels.append(part)
-        return channels
-
-    def _default_channels(self) -> List[str]:
-        return [f"10{i}" for i in range(1, 11)]
-
-    # ---- Configuration -------------------------------------------------
+        return [str(i) for i in range(101, 123)]
 
     def configure_channels(self, channel_settings: Dict[str, ReadSettings]) -> None:
         if not channel_settings:
-            raise ValueError("At least one channel must be configured")
+            return
 
-        available = set(self.list_channels())
-        for channel_id in channel_settings:
-            if channel_id not in available:
-                raise ValueError(f"Channel {channel_id} not available on {self.id}")
+        self._verify_hardware_configuration()
 
-        normalized: Dict[str, ReadSettings] = {}
-        configs: Dict[str, Dict[str, Any]] = {}
+        first_ch = next(iter(channel_settings.values()))
+        global_mode = self._resolve_mode(first_ch.mode)
+        global_rate = first_ch.rate_hz
+        global_batch = first_ch.batch_size if global_mode == ReadMode.BUFFERED else 1
 
-        for channel_id, settings in channel_settings.items():
-            if settings.rate_hz <= 0:
-                raise ValueError("rate_hz must be positive")
-            batch_size = 1 if settings.mode == ReadMode.SINGLE else max(1, settings.batch_size)
-            normalized_settings = ReadSettings(
-                mode=settings.mode,
-                rate_hz=settings.rate_hz,
-                batch_size=batch_size,
-                options=dict(settings.options),
-            )
-            normalized[channel_id] = normalized_settings
-            configs[channel_id] = self._normalize_options(normalized_settings)
+        temp_configs = {}
+        used_channels: Set[int] = set()
 
-        modes = {s.mode for s in normalized.values()}
-        if len(modes) != 1:
-            raise ValueError("DAQ6510 cannot mix SINGLE and BUFFERED modes simultaneously")
-        self._mode = next(iter(modes))
+        for ch_str, settings in channel_settings.items():
+            try:
+                ch_id = int(ch_str)
+            except ValueError:
+                raise ValueError(f"Invalid channel ID format '{ch_str}'. Must be integer (e.g. '101').")
+
+            if ch_id not in _7700_GENERAL_CHANNELS and ch_id not in _7700_CURRENT_CHANNELS:
+                raise ValueError(f"Channel {ch_id} is not available on Model 7700 Module (Slot 1).")
+
+            ch_mode = self._resolve_mode(settings.mode)
+            if ch_mode != global_mode:
+                raise ValueError(f"Mixed modes not supported on DAQ6510. Device set to {global_mode}, but Ch {ch_id} requested {ch_mode}.")
+
+            if global_mode == ReadMode.BUFFERED and not math.isclose(settings.rate_hz, global_rate, rel_tol=1e-4):
+                raise ValueError(f"Buffered scan requires uniform rate. Ch {ch_id} rate {settings.rate_hz} != {global_rate}.")
+
+            norm_conf = self._normalize_channel_options(settings, str(ch_id))
+            func = norm_conf["func"]
+
+            # Hardware Constraints
+            if ch_id in _7700_GENERAL_CHANNELS:
+                if func not in _ALLOWED_GENERAL_FUNCS:
+                    raise ValueError(f"Channel {ch_id} does not support Current measurements. (Requested: {func})")
+            elif ch_id in _7700_CURRENT_CHANNELS:
+                if func not in _ALLOWED_CURRENT_FUNCS:
+                    raise ValueError(f"Channel {ch_id} supports CURRENT measurements only. (Requested: {func})")
+
+            if ch_id in used_channels:
+                raise ValueError(f"Channel {ch_id} is configured multiple times.")
+            used_channels.add(ch_id)
+
+            if func == "FRES":  # 4-Wire
+                if not (101 <= ch_id <= 110):
+                    raise ValueError(f"4-Wire Resistance invalid on Ch {ch_id}. Must be 101-110 for 7700 Card.")
+                paired_ch = ch_id + 10
+                if paired_ch in used_channels:
+                    raise ValueError(f"4-Wire Ch {ch_id} conflicts with explicitly configured Paired Ch {paired_ch}.")
+                used_channels.add(paired_ch)
+
+            temp_configs[str(ch_id)] = norm_conf
+
+        self._channel_configs = temp_configs
+        self._mode = global_mode
+        self._sample_rate = global_rate
+        self._batch_size = max(1, global_batch)
+        self._scan_channels = sorted(self._channel_configs.keys())
 
         if self._mode == ReadMode.BUFFERED:
-            rates = {s.rate_hz for s in normalized.values()}
-            if len(rates) != 1:
-                raise ValueError("All buffered channels must share the same rate_hz")
-            self._scan_rate = next(iter(rates))
-            self._scan_list = ",".join(normalized.keys())
-        else:
-            self._scan_rate = None
-            self._scan_list = ""
-
-        self._channel_settings = normalized
-        self._config_by_channel = configs
-
-    def _normalize_options(self, settings: ReadSettings) -> Dict[str, Any]:
-        opts = dict(settings.options)
-        measurement_type = str(opts.get("measurement_type", "DCV")).upper()
-        if measurement_type not in _MEASUREMENT_MODES:
-            measurement_type = "DCV"
-        func = _MEASUREMENT_MODES[measurement_type]
-
-        nplc = float(opts.get("nplc", 1.0))
-        if nplc not in _NPLC_OPTIONS:
-            nplc = min(_NPLC_OPTIONS, key=lambda x: abs(x - nplc))
-
-        autozero = str(opts.get("autozero", "ON")).upper()
-        if autozero not in _AUTZERO_OPTIONS:
-            autozero = "ON"
-
-        rng = str(opts.get("range", "AUTO")).upper()
-        temp = str(opts.get("temperature_type", "TC_K")).upper()
-
-        return {
-            "func": func,
-            "nplc": nplc,
-            "autozero": autozero,
-            "range": rng,
-            "temperature_type": temp,
-        }
-
-    # ---- Lifecycle -----------------------------------------------------
+            max_nplc = max(c["nplc"] for c in self._channel_configs.values())
+            self._validate_scan_timing(global_rate, max_nplc, len(self._scan_channels))
 
     def start_acquisition(self) -> None:
-        if not self._channel_settings or self._mode is None:
+        if not self._channel_configs:
             raise RuntimeError("No channels configured")
 
-        self.session.write("*RST")
-        self.session.write("*CLS")
-        self.session.write(f"TRAC:CLE '{self._buffer_name}'")
-        self.session.write("FORM:ELEM READ")
+        self._reset_instrument()
+        self._read_cursor = 0
+        self._buffer_capacity = 0
 
         if self._mode == ReadMode.BUFFERED:
-            self._configure_scan_mode()
-            self.session.write("INIT")
+            self._setup_buffered_scan()
         else:
-            # Polling mode configuration is applied per-read
-            pass
-
-    def _configure_scan_mode(self) -> None:
-        assert self._scan_rate is not None
-        channel_str = f"(@{self._scan_list})"
-        self.session.write("ROUT:OPEN:ALL")
-        self.session.write(f"ROUT:SCAN:CRE {channel_str}")
-        for channel_id, cfg in self._config_by_channel.items():
-            self._apply_channel_config(channel_id, cfg)
-        interval = 1.0 / self._scan_rate
-        batch_size = next(iter(self._channel_settings.values())).batch_size
-        self.session.write(f"SAMP:COUN {batch_size}")
-        self.session.write(f"TRIG:TIM {interval}")
-        self.session.write("TRIG:SOUR TIM")
-        self.session.write("ROUT:SCAN:COUN:SCAN 1")
-
-    def _apply_channel_config(self, channel_id: str, cfg: Dict[str, Any]) -> None:
-        func = cfg["func"]
-        self.session.write(f"SENS:FUNC '{func}', (@{channel_id})")
-        if cfg["range"] == "AUTO":
-            self.session.write(f"SENS:{func}:RANG:AUTO ON, (@{channel_id})")
-        else:
-            self.session.write(f"SENS:{func}:RANG {cfg['range']}, (@{channel_id})")
-        try:
-            self.session.write(f"SENS:{func}:NPLC {cfg['nplc']}")
-        except Exception:
-            logger.debug("NPLC not supported for %s", func)
-        self.session.write(f"SENS:{func}:AZER {cfg['autozero']}")
+            self._setup_single_mode()
 
     def read(self) -> Dict[str, SampleChunk]:
-        if not self._channel_settings or self._mode is None:
-            raise RuntimeError("No channels configured")
         if self._mode == ReadMode.BUFFERED:
-            return self._read_buffered()
-        return self._read_polled()
+            return self._read_buffered_scan()
+        return self._read_single_polled()
 
-    def _read_polled(self) -> Dict[str, SampleChunk]:
-        results: Dict[str, SampleChunk] = {}
-        for channel_id, settings in self._channel_settings.items():
-            cfg = self._config_by_channel[channel_id]
-            self._apply_channel_config(channel_id, cfg)
+    def stop_acquisition(self) -> None:
+        try:
+            self._write(":ABOR")
+            self._write(f':TRAC:CLE "{self._buffer_name}"')
+            self._write(":ROUT:OPEN:ALL")
+        except Exception as e:
+            logger.debug("%s Error stopping acquisition: %s", self._log_prefix, e)
+
+        self._read_cursor = 0
+
+    def shutdown(self) -> None:
+        self.stop_acquisition()
+        super().shutdown()
+
+    # =========================================================================
+    # INTERNAL HELPERS
+    # =========================================================================
+
+    def _verify_hardware_configuration(self) -> None:
+        try:
+            resp = self._query(":SYST:CARD? 1")
+            if "7700" not in resp and resp.strip() != "0":
+                logger.warning("%s Detected card '%s' in Slot 1. Driver validated for 7700.", self._log_prefix, resp.strip())
+        except Exception:
+            pass
+
+    def _resolve_mode(self, mode: ReadMode | str) -> ReadMode:
+        if isinstance(mode, ReadMode):
+            return mode
+        mode_str = str(mode).lower().strip()
+        if "buf" in mode_str:
+            return ReadMode.BUFFERED
+        return ReadMode.SINGLE
+
+    def _normalize_channel_options(self, settings: ReadSettings, ch_id: str) -> Dict[str, Any]:
+        opts = dict(settings.options)
+        m_type = str(opts.get("measurement_type", "DCV")).upper()
+        if m_type not in _MEASUREMENT_MODES:
+            raise ValueError(f"Unknown measurement_type '{m_type}' for Ch {ch_id}")
+        func = _MEASUREMENT_MODES[m_type]
+
+        rng = str(opts.get("range", "AUTO")).upper()
+        if rng != "AUTO":
             try:
-                resp = self.session.query(f"MEAS? (@{channel_id})")
-            except Exception as exc:
-                logger.error("Polling read failed for %s:%s - %s", self.id, channel_id, exc)
-                continue
-            value = self._parse_single_value(resp)
-            results[channel_id] = SampleChunk(
-                signal_id="",
-                t0=time.time(),
-                dt=None,
-                values=np.array([value], dtype=float),
-                mode=ReadMode.SINGLE,
-                meta={"mode": "single"},
-                rtt_ms=self._latest_rtt_ms(),
-            )
+                float(rng)
+            except ValueError:
+                rng = "AUTO"
+
+        try:
+            nplc = float(opts.get("nplc", 1.0))
+            if nplc not in _NPLC_OPTIONS:
+                nplc = min(_NPLC_OPTIONS, key=lambda x: abs(x - nplc))
+        except (ValueError, TypeError):
+            nplc = 1.0
+
+        autozero = str(opts.get("autozero", "OFF")).upper()
+        if autozero not in _AUTOZERO_OPTIONS:
+            autozero = "OFF"
+
+        return {
+            "channel": ch_id,
+            "func": func,
+            "range": rng,
+            "nplc": nplc,
+            "autozero": autozero,
+            "raw_opts": opts
+        }
+
+    def _validate_scan_timing(self, rate_hz: float, max_nplc: float, num_channels: int) -> None:
+        relay_overhead_s = 0.005
+        meas_time_s = max_nplc / _POWER_LINE_FREQ
+        time_per_scan_s = num_channels * (meas_time_s + relay_overhead_s)
+        req_interval_s = 1.0 / rate_hz
+
+        if time_per_scan_s > req_interval_s:
+            logger.warning("%s Rate %.2f Hz may be too fast for NPLC %.2f.", self._log_prefix, rate_hz, max_nplc)
+
+    def _reset_instrument(self) -> None:
+        try:
+            self._write(":ABOR")
+            self._write("*CLS")
+            self._write("*RST")
+            self._write(":ROUT:OPEN:ALL")
+            time.sleep(0.5)
+        except Exception as e:
+            logger.error("%s Failed to reset instrument: %s", self._log_prefix, e)
+            raise
+
+    # =========================================================================
+    # SINGLE MODE (POLLED)
+    # =========================================================================
+
+    def _setup_single_mode(self) -> None:
+        for ch_id, cfg in self._channel_configs.items():
+            self._apply_scpi_config(ch_id, cfg)
+
+    def _apply_scpi_config(self, ch_id: str, cfg: Dict[str, Any]) -> None:
+        func = cfg["func"]
+        rng = cfg["range"]
+
+        # USE DOUBLE QUOTES FOR STRINGS
+        self._write(f':SENS:FUNC "{func}", (@{ch_id})')
+
+        if rng == "AUTO":
+            self._write(f":SENS:{func}:RANG:AUTO ON, (@{ch_id})")
+        else:
+            self._write(f":SENS:{func}:RANG:AUTO OFF, (@{ch_id})")
+            self._write(f":SENS:{func}:RANG {rng}, (@{ch_id})")
+
+        if func not in ["FREQ", "PER", "CONT", "DIOD"]:
+            self._write(f":SENS:{func}:NPLC {cfg['nplc']}, (@{ch_id})")
+
+        try:
+            self._write(f":SENS:{func}:AZER {cfg['autozero']}, (@{ch_id})")
+        except Exception:
+            pass
+
+        if func == "TEMP":
+            t_type = cfg["raw_opts"].get("transducer", "TC")
+            self._write(f":SENS:TEMP:TRAN {t_type}, (@{ch_id})")
+            if t_type == "TC":
+                tc_type = cfg["raw_opts"].get("tc_type", "K")
+                self._write(f":SENS:TEMP:TC:TYPE {tc_type}, (@{ch_id})")
+                self._write(f":SENS:TEMP:TC:RJUN:RSEL INT, (@{ch_id})")
+
+    def _read_single_polled(self) -> Dict[str, SampleChunk]:
+        """
+        Reads channels by explicitly closing relay then READing.
+        Using :READ? preserves the configuration we set up in _setup_single_mode.
+        :MEAS? would reset everything to defaults.
+        """
+        results = {}
+        t0 = time.time()
+
+        for ch_id in self._scan_channels:
+            try:
+                # 1. Close Relay
+                self._write(f":ROUT:CLOS (@{ch_id})")
+
+                # 2. Wait for relay settling (optional, but 7700 is slow)
+                # The READ? command usually handles the measurement delay,
+                # but explicit relay closing might need a tiny sleep if hardware doesn't block.
+                # Standard SCPI :READ? implies "Initiate -> Fetch", waiting for completion.
+
+                # 3. Read
+                val_str = self._query(":READ?")
+                val = float(val_str.split(',')[0])
+
+                results[ch_id] = SampleChunk(
+                    signal_id="",
+                    t0=t0,
+                    dt=None,
+                    values=np.array([val], dtype=float),
+                    mode=ReadMode.SINGLE,
+                    meta={"mode": "single_polled"},
+                    rtt_ms=self._latest_rtt_ms()
+                )
+            except Exception as e:
+                logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
+                # Try to clean up relay state
+                try:
+                    self._write(f":ROUT:OPEN (@{ch_id})")
+                except:
+                    pass
+
         return results
 
-    def _read_buffered(self) -> Dict[str, SampleChunk]:
+    # =========================================================================
+    # BUFFERED SCAN MODE
+    # =========================================================================
+
+    def _setup_buffered_scan(self) -> None:
+        for ch_id, cfg in self._channel_configs.items():
+            self._apply_scpi_config(ch_id, cfg)
+
+        chan_list_str = ",".join(self._scan_channels)
+        self._write(f":ROUT:SCAN:CRE (@{chan_list_str})")
+
+        interval = 1.0 / (self._sample_rate or 1.0)
+        self._write(f":ROUT:SCAN:INT {interval:.6f}")
+        self._write(":ROUT:SCAN:COUN:SCAN INF")
+
+        num_ch = len(self._scan_channels)
+        total_points = self._batch_size * num_ch * 10
+        total_points = min(total_points, _MAX_TRACE_POINTS)
+
+        self._buffer_capacity = total_points
+
+        # DOUBLE QUOTES for buffer name
+        self._write(f':TRAC:CLE "{self._buffer_name}"')
+        self._write(f':TRAC:POIN {total_points}, "{self._buffer_name}"')
+        self._write(f':TRAC:FILL:MODE CONT, "{self._buffer_name}"')
+
+        self._write(":INIT")
+        logger.info("%s Scan started. Channels: %s, Rate: %.2f Hz",
+                    self._log_prefix, chan_list_str, self._sample_rate)
+
+    def _read_buffered_scan(self) -> Dict[str, SampleChunk]:
         try:
-            points = int(self.session.query(f"TRAC:ACT? '{self._buffer_name}'"))
-        except Exception as exc:
-            logger.error("Failed to query buffer activity on %s: %s", self.id, exc)
+            end_s = self._query(f':TRAC:ACT:END? "{self._buffer_name}"')
+            buffer_end = int(float(end_s))
+            start_s = self._query(f':TRAC:ACT:STAR? "{self._buffer_name}"')
+            buffer_start = int(float(start_s))
+        except Exception:
             return {}
-        if points <= 0:
+
+        if buffer_end == 0:
             return {}
+
+        if self._read_cursor == 0:
+            self._read_cursor = buffer_start
+
+        if not self._index_in_span(buffer_start, buffer_end, self._read_cursor):
+            logger.warning("%s Read cursor overwritten.", self._log_prefix)
+            self._read_cursor = buffer_start
+
+        available = self._distance_forward(self._read_cursor, buffer_end)
+        num_ch = len(self._scan_channels)
+        points_needed = self._batch_size * num_ch
+
+        if available < points_needed:
+            return {}
+
         try:
-            raw = self.session.query(
-                f"TRAC:DATA? 1, {points}, '{self._buffer_name}', READ, CHAN"
-            )
-        except Exception as exc:
-            logger.error("Failed to fetch buffered data on %s: %s", self.id, exc)
+            data_pairs = self._drain_buffer_pairs(points_needed)
+        except Exception as e:
+            logger.error("%s Buffer read error: %s", self._log_prefix, e)
             return {}
-        self.session.write(f"TRAC:CLE '{self._buffer_name}'")
-        values_by_channel = self._parse_buffer_pairs(raw)
-        now = time.time()
-        results: Dict[str, SampleChunk] = {}
-        for channel_id, values in values_by_channel.items():
-            if not values:
+
+        if not data_pairs:
+            return {}
+
+        demux: Dict[str, List[float]] = {ch: [] for ch in self._scan_channels}
+
+        for val, ch_float in data_pairs:
+            ch_str = str(int(ch_float))
+            if ch_str in demux:
+                demux[ch_str].append(val)
+
+        dt = 1.0 / (self._sample_rate or 1.0)
+        t_now = time.time()
+
+        results = {}
+        for ch_id, values in demux.items():
+            count = len(values)
+            if count == 0:
                 continue
-            settings = self._channel_settings[channel_id]
-            dt = 1.0 / settings.rate_hz
-            t0 = now - (len(values) * dt)
-            results[channel_id] = SampleChunk(
+
+            t0 = t_now - (count * dt)
+            results[ch_id] = SampleChunk(
                 signal_id="",
                 t0=t0,
                 dt=dt,
                 values=np.array(values, dtype=float),
                 mode=ReadMode.BUFFERED,
-                meta={"mode": "buffered"},
-                rtt_ms=self._latest_rtt_ms(),
+                meta={"mode": "scan_buffered", "batch_len": count},
+                rtt_ms=self._latest_rtt_ms()
             )
+
         return results
 
-    def _parse_buffer_pairs(self, raw: str) -> Dict[str, List[float]]:
-        parts = [p.strip() for p in raw.split(',') if p.strip()]
-        grouped: Dict[str, List[float]] = {ch: [] for ch in self._channel_settings.keys()}
-        for idx in range(0, len(parts), 2):
-            try:
-                value = float(parts[idx])
-            except Exception:
-                continue
-            if idx + 1 >= len(parts):
+    def _drain_buffer_pairs(self, count: int) -> List[Tuple[float, float]]:
+        collected = []
+        remaining = count
+
+        while remaining > 0:
+            points_to_cap = self._buffer_capacity - self._read_cursor + 1
+            chunk_size = min(remaining, points_to_cap)
+
+            start = self._read_cursor
+            end = self._read_cursor + chunk_size - 1
+
+            # DOUBLE QUOTES for buffer name
+            cmd = f':TRAC:DATA? {start},{end},"{self._buffer_name}",READ,CHAN'
+            resp = self._query(cmd)
+
+            tokens = self._parse_scpi_list(resp)
+
+            if len(tokens) % 2 != 0:
+                logger.error("%s SCPI Protocol Error: Odd number of tokens.", self._log_prefix)
                 break
-            channel = parts[idx + 1]
-            channel_id = channel.lstrip('+')
-            if channel_id in grouped:
-                grouped[channel_id].append(value)
-        return grouped
 
-    def stop_acquisition(self) -> None:
+            for i in range(0, len(tokens), 2):
+                collected.append((tokens[i], tokens[i+1]))
+
+            read_count = len(tokens) // 2
+            remaining -= read_count
+            self._read_cursor = self._normalize_index(end + 1)
+
+            if read_count < chunk_size:
+                break
+
+        return collected
+
+    def _index_in_span(self, start: int, end: int, idx: int) -> bool:
+        if self._buffer_capacity <= 0: return False
+        if end >= start:
+            return start <= idx <= end
+        return idx >= start or idx <= end
+
+    def _distance_forward(self, start: int, end: int) -> int:
+        if self._buffer_capacity <= 0: return 0
+        if end >= start:
+            return end - start + 1
+        return (self._buffer_capacity - start + 1) + end
+
+    def _normalize_index(self, idx: int) -> int:
+        if self._buffer_capacity <= 0: return 1
+        val = (idx - 1) % self._buffer_capacity
+        return val + 1
+
+    def _parse_scpi_list(self, resp: str) -> List[float]:
+        if not resp: return []
         try:
-            self.session.write("ABOR")
-        except Exception:
-            logger.debug("ABOR failed for %s", self.id)
+            return [float(x) for x in resp.split(",")]
+        except ValueError:
+            return []
 
-    def _parse_single_value(self, resp: str) -> float:
-        try:
-            return float(resp.strip().split(",")[0])
-        except Exception:
-            return float("nan")
+    def _write(self, cmd: str) -> None:
+        logger.debug("%s >> %s", self._log_prefix, cmd)
+        self.session.write(cmd)
 
+    def _query(self, cmd: str) -> str:
+        logger.debug("%s ?? %s", self._log_prefix, cmd)
+        resp = self.session.query(cmd)
+        logger.debug("%s << %s", self._log_prefix, resp)
+        return resp
