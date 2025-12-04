@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
 
@@ -17,8 +18,8 @@ class DeviceConfig(BaseModel):
 
 class SignalReadConfig(BaseModel):
     mode: Literal["single", "buffered"] = "single"
-    rate_hz: float = 1.0
-    batch_size: int = 1
+    rate_hz: float = Field(default=1.0, gt=0)
+    batch_size: int = Field(default=1, ge=1)
     options: dict[str, Any] = Field(default_factory=dict)
 
     def to_read_settings(self) -> ReadSettings:
@@ -71,11 +72,36 @@ class SystemConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_references(self) -> "SystemConfig":
-        device_ids = {d.id for d in self.devices}
+        device_ids = [d.id for d in self.devices]
+        device_id_set = set(device_ids)
+        device_duplicates = [did for did, count in Counter(device_ids).items() if count > 1]
+        if device_duplicates:
+            duplicate_set = ", ".join(sorted(device_duplicates))
+            msg = f"Duplicate device IDs found: {duplicate_set}"
+            raise ValueError(msg)
+
+        # Validate device references
         for signal in self.signals:
-            if signal.device not in device_ids:
+            if signal.device not in device_id_set:
                 msg = f"Signal {signal.id} references unknown device {signal.device}"
                 raise ValueError(msg)
+
+        # Validate signal ID uniqueness
+        signal_ids = [s.id for s in self.signals]
+        signal_duplicates = [sid for sid, count in Counter(signal_ids).items() if count > 1]
+        if signal_duplicates:
+            duplicate_set = ", ".join(sorted(signal_duplicates))
+            msg = f"Duplicate signal IDs found: {duplicate_set}"
+            raise ValueError(msg)
+
+        # Validate per-device channel uniqueness
+        channel_pairs = [(s.device, s.channel) for s in self.signals]
+        channel_duplicates = [pair for pair, count in Counter(channel_pairs).items() if count > 1]
+        if channel_duplicates:
+            formatted = ", ".join(f"{device}:{channel}" for device, channel in sorted(set(channel_duplicates)))
+            msg = f"Device channels configured multiple times: {formatted}"
+            raise ValueError(msg)
+
         return self
 
 

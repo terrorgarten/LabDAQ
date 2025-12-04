@@ -10,6 +10,7 @@ from src.core.acquisition.discovery import build_channel_settings, discover_devi
 from src.core.acquisition.worker import DeviceWorker, SignalMapping
 from src.core.bus.base import AbstractBus
 from src.core.config.models import SystemConfig
+from src.core.models import ReadMode, ReadSettings
 from src.core.sinks.base import BaseSink
 from src.core.sinks.csv_sink import CsvSink
 from src.drivers.base import BaseReadDevice
@@ -48,11 +49,13 @@ class AcquisitionOrchestrator:
                 continue
             driver.configure_channels(settings)
             signal_mappings = self._build_signal_mappings(device_id)
+            poll_interval = self._compute_poll_interval(settings)
             worker = DeviceWorker(
                 device=driver,
                 signal_mappings=signal_mappings,
                 bus=self.bus,
                 stop_event=self._stop_event,
+                poll_interval=poll_interval,
             )
             worker.start()
             self._workers.append(worker)
@@ -106,3 +109,19 @@ class AcquisitionOrchestrator:
     def _instantiate_plugins(self, plugin_configs) -> List[BaseSignalPlugin]:
         # Placeholder: actual plugin instantiation/loading will come later.
         return []
+
+    def _compute_poll_interval(self, settings: Dict[str, ReadSettings]) -> float:
+        intervals: List[float] = []
+        for channel_settings in settings.values():
+            rate = channel_settings.rate_hz
+            if rate <= 0:
+                continue
+            if channel_settings.mode == ReadMode.BUFFERED:
+                period = max(1, channel_settings.batch_size) / rate
+            else:
+                period = 1.0 / rate
+            intervals.append(period)
+        if not intervals:
+            return 0.001
+        min_period = min(intervals)
+        return max(0.001, min_period)

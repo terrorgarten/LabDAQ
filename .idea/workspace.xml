@@ -4,29 +4,17 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: add DMM6500 driver">
-      <change afterPath="$PROJECT_DIR$/src/drivers/session/timing.py" afterDir="false" />
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: initial implementation of multiplexor daq6510">
+      <change afterPath="$PROJECT_DIR$/multiplexor.yaml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/system.daq6510-4wire.yaml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/system.daq6510-example.yaml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/system.daq6510-single.yaml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/acquisition/worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/worker.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/bus/local_bus.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/bus/local_bus.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/engine.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/engine.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/models.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/sinks/log_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/log_sink.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/base.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/base.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/drivers/daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/daq6510.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm6500.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/dmm7510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm7510.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/mock_daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/mock_daq6510.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/mock_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/mock_dmm6500.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/session/base.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/session/base.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/session/visa_session.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/session/visa_session.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/system.scaffold.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/system.scaffold.yaml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm6500.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm7510.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm7510.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_daq6510.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_dmm6500.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_config_loader.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_config_loader.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -121,7 +109,7 @@
       <workItem from="1764064133323" duration="5346000" />
       <workItem from="1764079839951" duration="2613000" />
       <workItem from="1764083445814" duration="9252000" />
-      <workItem from="1764149454551" duration="75368000" />
+      <workItem from="1764149454551" duration="85539000" />
     </task>
     <task id="LOCAL-00001" summary="initial commit">
       <option name="closed" value="true" />
@@ -187,7 +175,23 @@
       <option name="project" value="LOCAL" />
       <updated>1764663070032</updated>
     </task>
-    <option name="localTasksCounter" value="9" />
+    <task id="LOCAL-00009" summary="feat: extended implementation changes, working roundtrip, holes between batches, dmm6500.py ok">
+      <option name="closed" value="true" />
+      <created>1764778684969</created>
+      <option name="number" value="00009" />
+      <option name="presentableId" value="LOCAL-00009" />
+      <option name="project" value="LOCAL" />
+      <updated>1764778684969</updated>
+    </task>
+    <task id="LOCAL-00010" summary="feat: initial implementation of multiplexor daq6510">
+      <option name="closed" value="true" />
+      <created>1764857549232</created>
+      <option name="number" value="00010" />
+      <option name="presentableId" value="LOCAL-00010" />
+      <option name="project" value="LOCAL" />
+      <updated>1764857549232</updated>
+    </task>
+    <option name="localTasksCounter" value="11" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -202,7 +206,9 @@
     <MESSAGE value="feat: added improved exception handling for VISA session connectivity" />
     <MESSAGE value="feat: adjusted DMM7510 driver for continuous measurements in buffered mode" />
     <MESSAGE value="feat: add DMM6500 driver" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat: add DMM6500 driver" />
+    <MESSAGE value="feat: extended implementation changes, working roundtrip, holes between batches, dmm6500.py ok" />
+    <MESSAGE value="feat: initial implementation of multiplexor daq6510" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat: initial implementation of multiplexor daq6510" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

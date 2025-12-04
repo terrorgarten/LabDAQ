@@ -53,3 +53,47 @@ def test_signal_references_unknown_device(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         load_system_config(file_path)
+
+
+def test_duplicate_signal_ids(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+      - id: sig1
+        device: dev1
+        channel: ch2
+        unit: V
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        load_system_config(file_path)
+
+
+def test_duplicate_device_channel_pair(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+      - id: sig2
+        device: dev1
+        channel: ch1
+        unit: V
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        load_system_config(file_path)

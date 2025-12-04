@@ -30,6 +30,7 @@ class DeviceWorker(threading.Thread):
         self.bus = bus
         self.stop_event = stop_event
         self.poll_interval = poll_interval
+        self._last_publish = 0.0
 
     def run(self) -> None:
         logger.info("Worker starting for device %s", self.device.id)
@@ -41,13 +42,20 @@ class DeviceWorker(threading.Thread):
         try:
             while not self.stop_event.is_set():
                 try:
+                    start = time.time()
                     chunks = self.device.read()
-                    self._publish(chunks)
+                    elapsed = time.time() - start
+                    if chunks:
+                        self._publish(chunks)
+                    sleep_for = max(0.0, self.poll_interval - elapsed)
+                    if chunks:
+                        time.sleep(max(sleep_for, 0.0))
+                    else:
+                        time.sleep(min(self.poll_interval, 0.01))
                 except Exception as exc:
                     logger.exception("Read loop error for %s: %s", self.device.id, exc)
                     time.sleep(0.1)
                     continue
-                time.sleep(self.poll_interval)
         finally:
             try:
                 self.device.stop_acquisition()
