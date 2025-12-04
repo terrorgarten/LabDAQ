@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 import logging
 import math
 import numpy as np
 import time
-import re
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
 from .base import BaseReadDevice
@@ -70,6 +69,9 @@ class Daq6510Driver(BaseReadDevice):
         self._mode: ReadMode | None = None
         self._sample_rate: float | None = None
         self._batch_size: int = 1
+
+        # Rate limiting for single mode
+        self._last_read_time: float = 0.0
 
         self._log_prefix = f"[{self.id}]"
         self._buffer_name = "defbuffer1"
@@ -161,6 +163,7 @@ class Daq6510Driver(BaseReadDevice):
         self._reset_instrument()
         self._read_cursor = 0
         self._buffer_capacity = 0
+        self._last_read_time = 0.0  # Reset rate limiting timestamp
 
         if self._mode == ReadMode.BUFFERED:
             self._setup_buffered_scan()
@@ -170,6 +173,19 @@ class Daq6510Driver(BaseReadDevice):
     def read(self) -> Dict[str, SampleChunk]:
         if self._mode == ReadMode.BUFFERED:
             return self._read_buffered_scan()
+
+        # Rate limiting for SINGLE mode
+        if self._sample_rate and self._sample_rate > 0:
+            interval = 1.0 / self._sample_rate
+            now = time.time()
+            elapsed = now - self._last_read_time
+
+            if elapsed < interval:
+                # Not enough time has passed, return empty dict
+                return {}
+
+            self._last_read_time = now
+
         return self._read_single_polled()
 
     def stop_acquisition(self) -> None:
