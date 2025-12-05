@@ -36,6 +36,18 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._curves: Dict[str, pg.PlotDataItem] = {}
         self._data_queue: Any = None
         self._stop_event = stop_event
+        self._palette = [
+            "#00d1b2",
+            "#209cee",
+            "#ffdd57",
+            "#ff3860",
+            "#b86bff",
+            "#48c774",
+            "#ff9f1c",
+            "#7f5af0",
+        ]
+        pg.setConfigOptions(antialias=True, background="#10121a", foreground="#f5f7fa")
+        self.setStyleSheet("background-color: #0b0d16; color: #f5f7fa;")
         self._setup_ui()
         self._timer = QtCore.QTimer()
         self._timer.setInterval(self._refresh_ms)
@@ -49,15 +61,25 @@ class LivePlotWindow(QtWidgets.QMainWindow):
     def _setup_ui(self) -> None:
         central = QtWidgets.QWidget()
         grid = QtWidgets.QGridLayout()
-        cols = max(1, int(len(self._plots_config) ** 0.5))
+        grid.setContentsMargins(16, 16, 16, 16)
+        grid.setSpacing(12)
+        cols = max(1, int(len(self._plots_config) ** 0.5) or 1)
         row = col = 0
-        for plot in self._plots_config:
+        for idx, plot in enumerate(self._plots_config):
             widget = pg.PlotWidget(title=plot.label or plot.signal_id)
-            widget.showGrid(x=True, y=True, alpha=0.3)
+            widget.setMenuEnabled(False)
+            widget.showGrid(x=True, y=True, alpha=0.2)
             if plot.y_min is not None or plot.y_max is not None:
-                widget.setYRange(plot.y_min if plot.y_min is not None else -1,
-                                 plot.y_max if plot.y_max is not None else 1)
-            curve = widget.plot(pen=plot.color or pg.mkPen(pg.mkColor("#00d1b2")))
+                widget.setYRange(
+                    plot.y_min if plot.y_min is not None else -1,
+                    plot.y_max if plot.y_max is not None else 1,
+                )
+            axes_pen = pg.mkPen("#6c7a89")
+            widget.getAxis("left").setPen(axes_pen)
+            widget.getAxis("bottom").setPen(axes_pen)
+            widget.getPlotItem().setLabels(left=plot.label or plot.signal_id, bottom="Time (s)")
+            color = plot.color or self._palette[idx % len(self._palette)]
+            curve = widget.plot(pen=pg.mkPen(pg.mkColor(color), width=2))
             grid.addWidget(widget, row, col)
             col += 1
             if col >= cols:

@@ -2,8 +2,23 @@ devices:
   - id: daq1
     resource: TCPIP0::169.254.214.234::inst0::INSTR
     driver_hint: daq6510driver
+  - id: dmm1
+    resource: TCPIP0::169.254.181.45::inst0::INSTR
+    driver_hint: dmm6500
 
 signals:
+  - id: dmm_voltage
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 1.0
+      options:
+        range: "1.0"
+        nplc: 1.0
+    plugins: []
+
   # Voltage rails
   - id: v_rail_1
     device: daq1
@@ -172,6 +187,76 @@ signals:
         autozero: OFF
     plugins: []
 
+  - id: v_rail_13
+    device: daq1
+    channel: "113"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  - id: v_rail_14
+    device: daq1
+    channel: "114"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  - id: v_rail_15
+    device: daq1
+    channel: "115"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  - id: v_rail_16
+    device: daq1
+    channel: "116"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  - id: v_rail_17
+    device: daq1
+    channel: "117"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
 csv_sink:
   enabled: true
   directory: data
@@ -186,7 +271,7 @@ ui:
   window_seconds: 120
   max_points: 2000
   queue_size: 4000
-  decimation: raw # or "minmax" binning
+  decimation: minmax # "raw" or "minmax" binning
   signals:
     - signal_id: v_rail_1
       label: "Rail 1"
@@ -224,6 +309,23 @@ ui:
     - signal_id: v_rail_12
       label: "Rail 12"
       color: "#ff7f50"
-
+    - signal_id: v_rail_13
+      label: "Rail 13"
+      color: "#363636"
+    - signal_id: v_rail_14
+      label: "Rail 14"
+      color: "#00d1b2"
+    - signal_id: v_rail_15
+      label: "Rail 15"
+      color: "#209cee"
+    - signal_id: v_rail_16
+      label: "Rail 16"
+      color: "#ffdd57"
+    - signal_id: v_rail_17
+      label: "Rail 17"
+      color: "#ff3860"
+    - signal_id: dmm_voltage
+      label: "DMM Voltage"
+      color: "#363636"
 plugins:
   search_path: []

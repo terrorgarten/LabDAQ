@@ -1,10 +1,57 @@
-Here is the architectural documentation based on the code provided. It uses **Mermaid.js** for diagrams (which renders in most modern Markdown viewers/editors like GitHub or Notion) and explains the core design decisions.
+# LabDAQ
 
----
+## Installation & Prerequisites
 
-# Architecture Document: Modular Python DAQ
+1. Install Python 3.12 (3.10+ should work) and a C compiler toolchain for any optional native deps (e.g., Visual Studio Build Tools on Windows).
+2. Create and activate a virtual environment.
+3. Install VISA runtime/drivers required by your instruments (e.g., NI-VISA) so `pyvisa` can talk to the hardware.
+4. Install LabDAQ in editable mode with the UI extras:
 
-## 1. High-Level Architecture
+```bash
+python -m venv .venv
+.venv\Scripts\activate  # or source .venv/bin/activate on Linux/macOS
+pip install --upgrade pip
+pip install -e .[ui]
+```
+
+### Quick run examples
+
+```bash
+# List available VISA resources and scaffold a config
+python -m src.cli scan system.scaffold.yaml
+
+# Run the multiplexor UI example
+python -m src.cli run system.multiplexor-ui.yaml
+```
+
+## Runtime Architecture Overview
+
+- **Acquisition core** – `AcquisitionOrchestrator` discovers instruments, spins up one `DeviceWorker` thread per device, and manages shared coordination primitives (stop events, queues, plugin chains).
+- **Bus & sinks** – every `SampleBatch` is published on the in-process `LocalBus`, allowing CSV logging, PyQtGraph, or future ZeroMQ/REST sinks to subscribe without touching the drivers.
+- **UI & other processes** – long-running UI/PSU/automation components are launched via `SubprocessService`, meaning the orchestrator simply treats them as sinks while letting Windows/macOS keep GUI work on the process main thread.
+- **Config-driven behavior** – YAML config feeds Pydantic models (`UiConfig`, `SignalConfig`, etc.) so orchestration, workers, and sinks all read from the same validated source of truth.
+
+## Extensibility & Multi-Process Roadmap
+
+- **Additional control planes** – the same sink abstraction can start a PSU control UI, a headless ZeroMQ publisher, or other automation helpers in their own processes without touching the acquisition loop.
+- **Remote/UIs** – the UI sink already runs out-of-process; swapping the snapshot queue for a ZeroMQ socket or WebSocket bridge is just a transport change because `DataAggregator` and `LivePlotWindow` are decoupled.
+- **Future device services** – `DeviceWorker` reads are isolated per instrument, so adding a PSU polling thread or a waveform generator simply means defining a new driver + worker; stop semantics (event + graceful shutdown) already align with multi-process deployments.
+- **Process supervision** – `SubprocessService` tracks PID/health so orchestrator shutdown tears down every helper (UI today, PSU or analytics later) without bespoke plumbing.
+
+## Core Data Structures
+
+| Structure | Purpose |
+| --- | --- |
+| `ReadSettings` / `SignalReadConfig` | Declarative read intent: mode (`single`/`buffered`), rate, batch size, and instrument-specific options. |
+| `SampleChunk` | Raw driver output, retaining acquisition metadata (`t0`, `dt`, `mode`, `meta`, `rtt_ms`). |
+| `SampleBatch` | Bus-friendly payload keyed by `signal_id`; sinks only depend on this shape. |
+| `SignalMapping` | Tuple mapping (`signal_id`, `channel_id`, `PluginChain`) so workers can demultiplex driver chunks. |
+| `UiConfig` / `UiSignalPlotConfig` | Governs snapshot windowing, queue sizing, decimation mode, and per-plot styling. |
+| `DataAggregator` snapshots | Rolling windows of numpy arrays backing both local PyQtGraph processes and future remote subscribers. |
+
+## Architecture Document: Modular Python DAQ
+
+# 1. High-Level Architecture
 The system is designed around a **Producer-Consumer** model decoupled by an internal message bus. It emphasizes a strict separation between **Logical Configuration** (User Intent) and **Physical Implementation** (Driver Logic).
 
 ### System Context Diagram
