@@ -171,3 +171,35 @@ python -m pytest -q
 python -m cli scan system.scaffold.yaml
 python -m cli run system.example.yaml
 ```
+
+## UI sink options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `ui.refresh_hz` | 30 | UI redraw rate; higher values raise CPU/GPU usage. |
+| `ui.window_seconds` | 30 | Rolling history kept in memory. |
+| `ui.max_points` | 2000 | Per-signal cap before trimming; applies before decimation. |
+| `ui.queue_size` | 2000 | Snapshot queue depth connecting acquisition to the UI process. |
+| `ui.decimation` | `minmax` | `minmax` bins data and keeps envelopes. `raw` streams every point (best for low-rate signals). |
+| `ui.signals[].y_min / y_max` | `None` | Optional plot bounds. |
+| `ui.signals[].color` | `None` | Hex color codes for PyQtGraph pens. |
+
+### Switching between raw and decimated plots
+
+Use `ui.decimation: raw` when displaying slow signals where every point matters and the sample rate is low enough that PyQtGraph can keep up. Stick with `minmax` for high-throughput buffered reads; it retains peaks/troughs without overwhelming the UI process.
+
+```
+ui:
+  enabled: true
+  refresh_hz: 20
+  window_seconds: 120
+  max_points: 2000
+  queue_size: 4000
+  decimation: raw
+  signals:
+    - signal_id: v_rail_1
+      label: "Rail 1"
+      color: "#00d1b2"
+```
+
+Set `decimation: minmax` for the original streaming behavior.

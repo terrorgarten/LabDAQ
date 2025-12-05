@@ -108,8 +108,10 @@ class LocalBus(AbstractBus):
         # Stop all workers
         for state in subs:
             if state.active:
-                state.active = False
-                state.queue.put(None)
+                try:
+                    state.queue.put(None, block=False)
+                except queue.Full:
+                    state.queue.put(None)
         for state in subs:
             state.thread.join(timeout=1.0)
 

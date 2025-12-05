@@ -48,10 +48,9 @@ class DeviceWorker(threading.Thread):
                     if chunks:
                         self._publish(chunks)
                     sleep_for = max(0.0, self.poll_interval - elapsed)
-                    if chunks:
-                        time.sleep(max(sleep_for, 0.0))
-                    else:
-                        time.sleep(min(self.poll_interval, 0.01))
+                    if self.stop_event.is_set():
+                        break
+                    time.sleep(max(min(self.poll_interval, 0.01), sleep_for))
                 except Exception as exc:
                     logger.exception("Read loop error for %s: %s", self.device.id, exc)
                     time.sleep(0.1)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
@@ -16,6 +17,7 @@ logging.basicConfig(level=logging.INFO)
 
 
 def run_acquisition(config_path: Path) -> None:
+    stop_requested = False
     try:
         cfg = load_system_config(config_path)
     except FileNotFoundError:
@@ -32,12 +34,15 @@ def run_acquisition(config_path: Path) -> None:
         orchestrator.start()
         logger.info("Acquisition started. Press Ctrl+C to stop.")
         while True:
-            pass
+            try:
+                time.sleep(0.5)
+            except KeyboardInterrupt:
+                stop_requested = True
+                logger.info("Stopping acquisition (Ctrl+C)...")
+                break
     except DeviceDiscoveryError as exc:
         logger.error("Device discovery failed: %s", exc)
         sys.exit(1)
-    except KeyboardInterrupt:
-        logger.info("Stopping acquisition...")
     except Exception as exc:
         logger.error("Acquisition failed: %s", exc)
         logger.debug("Full traceback:", exc_info=True)
@@ -51,6 +56,8 @@ def run_acquisition(config_path: Path) -> None:
             bus.close()
         except Exception as exc:
             logger.error("Error closing bus: %s", exc)
+        if stop_requested:
+            sys.exit(0)
 
 
 def scan_resources(output_path: Path) -> None:

@@ -53,10 +53,24 @@ class CsvSinkConfig(BaseModel):
     topic_prefix: str = "data."
 
 
+class UiSignalPlotConfig(BaseModel):
+    signal_id: str
+    label: str | None = None
+    color: str | None = None
+    y_min: float | None = None
+    y_max: float | None = None
+
+
 class UiConfig(BaseModel):
     enabled: bool = False
     endpoint: str | None = None
-    topic_prefix: str = "ui."
+    topic_prefix: str = "data."
+    refresh_hz: float = Field(default=30.0, gt=0.0, le=120.0)
+    window_seconds: float = Field(default=30.0, gt=0.1)
+    max_points: int = Field(default=2000, ge=100)
+    queue_size: int = Field(default=2000, ge=200)
+    decimation: Literal["minmax", "raw"] = "minmax"
+    signals: list[UiSignalPlotConfig] = Field(default_factory=list)
 
 
 class PluginsConfig(BaseModel):
@@ -101,6 +115,14 @@ class SystemConfig(BaseModel):
             formatted = ", ".join(f"{device}:{channel}" for device, channel in sorted(set(channel_duplicates)))
             msg = f"Device channels configured multiple times: {formatted}"
             raise ValueError(msg)
+
+        if self.ui.signals:
+            known_signals = {sig.id for sig in self.signals}
+            missing = [cfg.signal_id for cfg in self.ui.signals if cfg.signal_id not in known_signals]
+            if missing:
+                missing_list = ", ".join(sorted(set(missing)))
+                msg = f"UI sink references unknown signals: {missing_list}"
+                raise ValueError(msg)
 
         return self
 

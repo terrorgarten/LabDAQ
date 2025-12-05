@@ -13,6 +13,13 @@ from src.core.config.models import SystemConfig
 from src.core.models import ReadMode, ReadSettings
 from src.core.sinks.base import BaseSink
 from src.core.sinks.csv_sink import CsvSink
+
+# UI sink is optional to keep headless installs lean
+try:
+    from src.core.sinks.ui.sink import PyQtGraphSink
+except Exception:  # pragma: no cover - UI extra not installed
+    PyQtGraphSink = None  # type: ignore
+
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin, PluginChain
 
@@ -34,7 +41,7 @@ class AcquisitionOrchestrator:
         self._visa_rm = resource_manager
         self._devices: Dict[str, BaseReadDevice] = {}
         self._owns_rm = resource_manager is None
-        self._sinks = sinks or []
+        self._sinks = list(sinks) if sinks else []
 
     def start(self) -> None:
         if self._visa_rm is None:
@@ -71,6 +78,13 @@ class AcquisitionOrchestrator:
                         topic_prefix=cfg.topic_prefix,
                     )
                 )
+        ui_cfg = self.config.ui
+        if ui_cfg.enabled:
+            if PyQtGraphSink is None:
+                logger.warning("UI requested but ui extra missing; skipping PyQtGraph sink")
+            else:
+                known_signal_ids = [sig.id for sig in self.config.signals]
+                self._sinks.append(PyQtGraphSink(ui_cfg, known_signal_ids))
         for sink in self._sinks:
             try:
                 sink.attach(self.bus)
@@ -90,6 +104,7 @@ class AcquisitionOrchestrator:
         for driver in self._devices.values():
             driver.shutdown()
         self._devices.clear()
+        self._sinks.clear()
         if self._visa_rm and self._owns_rm:
             try:
                 self._visa_rm.close()
