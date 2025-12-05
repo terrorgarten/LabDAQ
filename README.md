@@ -1,0 +1,205 @@
+Here is the architectural documentation based on the code provided. It uses **Mermaid.js** for diagrams (which renders in most modern Markdown viewers/editors like GitHub or Notion) and explains the core design decisions.
+
+---
+
+# Architecture Document: Modular Python DAQ
+
+## 1. High-Level Architecture
+The system is designed around a **Producer-Consumer** model decoupled by an internal message bus. It emphasizes a strict separation between **Logical Configuration** (User Intent) and **Physical Implementation** (Driver Logic).
+
+### System Context Diagram
+
+```mermaid
+graph TD
+    subgraph Configuration
+        YAML[System Config YAML] -->|Loads| ConfigObj[Configuration Models]
+    end
+
+    subgraph "Core Orchestration"
+        Orch[Acquisition Orchestrator] -->|Spawns| Worker1[Device Worker Thread 1]
+        Orch -->|Spawns| Worker2[Device Worker Thread 2]
+    end
+
+    subgraph "Hardware Abstraction Layer"
+        Worker1 -->|Calls| Driver1[Driver: Keithley DMM]
+        Worker2 -->|Calls| Driver2[Driver: LakeShore Controller]
+        
+        Driver1 -.->|SCPI| HW1[Hardware Device]
+        Driver2 -.->|SCPI| HW2[Hardware Device]
+    end
+
+    subgraph "Data Transport"
+        Worker1 -->|Publish| Bus[Message Bus]
+        Worker2 -->|Publish| Bus
+    end
+
+    subgraph "Sinks (Consumers)"
+        Bus -->|Subscribe| CSV[CSV Logger]
+        Bus -->|Subscribe| DB[Database/UI Sink]
+    end
+
+    ConfigObj --> Orch
+```
+
+---
+
+## 2. Key Architectural Decisions & Reasoning
+
+### A. Thread-Per-Device Concurrency
+**Decision:** Each physical instrument runs in its own isolated `DeviceWorker` thread.
+**Reasoning:**
+1.  **VISA I/O & The GIL:** Python's Global Interpreter Lock (GIL) is released during I/O operations (like `pyvisa.read`). This allows Python to efficiently handle multiple instruments simultaneously without blocking.
+2.  **Fault Isolation:** If one device times out or hangs, it stalls only its own thread, not the entire acquisition system or the UI.
+3.  **Independent Timing:** A slow temperature controller (reading every 1s) does not block a fast DMM (reading every 10ms).
+
+### B. Configuration: "Logical Intent" vs. "Physical Hardware"
+**Decision:** Users configure **Signals** (e.g., "Heater_Temp"), not just Device Channels. Configuration is per-signal, not per-device.
+**Reasoning:**
+*   Allows the hardware to be swapped (e.g., changing from a DMM to a DAQ card) without changing the downstream analysis/UI code which relies on the logical `signal_id`.
+*   The `build_channel_settings` function aggregates these logical requests and passes them to the driver, allowing the driver to validate if the hardware can physically support the requested combination.
+
+### C. The "Intelligent Driver" Pattern
+**Decision:** The Driver class (`BaseReadDevice`) is responsible for determining the execution strategy (Polling vs. Buffering).
+**Reasoning:**
+*   The generic `DeviceWorker` is "dumb"; it just calls `read()`.
+*   The Driver receives the configuration map. It checks: *"Are all channels requesting high speed?"*
+    *   **If Yes:** It configures the hardware **Scan List** and **Buffer**. `read()` becomes a buffer fetch.
+    *   **If No:** It configures for **Software Polling**. `read()` loops through channels manually.
+*   This hides the complexity of SCPI scan lists from the rest of the application.
+
+### D. The Data Bus & Plugin Chain
+**Decision:** Data is published to a Bus (`data.{signal_id}`) after passing through a `PluginChain`.
+**Reasoning:**
+*   **Decoupling:** The UI or Database doesn't need to know which device produced the data, only the `signal_id`.
+*   **On-the-fly Processing:** The `PluginChain` allows injecting logic like "Convert Volts to Kelvin" or "Moving Average" *before* the data hits the bus, keeping sinks simple.
+
+---
+
+## 3. Sequence of Operations
+
+### Startup & Configuration Phase
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Orch as Orchestrator
+    participant Disc as Discovery
+    participant Driver as Device Driver
+    participant Worker as Device Worker
+
+    User->>Orch: Start(config)
+    Orch->>Disc: discover_devices(config)
+    Disc->>Driver: create_driver_for_session()
+    Driver-->>Disc: Driver Instance
+    
+    Orch->>Orch: build_channel_settings()
+    Note right of Orch: Aggregates logical signals<br/>per device ID
+    
+    Orch->>Driver: configure_channels(settings_dict)
+    Note right of Driver: Validates hardware constraints.<br/>Decides Polling vs Scanning.
+    
+    Orch->>Worker: Init(Driver, SignalMap)
+    Orch->>Worker: Start Thread
+```
+
+### Acquisition Phase (The Loop)
+
+```mermaid
+sequenceDiagram
+    participant Worker as Device Worker Thread
+    participant Driver as Device Driver
+    participant HW as Hardware (SCPI)
+    participant Bus as Message Bus
+
+    loop Every poll_interval
+        Worker->>Driver: read()
+        
+        alt Buffered Mode
+            Driver->>HW: TRAC:ACT? (Points available?)
+            HW-->>Driver: 10
+            Driver->>HW: TRAC:DATA? (Fetch Batch)
+            HW-->>Driver: [0.1, 101, 0.2, 102...]
+            Driver-->>Worker: {101: Chunk, 102: Chunk}
+        else Polling Mode
+            Driver->>HW: MEAS? (@101)
+            HW-->>Driver: 0.1
+            Driver-->>Worker: {101: Chunk}
+        end
+
+        Worker->>Worker: Map ChannelID -> SignalID
+        Worker->>Worker: Run Plugins (e.g. Scaling)
+        Worker->>Bus: Publish(SignalID, ProcessedBatch)
+    end
+```
+
+---
+
+## 4. Data Structures
+
+The system relies on structured data to maintain type safety and context.
+
+| Structure | Role | Key Fields |
+| :--- | :--- | :--- |
+| **`ReadSettings`** | Describes *how* to read a channel. | `mode` (Single/Buffered), `rate_hz`, `batch_size` |
+| **`SampleChunk`** | Raw data output from a Driver. | `values` (numpy array), `t0` (timestamp), `dt` (interval), `meta` |
+| **`SampleBatch`** | Logical data on the Bus. | `signal_id` (Logical Name), `values`, `t0` |
+| **`SignalMapping`** | Links physical to logical in Worker. | `(signal_id, channel_id, plugin_chain)` |
+
+## 5. Extensibility Guide
+
+1.  **Adding a Device:**
+    *   Create a class inheriting `BaseReadDevice`.
+    *   Decorate with `@register_driver`.
+    *   Implement `detect`, `configure_channels`, `start_acquisition`, `read`.
+2.  **Adding a Sink:**
+    *   Inherit `BaseSink`.
+    *   Implement `process_message`.
+    *   Add to `AcquisitionOrchestrator` list.
+3.  **Adding Processing Logic:**
+    *   Create a `BaseSignalPlugin`.
+    *   Add it to the YAML config under `plugins` for a specific signal.
+
+# LabDAQ
+
+Modular laboratory data acquisition framework with pluggable drivers, configurable workers, and passive sinks over a message bus.
+
+## Quickstart
+
+```powershell
+pip install -e .
+python -m pytest -q
+python -m cli scan system.scaffold.yaml
+python -m cli run system.example.yaml
+```
+
+## UI sink options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `ui.refresh_hz` | 30 | UI redraw rate; higher values raise CPU/GPU usage. |
+| `ui.window_seconds` | 30 | Rolling history kept in memory. |
+| `ui.max_points` | 2000 | Per-signal cap before trimming; applies before decimation. |
+| `ui.queue_size` | 2000 | Snapshot queue depth connecting acquisition to the UI process. |
+| `ui.decimation` | `minmax` | `minmax` bins data and keeps envelopes. `raw` streams every point (best for low-rate signals). |
+| `ui.signals[].y_min / y_max` | `None` | Optional plot bounds. |
+| `ui.signals[].color` | `None` | Hex color codes for PyQtGraph pens. |
+
+### Switching between raw and decimated plots
+
+Use `ui.decimation: raw` when displaying slow signals where every point matters and the sample rate is low enough that PyQtGraph can keep up. Stick with `minmax` for high-throughput buffered reads; it retains peaks/troughs without overwhelming the UI process.
+
+```
+ui:
+  enabled: true
+  refresh_hz: 20
+  window_seconds: 120
+  max_points: 2000
+  queue_size: 4000
+  decimation: raw
+  signals:
+    - signal_id: v_rail_1
+      label: "Rail 1"
+      color: "#00d1b2"
+```
+
+Set `decimation: minmax` for the original streaming behavior.

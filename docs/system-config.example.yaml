@@ -1,0 +1,68 @@
+# Example system configuration for LabDAQ
+# This file documents the core sections and illustrates typical values.
+
+# List of physical devices (one per VISA resource)
+devices:
+  - id: dmm1                  # Logical name referenced by signals
+    resource: TCPIP0::192.168.0.10::INSTR
+    driver_hint: dmm6500      # Optional hint to speed up driver selection
+
+  - id: scanner1
+    resource: GPIB0::5::INSTR
+    driver_hint: daq6510
+
+# Signals describe logical data streams mapped to device channels
+signals:
+  - id: voltage_ch1
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: buffered          # "single" for on-demand, "buffered" for batch
+      rate_hz: 10.0
+      batch_size: 16
+      options:
+        range: 10
+        nplc: 1.0
+    plugins: []               # Will hold signal-level processing steps
+
+  - id: temp_probe_101
+    device: scanner1
+    channel: "101"
+    unit: C
+    read:
+      mode: single
+      rate_hz: 1.0
+      batch_size: 1
+      options:
+        measurement_type: TEMP
+    plugins: []
+
+# CSV sink configuration (passive subscriber)
+csv_sink:
+  enabled: true
+  directory: data            # Relative or absolute path for CSV output
+
+# UI sink / publisher configuration (future use)
+ui:
+  enabled: true
+  endpoint: null
+  topic_prefix: data.
+  refresh_hz: 30
+  window_seconds: 60
+  max_points: 4000
+  queue_size: 4000
+  decimation: minmax  # or "raw" to stream every point (best for <100 Hz signals)
+  signals:
+    - signal_id: voltage_ch1
+      label: "Voltage"
+      color: "#00d1b2"
+      y_min: -5
+      y_max: 5
+    - signal_id: temp_probe_101
+      label: "Probe 101"
+      color: "#f14668"
+
+# Plugin subsystem configuration (future dynamic loading)
+plugins:
+  search_path: []            # Additional directories to scan for plugins

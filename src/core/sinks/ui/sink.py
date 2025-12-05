@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import logging
+import multiprocessing as mp
+import queue
+import signal
+import threading
+import time
+from typing import Any, Iterable, Optional
+
+from src.core.bus.base import AbstractBus, Subscription
+from src.core.config.models import UiConfig
+from src.core.models import SampleBatch
+from src.core.process.service import SubprocessService
+from src.core.sinks.base import BaseSink
+from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
+from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, UiApp
+
+logger = logging.getLogger(__name__)
+
+
+def _ui_process_entry(
+    plots: list[PlotDescriptor],
+    refresh_ms: int,
+    snapshot_queue: mp.Queue[Any],
+    control_queue: mp.Queue[str],
+    status_queue: mp.Queue[str],
+    ready: mp.Event,
+    stop_flag: mp.Event,
+) -> None:
+    try:
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except (ValueError, AttributeError):  # pragma: no cover - platform specific
+            pass
+        app = UiApp([])
+        window = LivePlotWindow(plots, refresh_ms, stop_flag)
+        window.bind_snapshot_queue(snapshot_queue)
+        window.show()
+        ready.set()
+
+        from PyQt5 import QtCore  # Local import confined to UI process
+
+        def poll_control() -> None:
+            while True:
+                try:
+                    command = control_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if command == "stop":
+                    stop_flag.set()
+                    app.quit()
+                    return
+
+        control_timer = QtCore.QTimer()
+        control_timer.setInterval(200)
+        control_timer.timeout.connect(poll_control)
+        control_timer.start()
+        app.exec_()
+    except Exception as exc:  # pragma: no cover - UI only
+        logger.exception("UI process failed: %s", exc)
+        ready.set()
+    finally:
+        try:
+            status_queue.put_nowait("closed")
+        except Exception:  # pragma: no cover - best effort
+            pass
+
+
+class PyQtGraphSink(BaseSink):
+    """Live plotting sink that stays decoupled from acquisition workers."""
+
+    def __init__(self, config: UiConfig, signal_ids: Iterable[str]) -> None:
+        if not config.enabled:
+            raise ValueError("UI sink initialized while disabled in config")
+        self._config = config
+        self._signal_ids = list(signal_ids)
+        self._subscription: Optional[Subscription] = None
+        self._bus: Optional[AbstractBus] = None
+        decimator = create_decimator(config.decimation)
+        self._aggregator = DataAggregator(
+            signal_ids=self._signal_ids,
+            window_seconds=config.window_seconds,
+            max_points=config.max_points,
+            decimator=decimator,
+        )
+        self._ready_event = mp.Event()
+        self._stop_event = mp.Event()
+        self._snapshot_queue: mp.Queue[Any] = mp.Queue(maxsize=config.queue_size)
+        self._control_queue: mp.Queue[str] = mp.Queue(maxsize=8)
+        self._status_queue: mp.Queue[str] | None = None
+        self._ui_service: SubprocessService | None = None
+        self._backpressure_logger = logging.getLogger(f"{__name__}.queue")
+        self._publisher_thread: Optional[threading.Thread] = None
+        self._publisher_stop = threading.Event()
+        self._last_payload: dict[str, tuple[list[float], list[float]]] | None = None
+        self._monitor_thread: Optional[threading.Thread] = None
+        self._monitor_stop = threading.Event()
+
+    def attach(self, bus: AbstractBus) -> None:
+        self._bus = bus
+        self._subscription = bus.subscribe(self._config.topic_prefix, self._handle_batch)
+        logger.info("PyQtGraph sink subscribed to %s", self._config.topic_prefix)
+        self._start_ui()
+        self._start_publisher()
+
+    def detach(self) -> None:
+        if self._subscription:
+            self._subscription.unsubscribe()
+            self._subscription = None
+        self._publisher_stop.set()
+        if self._publisher_thread and self._publisher_thread.is_alive():
+            self._publisher_thread.join(timeout=1.0)
+        self._stop_event.set()
+        try:
+            self._control_queue.put_nowait("stop")
+        except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
+            pass
+        self._stop_monitor()
+        if self._ui_service:
+            self._ui_service.stop()
+        self._snapshot_queue.close()
+        self._control_queue.close()
+        if self._status_queue:
+            self._status_queue.close()
+            self._status_queue = None
+        self._ui_service = None
+        self._bus = None
+
+    def _handle_batch(self, topic: str, batch: SampleBatch) -> None:
+        self._aggregator.ingest(batch)
+
+    def _start_ui(self) -> None:
+        plots = list(self._build_plots())
+        self._ready_event.clear()
+        self._stop_event.clear()
+        self._status_queue = mp.Queue(maxsize=32)
+        self._ui_service = SubprocessService(
+            name="ui-sink",
+            target=_ui_process_entry,
+            args=(
+                plots,
+                self._refresh_interval_ms,
+                self._snapshot_queue,
+                self._control_queue,
+                self._status_queue,
+                self._ready_event,
+                self._stop_event,
+            ),
+        )
+        self._ui_service.start()
+        if not self._ready_event.wait(timeout=5.0):
+            raise RuntimeError("UI process failed to initialize")
+        self._start_monitor()
+
+    def _start_publisher(self) -> None:
+        if self._publisher_thread and self._publisher_thread.is_alive():
+            return
+
+        def publish_loop() -> None:
+            interval = 1.0 / max(1.0, self._config.refresh_hz)
+            next_emit = time.time()
+            while not self._publisher_stop.is_set():
+                now = time.time()
+                if now < next_emit:
+                    time.sleep(min(0.01, next_emit - now))
+                    continue
+                snapshot = self._aggregator.snapshot()
+                payload: dict[str, tuple[list[float], list[float]]] = {
+                    sid: (snap.timestamps.astype(float).tolist(), snap.values.astype(float).tolist())
+                    for sid, snap in snapshot.items()
+                }
+                if not payload and self._last_payload is not None:
+                    payload = self._last_payload
+                try:
+                    self._snapshot_queue.put_nowait(payload)
+                    self._last_payload = payload
+                except queue.Full:
+                    self._backpressure_logger.warning("UI queue is full; dropping frame")
+                except (BrokenPipeError, EOFError, OSError, ValueError):
+                    self._backpressure_logger.info("UI queue closed; stopping publisher loop")
+                    break
+                next_emit = now + interval
+
+        self._publisher_stop.clear()
+        self._publisher_thread = threading.Thread(target=publish_loop, name="ui-publisher", daemon=True)
+        self._publisher_thread.start()
+
+    def _start_monitor(self) -> None:
+        if self._monitor_thread and self._monitor_thread.is_alive():
+            return
+        if not self._status_queue:
+            return
+
+        def watch() -> None:
+            while not self._monitor_stop.is_set():
+                try:
+                    msg = self._status_queue.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                except (EOFError, OSError, ValueError):
+                    break
+                if msg == "closed":
+                    logger.info("UI process exited; continuing acquisition without plots")
+                    self._stop_event.set()
+                    break
+
+        self._monitor_stop.clear()
+        self._monitor_thread = threading.Thread(target=watch, name="ui-monitor", daemon=True)
+        self._monitor_thread.start()
+
+    def _stop_monitor(self) -> None:
+        self._monitor_stop.set()
+        if self._monitor_thread and self._monitor_thread.is_alive():
+            self._monitor_thread.join(timeout=1.0)
+        self._monitor_thread = None
+
+    def _build_plots(self) -> Iterable[PlotDescriptor]:
+        if self._config.signals:
+            return [
+                PlotDescriptor(
+                    signal_id=cfg.signal_id,
+                    label=cfg.label or cfg.signal_id,
+                    color=cfg.color,
+                    y_min=cfg.y_min,
+                    y_max=cfg.y_max,
+                )
+                for cfg in self._config.signals
+            ]
+        return [PlotDescriptor(signal_id=sid, label=sid) for sid in self._signal_ids]
+
+    @property
+    def _refresh_interval_ms(self) -> int:
+        return max(1, int(1000.0 / max(1.0, self._config.refresh_hz)))
