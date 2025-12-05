@@ -4,13 +4,12 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: add config examples">
-      <change beforePath="$PROJECT_DIR$/.idea/copilotDiffState.xml" beforeDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: improve ux of the plots">
+      <change afterPath="$PROJECT_DIR$/configs/system.highspeed-ui.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/copilotDiffState.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/copilotDiffState.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/configs/system.multiplexor-ui.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/configs/system.multiplexor-ui.yaml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/aggregator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/aggregator.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/view.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/view.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -230,7 +229,23 @@
       <option name="project" value="LOCAL" />
       <updated>1764945119064</updated>
     </task>
-    <option name="localTasksCounter" value="15" />
+    <task id="LOCAL-00015" summary="feat: improve ux of the plots">
+      <option name="closed" value="true" />
+      <created>1764948397247</created>
+      <option name="number" value="00015" />
+      <option name="presentableId" value="LOCAL-00015" />
+      <option name="project" value="LOCAL" />
+      <updated>1764948397247</updated>
+    </task>
+    <task id="LOCAL-00016" summary="feat: improve ux of the plots">
+      <option name="closed" value="true" />
+      <created>1764948405321</created>
+      <option name="number" value="00016" />
+      <option name="presentableId" value="LOCAL-00016" />
+      <option name="project" value="LOCAL" />
+      <updated>1764948405321</updated>
+    </task>
+    <option name="localTasksCounter" value="17" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -262,7 +277,8 @@
     <MESSAGE value="feat: add intervals, add config validation steps for channel ids" />
     <MESSAGE value="feat: Live plots implementation" />
     <MESSAGE value="feat: add config examples" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat: add config examples" />
+    <MESSAGE value="feat: improve ux of the plots" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat: improve ux of the plots" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

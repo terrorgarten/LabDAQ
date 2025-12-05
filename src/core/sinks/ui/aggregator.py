@@ -18,6 +18,7 @@ class SeriesSnapshot:
     signal_id: str
     timestamps: np.ndarray
     values: np.ndarray
+    version: int
 
 
 class Decimator(Protocol):
@@ -95,6 +96,7 @@ class SignalSeries:
         self._timestamps: deque[float] = deque()
         self._values: deque[float] = deque()
         self._dirty = False
+        self._version = 0
         self._last_snapshot: SeriesSnapshot | None = None
 
     def ingest(self, batch: SampleBatch) -> None:
@@ -108,26 +110,27 @@ class SignalSeries:
             self._timestamps.append(float(t))
             self._values.append(float(v))
         self._trim()
-        self._dirty = True
+        self._mark_dirty()
 
     def snapshot(self, reference_time: float | None = None) -> SeriesSnapshot | None:
-        if not self._timestamps:
-            return None
-        self._trim(reference_time)
-        if not self._timestamps:
-            self._last_snapshot = None
-            self._dirty = False
-            return None
-        if not self._dirty and self._last_snapshot is not None:
-            return self._last_snapshot
-        snap = SeriesSnapshot(
-            signal_id=self.signal_id,
-            timestamps=np.asarray(self._timestamps, dtype=np.float64),
-            values=np.asarray(self._values, dtype=np.float64),
-        )
-        self._last_snapshot = snap
-        self._dirty = False
-        return snap
+         if not self._timestamps:
+             return None
+         self._trim(reference_time)
+         if not self._timestamps:
+             self._last_snapshot = None
+             self._dirty = False
+             return None
+         if not self._dirty and self._last_snapshot is not None:
+             return self._last_snapshot
+         snap = SeriesSnapshot(
+             signal_id=self.signal_id,
+             timestamps=np.asarray(self._timestamps, dtype=np.float64),
+             values=np.asarray(self._values, dtype=np.float64),
+             version=self._version,
+         )
+         self._last_snapshot = snap
+         self._dirty = False
+         return snap
 
     def _extract_timestamps(self, batch: SampleBatch) -> np.ndarray:
         count = batch.values.size
@@ -147,14 +150,22 @@ class SignalSeries:
         if reference_time is None:
             reference_time = self._timestamps[-1]
         cutoff = reference_time - self._window_seconds
+        trimmed = False
         while self._timestamps and self._timestamps[0] < cutoff:
             self._timestamps.popleft()
             self._values.popleft()
-            self._dirty = True
+            trimmed = True
         while len(self._timestamps) > self._max_points:
             self._timestamps.popleft()
             self._values.popleft()
-            self._dirty = True
+            trimmed = True
+        if trimmed:
+            self._mark_dirty()
+
+    def _mark_dirty(self) -> None:
+        self._dirty = True
+        self._version += 1
+
 
 class DataAggregator:
     """Thread-safe in-memory store of UI-ready signal series."""

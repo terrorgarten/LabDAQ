@@ -167,7 +167,7 @@ class PyQtGraphSink(BaseSink):
                     continue
                 snapshot = self._aggregator.snapshot()
                 payload: dict[str, tuple[list[float], list[float]]] = {
-                    sid: (snap.timestamps.astype(float).tolist(), snap.values.astype(float).tolist())
+                    sid: (snap.timestamps.tolist(), snap.values.tolist())
                     for sid, snap in snapshot.items()
                 }
                 if not payload and self._last_payload is not None:

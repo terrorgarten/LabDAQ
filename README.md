@@ -224,12 +224,10 @@ python -m cli run system.example.yaml
 | Option | Default | Description |
 | --- | --- | --- |
 | `ui.refresh_hz` | 30 | UI redraw rate; higher values raise CPU/GPU usage. |
-| `ui.window_seconds` | 30 | Rolling history kept in memory. |
+| `ui.window_seconds` | 30 | Rolling history kept in memory; shorten (e.g., 20s) for many fast signals. |
 | `ui.max_points` | 2000 | Per-signal cap before trimming; applies before decimation. |
 | `ui.queue_size` | 2000 | Snapshot queue depth connecting acquisition to the UI process. |
-| `ui.decimation` | `minmax` | `minmax` bins data and keeps envelopes. `raw` streams every point (best for low-rate signals). |
-| `ui.signals[].y_min / y_max` | `None` | Optional plot bounds. |
-| `ui.signals[].color` | `None` | Hex color codes for PyQtGraph pens. |
+| `ui.decimation` | `minmax` | `minmax` bins data while preserving peaks; use `raw` only below ~100 Hz per signal. |
 
 ### Switching between raw and decimated plots
 
