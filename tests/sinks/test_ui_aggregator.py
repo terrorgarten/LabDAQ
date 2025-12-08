@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import numpy as np
 import time
 
+import numpy as np
 from src.core.models import ReadMode, SampleBatch
 from src.core.sinks.ui.aggregator import DataAggregator, MinMaxDecimator, RasterDecimator
 

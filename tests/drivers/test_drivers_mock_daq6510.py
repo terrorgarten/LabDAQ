@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.mock_daq6510 import MockDaq6510
 from src.drivers.session.base import InstrumentSession

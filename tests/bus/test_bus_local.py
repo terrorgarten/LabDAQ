@@ -2,7 +2,6 @@ import time
 from typing import Any, List, Tuple
 
 import pytest
-
 from src.core.bus.local_bus import LocalBus
 
 

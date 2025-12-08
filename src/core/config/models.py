@@ -36,6 +36,24 @@ class PluginConfig(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class GlobalPluginOutputConfig(BaseModel):
+    """Describes one output signal from a plugin."""
+
+    id: str
+    topic: str | None = None  # defaults to data.{id}
+    kind: str = "time_series"  # "time_series", "scatter", etc.
+
+
+class GlobalPluginConfig(BaseModel):
+    """Configuration for a global/multi-signal plugin worker."""
+
+    id: str  # unique plugin instance ID
+    type: str  # plugin type from registry (e.g., "shunt_current")
+    inputs: list[str]  # signal IDs this plugin consumes
+    outputs: list[GlobalPluginOutputConfig]
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class SignalConfig(BaseModel):
     id: str
     device: str
@@ -75,6 +93,7 @@ class UiConfig(BaseModel):
 
 class PluginsConfig(BaseModel):
     search_path: list[str] = Field(default_factory=list)
+    global_plugins: list[GlobalPluginConfig] = Field(default_factory=list)
 
 
 class SystemConfig(BaseModel):

@@ -248,3 +248,86 @@ ui:
 ```
 
 Set `decimation: minmax` for the original streaming behavior.
+
+## Plugin System
+
+LabDAQ supports extensible signal processing via a decorator-based plugin registry. Plugins can:
+- Transform single signals (e.g., voltage → current)
+- Combine multiple signals (e.g., create IV scatter plots)
+- Emit multiple outputs from one input
+- Chain with each other (outputs become inputs to downstream plugins)
+
+### Creating a custom plugin
+
+```python
+# my_plugins.py
+from src.plugins.base import BaseSignalPlugin
+from src.plugins.registry import register_plugin
+from src.core.models import SampleChunk
+import numpy as np
+
+@register_plugin("my_scaler")
+class MyScalerPlugin(BaseSignalPlugin):
+    """Example: multiply signal by a constant."""
+    
+    def __init__(self, config):
+        super().__init__(config)
+        self._input = config["inputs"][0]
+        self._output = config["outputs"][0]["id"]
+        self._factor = self.params.get("factor", 1.0)
+    
+    @property
+    def input_signals(self):
+        return [self._input]
+    
+    @property
+    def output_signals(self):
+        return [self._output]
+    
+    def process(self, inputs):
+        chunk = inputs.get(self._input)
+        if chunk is None:
+            return []
+        
+        scaled = chunk.values * self._factor
+        output = SampleChunk(
+            signal_id=self._output,
+            t0=chunk.t0,
+            dt=chunk.dt,
+            values=scaled,
+            mode=chunk.mode,
+            meta={**chunk.meta, "scaled_by": self._factor},
+        )
+        return [output]
+```
+
+Then in your YAML config:
+
+```yaml
+plugins:
+  global_plugins:
+    - id: my_instance
+      type: my_scaler
+      inputs: [raw_signal]
+      outputs:
+        - id: scaled_signal
+          kind: time_series
+      params:
+        factor: 2.5
+```
+
+### Built-in plugins
+
+- **`shunt_current`**: Convert voltage drop across a shunt resistor to current (`I = V / R`).
+- **`voltage_current_scatter`**: Combine voltage and current signals into scatter data for IV curves.
+- **`scale`**: Linear transform (`output = input * scale + offset`).
+
+### How it works
+
+1. Device workers publish raw signals on the bus (`data.<signal_id>`).
+2. Plugin workers subscribe to their input signals, buffer recent batches.
+3. When all inputs are ready, the plugin runs and publishes new signals.
+4. Sinks (CSV, UI, etc.) subscribe to both raw and derived signals.
+5. Plugins can chain: one plugin's output can be another's input.
+
+This architecture keeps plugins decoupled from devices and sinks, making the system extensible without modifying core code.

@@ -1,15 +1,50 @@
-from abc import abstractmethod, ABC
+"""Base plugin interface and chain runner."""
+from __future__ import annotations
+
+import logging
+from abc import ABC, abstractmethod
+from typing import Any, Dict, List
 
 from src.core.models import SampleChunk
 
+logger = logging.getLogger(__name__)
+
 
 class BaseSignalPlugin(ABC):
-    """Base class for signal processing plugins."""
+    """Abstract base for signal processing plugins.
+
+    Plugins can transform batches, emit multiple outputs, or combine signals.
+    Subclasses should be decorated with @register_plugin for auto-discovery.
+    """
+
+    def __init__(self, config: Dict[str, Any]) -> None:
+        """Initialize with configuration dictionary (params from YAML)."""
+        self.config = config
+        self.params = config.get("params", {})
 
     @abstractmethod
-    def process(self, sample_chunk: SampleChunk) -> SampleChunk:
-        """Process the input sample chunk and return the transformed chunk."""
-        ...
+    def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
+        """Transform input chunk(s) and return one or more output chunks.
+
+        Args:
+            inputs: dict mapping input signal IDs to their latest chunks.
+
+        Returns:
+            List of output chunks (can have new signal_ids).
+        """
+        pass
+
+    @property
+    @abstractmethod
+    def input_signals(self) -> List[str]:
+        """Return list of input signal IDs this plugin requires."""
+        pass
+
+    @property
+    @abstractmethod
+    def output_signals(self) -> List[str]:
+        """Return list of output signal IDs this plugin produces."""
+        pass
 
 
 class PluginChain:

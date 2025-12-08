@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any, Dict, List
 
-import logging
 import numpy as np
-import time
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession

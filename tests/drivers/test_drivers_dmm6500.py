@@ -4,7 +4,6 @@ from typing import Dict, List
 
 import numpy as np
 import pytest
-
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.dmm6500 import Dmm6500Driver
 from src.drivers.session.base import InstrumentSession

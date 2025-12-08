@@ -4,12 +4,46 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: improve ux of the plots">
-      <change afterPath="$PROJECT_DIR$/configs/system.highspeed-ui.yaml" afterDir="false" />
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: plotting improvements and testing">
+      <change afterPath="$PROJECT_DIR$/docs/LINTING_FIXES.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/docs/PLUGIN_QUICKSTART.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/docs/PLUGIN_SYSTEM.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/src/plugins/builtin.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/src/plugins/registry.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/src/plugins/worker.py" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/system.plugin-demo.yaml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/copilotDiffState.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/copilotDiffState.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/aggregator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/aggregator.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/configs/system.multiplexor-ui.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/configs/system.multiplexor-ui.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/cli.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/cli.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/discovery.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/discovery.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/scanner.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/scanner.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/worker.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/log_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/log_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/view.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/view.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/daq6510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm6500.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/dmm7510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm7510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/mock_daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/mock_daq6510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/mock_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/mock_dmm6500.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/registry.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/registry.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/session/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/session/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/session/visa_session.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/session/visa_session.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/base.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/plugins/base.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/bus/test_bus_local.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/bus/test_bus_local.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm6500.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm7510.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_dmm7510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_daq6510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_drivers_mock_dmm6500.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/drivers/test_session_exceptions.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/drivers/test_session_exceptions.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/sinks/test_ui_aggregator.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/sinks/test_ui_aggregator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_config_loader.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_config_loader.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -31,6 +65,11 @@
       </map>
     </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="JsbtTreeLayoutManager">
+    <layout place="tools.popupGrunt">
+      <scroll-view-position x="0" y="0" />
+    </layout>
   </component>
   <component name="ProjectColorInfo">{
   &quot;associatedIndex&quot;: 1
@@ -245,7 +284,15 @@
       <option name="project" value="LOCAL" />
       <updated>1764948405321</updated>
     </task>
-    <option name="localTasksCounter" value="17" />
+    <task id="LOCAL-00017" summary="feat: plotting improvements and testing">
+      <option name="closed" value="true" />
+      <created>1764948859479</created>
+      <option name="number" value="00017" />
+      <option name="presentableId" value="LOCAL-00017" />
+      <option name="project" value="LOCAL" />
+      <updated>1764948859479</updated>
+    </task>
+    <option name="localTasksCounter" value="18" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -278,7 +325,8 @@
     <MESSAGE value="feat: Live plots implementation" />
     <MESSAGE value="feat: add config examples" />
     <MESSAGE value="feat: improve ux of the plots" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat: improve ux of the plots" />
+    <MESSAGE value="feat: plotting improvements and testing" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat: plotting improvements and testing" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

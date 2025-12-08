@@ -108,7 +108,13 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             val_array = np.asarray(values, dtype=float)
             if ts_array.size == 0:
                 continue
-            curve.setData(ts_array, val_array)
+            # Handle scatter vs time-series
+            if val_array.ndim == 2 and val_array.shape[1] >= 2:
+                # Scatter: use columns 1 and 2 as X/Y
+                curve.setData(val_array[:, 1], val_array[:, 2])
+            else:
+                # Time series: timestamps vs values
+                curve.setData(ts_array, val_array)
 
     def _drain_queue(self) -> SnapshotPayload | None:
         if not self._data_queue:

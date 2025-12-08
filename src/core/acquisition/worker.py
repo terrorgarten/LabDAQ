@@ -3,12 +3,12 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Dict, Iterable, List, Tuple
+from typing import Dict, Iterable, Tuple
 
 from src.core.bus.base import AbstractBus
-from src.core.models import SampleChunk, SampleBatch
+from src.core.models import SampleBatch, SampleChunk
 from src.drivers.base import BaseReadDevice
-from src.plugins.base import BaseSignalPlugin, PluginChain
+from src.plugins.base import PluginChain
 
 SignalMapping = Tuple[str, str, PluginChain]  # (signal_id, channel_id, plugin chain)
 

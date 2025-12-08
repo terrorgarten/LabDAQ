@@ -9,13 +9,13 @@ from src.core.config.models import DeviceConfig, SignalConfig
 from src.core.models import ReadSettings
 from src.drivers.base import BaseReadDevice
 from src.drivers.registry import create_driver_for_session
-from src.drivers.session.visa_session import VisaSession
 from src.drivers.session.exceptions import (
+    SessionConnectionError,
     SessionError,
     SessionNotFoundError,
     SessionTimeoutError,
-    SessionConnectionError,
 )
+from src.drivers.session.visa_session import VisaSession
 
 logger = logging.getLogger(__name__)
 

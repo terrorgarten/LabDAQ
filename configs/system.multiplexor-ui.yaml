@@ -267,9 +267,9 @@ csv_sink:
 ui:
   enabled: true
   topic_prefix: data.
-  refresh_hz: 30
-  window_seconds: 120
-  max_points: 2000
+  refresh_hz: 20
+  window_seconds: 30
+  max_points: 800
   queue_size: 4000
   decimation: minmax # "raw" or "minmax" binning
   signals:

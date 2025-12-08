@@ -3,13 +3,12 @@ from __future__ import annotations
 import time
 
 import pytest
-
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.mock_dmm6500 import MockDmm6500
 from src.drivers.registry import (
-    iter_registered_drivers,
-    discover_driver_cls,
     create_driver_for_session,
+    discover_driver_cls,
+    iter_registered_drivers,
 )
 from src.drivers.session.base import InstrumentSession
 

@@ -6,7 +6,10 @@ from typing import Dict, List, Optional
 
 import pyvisa
 
-from src.core.acquisition.discovery import build_channel_settings, discover_devices, DeviceDiscoveryError
+from src.core.acquisition.discovery import (
+    build_channel_settings,
+    discover_devices,
+)
 from src.core.acquisition.worker import DeviceWorker, SignalMapping
 from src.core.bus.base import AbstractBus
 from src.core.config.models import SystemConfig
@@ -22,6 +25,14 @@ except Exception:  # pragma: no cover - UI extra not installed
 
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin, PluginChain
+from src.plugins.registry import create_plugin_instance
+from src.plugins.worker import PluginWorker
+
+# Auto-load built-in plugins
+try:
+    import src.plugins.builtin  # noqa: F401
+except ImportError:
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +48,7 @@ class AcquisitionOrchestrator:
         self.config = config
         self.bus = bus
         self._workers: List[DeviceWorker] = []
+        self._plugin_workers: List[PluginWorker] = []
         self._stop_event = threading.Event()
         self._visa_rm = resource_manager
         self._devices: Dict[str, BaseReadDevice] = {}
@@ -67,6 +79,21 @@ class AcquisitionOrchestrator:
             worker.start()
             self._workers.append(worker)
 
+        # Start global plugin workers
+        for plugin_cfg in self.config.plugins.global_plugins:
+            try:
+                plugin_instance = create_plugin_instance(plugin_cfg.type, plugin_cfg.model_dump())
+                plugin_worker = PluginWorker(
+                    plugin=plugin_instance,
+                    bus=self.bus,
+                    stop_event=self._stop_event,
+                )
+                plugin_worker.start()
+                self._plugin_workers.append(plugin_worker)
+                logger.info("Started plugin worker: %s (%s)", plugin_cfg.id, plugin_cfg.type)
+            except Exception as exc:
+                logger.exception("Failed to start plugin %s: %s", plugin_cfg.id, exc)
+
         if not self._sinks:
             cfg = self.config.csv_sink
             if cfg.enabled:
@@ -83,16 +110,22 @@ class AcquisitionOrchestrator:
             if PyQtGraphSink is None:
                 logger.warning("UI requested but ui extra missing; skipping PyQtGraph sink")
             else:
+                # Include both device signals and plugin outputs
                 known_signal_ids = [sig.id for sig in self.config.signals]
+                for plugin_cfg in self.config.plugins.global_plugins:
+                    known_signal_ids.extend([out.id for out in plugin_cfg.outputs])
                 self._sinks.append(PyQtGraphSink(ui_cfg, known_signal_ids))
         for sink in self._sinks:
             try:
                 sink.attach(self.bus)
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to attach sink %s", sink)
 
     def stop(self) -> None:
         self._stop_event.set()
+        for pw in self._plugin_workers:
+            pw.join(timeout=2.0)
+        self._plugin_workers.clear()
         for sink in self._sinks:
             try:
                 sink.detach()

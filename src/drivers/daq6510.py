@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Set, Tuple
 import logging
 import math
-import numpy as np
 import time
+from typing import Any, Dict, List, Set, Tuple
+
+import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
@@ -100,7 +102,7 @@ class Daq6510Driver(BaseReadDevice):
             try:
                 ch_id = int(ch_str)
             except ValueError:
-                raise ValueError(f"Invalid channel ID format '{ch_str}'.")
+                raise ValueError(f"Invalid channel ID format '{ch_str}'.") from None
 
             # Validate Hardware Capabilities (Model 7700)
             if ch_id not in _7700_GENERAL_CHANNELS and ch_id not in _7700_CURRENT_CHANNELS:
@@ -297,7 +299,7 @@ class Daq6510Driver(BaseReadDevice):
 
         try:
             self._write(f":{func}:AZER {cfg['autozero']}, (@{ch_id})")
-        except:
+        except Exception:
             pass
 
         if func == "TEMP":
@@ -327,8 +329,10 @@ class Daq6510Driver(BaseReadDevice):
                 )
             except Exception as e:
                 logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
-                try: self._write(f":ROUT:OPEN (@{ch_id})")
-                except: pass
+                try:
+                    self._write(f":ROUT:OPEN (@{ch_id})")
+                except Exception:
+                    pass
         return results
 
     # =========================================================================
@@ -372,7 +376,7 @@ class Daq6510Driver(BaseReadDevice):
         try:
             trig_stat = self._query(":TRIG:STAT?")
             logger.debug("%s Trigger model status after load: %s", self._log_prefix, trig_stat.strip())
-        except:
+        except Exception:
             pass
 
         # 6. Initiate
@@ -540,7 +544,7 @@ class Daq6510Driver(BaseReadDevice):
                 log_resp = log_resp[:100] + "..."
             logger.info(f"RSP: {log_resp}")
         except Exception as e:
-            logger.error(f"%s Query failed for '%s': %s", self._log_prefix, cmd, e)
+            logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
             self._check_error(cmd)
             raise
 

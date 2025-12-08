@@ -6,8 +6,8 @@ import sys
 import time
 from pathlib import Path
 
-from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.discovery import DeviceDiscoveryError
+from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config

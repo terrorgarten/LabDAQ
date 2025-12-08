@@ -10,8 +10,8 @@ import yaml
 
 from src.core.config.models import DeviceConfig
 from src.drivers.registry import create_driver_for_session
-from src.drivers.session.visa_session import VisaSession
 from src.drivers.session.exceptions import SessionError
+from src.drivers.session.visa_session import VisaSession
 
 logger = logging.getLogger(__name__)
 

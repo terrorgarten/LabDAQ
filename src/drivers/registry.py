@@ -1,4 +1,4 @@
-from typing import List, Type, Optional
+from typing import List, Optional, Type
 
 from src.drivers.base import BaseReadDevice, InstrumentSession
 

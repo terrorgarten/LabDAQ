@@ -1,13 +1,13 @@
 from .base import InstrumentSession
-from .visa_session import VisaSession
 from .exceptions import (
-    SessionError,
-    SessionConnectionError,
     SessionCommunicationError,
-    SessionTimeoutError,
-    SessionNotFoundError,
     SessionConfigurationError,
+    SessionConnectionError,
+    SessionError,
+    SessionNotFoundError,
+    SessionTimeoutError,
 )
+from .visa_session import VisaSession
 
 __all__ = [
     "InstrumentSession",

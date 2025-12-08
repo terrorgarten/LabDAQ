@@ -1,16 +1,15 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
-import logging
 import pyvisa
 from pyvisa.errors import VisaIOError
 
 from .base import InstrumentSession
 from .exceptions import (
-    SessionConnectionError,
     SessionCommunicationError,
-    SessionConfigurationError,
+    SessionConnectionError,
     SessionNotFoundError,
     SessionTimeoutError,
 )
