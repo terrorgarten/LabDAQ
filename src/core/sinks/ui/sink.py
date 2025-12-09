@@ -160,26 +160,77 @@ class PyQtGraphSink(BaseSink):
         def publish_loop() -> None:
             interval = 1.0 / max(1.0, self._config.refresh_hz)
             next_emit = time.time()
+            last_versions: dict[str, int] = {}
+            drop_count = 0
+            last_drop_log = 0.0
+
             while not self._publisher_stop.is_set():
                 now = time.time()
                 if now < next_emit:
                     time.sleep(min(0.01, next_emit - now))
                     continue
+
                 snapshot = self._aggregator.snapshot()
-                payload: dict[str, tuple[list[float], list[float]]] = {
-                    sid: (snap.timestamps.tolist(), snap.values.tolist())
-                    for sid, snap in snapshot.items()
-                }
-                if not payload and self._last_payload is not None:
-                    payload = self._last_payload
+                if not snapshot:
+                    next_emit = now + interval
+                    continue
+
+                # Only send if data has changed (check versions)
+                has_new_data = False
+                for sid, snap in snapshot.items():
+                    if sid not in last_versions or last_versions[sid] != snap.version:
+                        has_new_data = True
+                        last_versions[sid] = snap.version
+
+                if not has_new_data:
+                    next_emit = now + interval
+                    continue
+
+                # Build payload - convert numpy arrays to lists for IPC
+                payload: dict[str, tuple[list[float], list[Any]]] = {}
+                for sid, snap in snapshot.items():
+                    timestamps_list = snap.timestamps.tolist()
+                    # Handle both 1D and 2D arrays
+                    if snap.values.ndim == 2:
+                        values_list = snap.values.tolist()
+                    else:
+                        values_list = snap.values.tolist()
+                    payload[sid] = (timestamps_list, values_list)
+
                 try:
                     self._snapshot_queue.put_nowait(payload)
-                    self._last_payload = payload
+                    drop_count = 0
                 except queue.Full:
-                    self._backpressure_logger.warning("UI queue is full; dropping frame")
-                except (BrokenPipeError, EOFError, OSError, ValueError):
-                    self._backpressure_logger.info("UI queue closed; stopping publisher loop")
+                    # CRITICAL FIX: UI is behind real-time!
+                    # Flush old frames from queue to stay current
+                    discarded = 0
+                    while not self._snapshot_queue.empty():
+                        try:
+                            self._snapshot_queue.get_nowait()
+                            discarded += 1
+                        except queue.Empty:
+                            break
+
+                    # Now put the latest data
+                    try:
+                        self._snapshot_queue.put_nowait(payload)
+                        if now - last_drop_log > 2.0:
+                            self._backpressure_logger.warning(
+                                "UI behind real-time, flushed %d old frames to catch up", discarded
+                            )
+                            last_drop_log = now
+                    except queue.Full:
+                        # Still full after flush? Log and skip
+                        drop_count += 1
+                        if now - last_drop_log > 2.0:
+                            self._backpressure_logger.warning(
+                                "UI queue still full after flush; dropped %d frames", drop_count
+                            )
+                            drop_count = 0
+                            last_drop_log = now
+                except (EOFError, OSError, ValueError):
                     break
+
                 next_emit = now + interval
 
         self._publisher_stop.clear()
@@ -187,8 +238,6 @@ class PyQtGraphSink(BaseSink):
         self._publisher_thread.start()
 
     def _start_monitor(self) -> None:
-        if self._monitor_thread and self._monitor_thread.is_alive():
-            return
         if not self._status_queue:
             return
 
@@ -196,13 +245,13 @@ class PyQtGraphSink(BaseSink):
             while not self._monitor_stop.is_set():
                 try:
                     msg = self._status_queue.get(timeout=0.5)
+                    if msg == "closed":
+                        logger.info("UI process exited; continuing acquisition without plots")
+                        self._monitor_stop.set()
+                        break
                 except queue.Empty:
                     continue
-                except (EOFError, OSError, ValueError):
-                    break
-                if msg == "closed":
-                    logger.info("UI process exited; continuing acquisition without plots")
-                    self._stop_event.set()
+                except (EOFError, ValueError, OSError):
                     break
 
         self._monitor_stop.clear()
@@ -224,6 +273,8 @@ class PyQtGraphSink(BaseSink):
                     color=cfg.color,
                     y_min=cfg.y_min,
                     y_max=cfg.y_max,
+                    x_axis_label=cfg.x_axis_label,
+                    y_axis_label=cfg.y_axis_label,
                 )
                 for cfg in self._config.signals
             ]

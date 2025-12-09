@@ -50,7 +50,7 @@ def test_signal_references_unknown_device(tmp_path: Path) -> None:
     file_path = tmp_path / "config.yaml"
     file_path.write_text(content, encoding="utf-8")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown device"):
         load_system_config(file_path)
 
 
@@ -96,3 +96,47 @@ def test_duplicate_device_channel_pair(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         load_system_config(file_path)
+
+
+def test_ui_can_reference_plugin_outputs(tmp_path: Path) -> None:
+    """Test that UI signals can reference plugin output signals."""
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: raw_signal
+        device: dev1
+        channel: ch1
+        unit: V
+        read:
+          mode: single
+          rate_hz: 1
+    plugins:
+      global_plugins:
+        - id: test_plugin
+          type: scale
+          inputs: [raw_signal]
+          outputs:
+            - id: scaled_signal
+              kind: time_series
+          params:
+            scale: 2.0
+    csv_sink:
+      enabled: false
+    ui:
+      enabled: true
+      signals:
+        - signal_id: raw_signal
+          label: "Raw"
+        - signal_id: scaled_signal
+          label: "Scaled (from plugin)"
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    cfg = load_system_config(file_path)
+    assert cfg.ui.signals[0].signal_id == "raw_signal"
+    assert cfg.ui.signals[1].signal_id == "scaled_signal"
+    assert len(cfg.plugins.global_plugins) == 1
+    assert cfg.plugins.global_plugins[0].outputs[0].id == "scaled_signal"

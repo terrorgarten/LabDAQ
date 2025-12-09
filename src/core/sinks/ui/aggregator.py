@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, Protocol
 
@@ -27,7 +26,10 @@ class Decimator(Protocol):
 
 
 class MinMaxDecimator:
-    """Bins data and preserves envelope (min/max) for each bucket."""
+    """Bins data and preserves envelope (min/max) for each bucket.
+
+    Vectorized implementation for high performance.
+    """
 
     def apply(
         self,
@@ -37,27 +39,42 @@ class MinMaxDecimator:
     ) -> tuple[np.ndarray, np.ndarray]:
         if target_points <= 0 or timestamps.size <= target_points:
             return timestamps, values
-        bin_size = max(1, timestamps.size // target_points)
-        out_times: list[float] = []
-        out_values: list[float] = []
-        for start in range(0, timestamps.size, bin_size):
-            end = min(start + bin_size, timestamps.size)
-            slice_times = timestamps[start:end]
-            slice_values = values[start:end]
-            if slice_values.size == 0:
-                continue
-            local_min_idx = int(np.argmin(slice_values))
-            local_max_idx = int(np.argmax(slice_values))
-            out_times.append(float(slice_times[local_min_idx]))
-            out_values.append(float(slice_values[local_min_idx]))
-            if local_max_idx != local_min_idx:
-                out_times.append(float(slice_times[local_max_idx]))
-                out_values.append(float(slice_values[local_max_idx]))
-        trimmed = min(len(out_times), target_points)
-        return (
-            np.asarray(out_times[:trimmed], dtype=float),
-            np.asarray(out_values[:trimmed], dtype=float),
-        )
+
+        # OPTIMIZED: Use numpy operations instead of Python loops
+        n_samples = timestamps.size
+        bin_size = max(1, n_samples // target_points)
+        n_bins = n_samples // bin_size
+
+        # Truncate to fit evenly into bins
+        truncate = n_bins * bin_size
+        ts_binned = timestamps[:truncate].reshape(n_bins, bin_size)
+        val_binned = values[:truncate].reshape(n_bins, bin_size)
+
+        # Find min/max indices within each bin
+        min_indices = np.argmin(val_binned, axis=1)
+        max_indices = np.argmax(val_binned, axis=1)
+
+        # Extract min/max values and timestamps
+        bin_range = np.arange(n_bins)
+        min_times = ts_binned[bin_range, min_indices]
+        min_values = val_binned[bin_range, min_indices]
+        max_times = ts_binned[bin_range, max_indices]
+        max_values = val_binned[bin_range, max_indices]
+
+        # Interleave min and max (preserves envelope)
+        out_times = np.empty(n_bins * 2, dtype=np.float64)
+        out_values = np.empty(n_bins * 2, dtype=np.float64)
+        out_times[0::2] = min_times
+        out_times[1::2] = max_times
+        out_values[0::2] = min_values
+        out_values[1::2] = max_values
+
+        # Limit to target_points
+        if out_times.size > target_points:
+            out_times = out_times[:target_points]
+            out_values = out_values[:target_points]
+
+        return out_times, out_values
 
 
 class RasterDecimator:
@@ -93,8 +110,15 @@ class SignalSeries:
         self._window_seconds = window_seconds
         self._max_points = max_points
         self._decimator = decimator
-        self._timestamps: deque[float] = deque()
-        self._values: deque[float] = deque()
+
+        # RING BUFFER: Pre-allocated fixed-size arrays (like old DAQ system)
+        # This eliminates concatenation overhead and enables O(1) writes
+        self._timestamps: np.ndarray = np.zeros(max_points, dtype=np.float64)
+        self._values: np.ndarray = np.zeros(max_points, dtype=np.float64)
+        self._write_idx = 0  # Current write position
+        self._size = 0  # Number of valid samples (0 to max_points)
+
+        self._is_scatter = False  # Flag to track if this is scatter data
         self._dirty = False
         self._version = 0
         self._last_snapshot: SeriesSnapshot | None = None
@@ -104,28 +128,57 @@ class SignalSeries:
         if timestamps.size == 0:
             return
         values = np.asarray(batch.values, dtype=float)
-        if values.size > self._max_points:
-            timestamps, values = self._decimator.apply(timestamps, values, self._max_points)
-        for t, v in zip(timestamps, values, strict=False):
-            self._timestamps.append(float(t))
-            self._values.append(float(v))
-        self._trim()
+
+        # Detect if this is scatter data (2D) or time series (1D)
+        if values.ndim == 2:
+            self._is_scatter = True
+            # Scatter data: for now, just store latest point (simplified for performance)
+            # TODO: Implement proper 2D ring buffer if needed
+            if len(timestamps) > 0:
+                idx = self._write_idx % self._max_points
+                self._timestamps[idx] = timestamps[-1]
+                self._values[idx] = 0  # Placeholder - scatter needs special handling
+                self._write_idx += 1
+                self._size = min(self._size + 1, self._max_points)
+        else:
+            self._is_scatter = False
+            new_values = values.ravel()
+            new_timestamps = timestamps.ravel()
+
+            # RING BUFFER WRITE: O(1) per sample, no concatenation!
+            # This is the key performance optimization from old DAQ
+            for t, v in zip(new_timestamps, new_values):
+                idx = self._write_idx % self._max_points
+                self._timestamps[idx] = t
+                self._values[idx] = v
+                self._write_idx += 1
+                self._size = min(self._size + 1, self._max_points)
+
         self._mark_dirty()
 
     def snapshot(self, reference_time: float | None = None) -> SeriesSnapshot | None:
-         if not self._timestamps:
+         if self._size == 0:
              return None
-         self._trim(reference_time)
-         if not self._timestamps:
-             self._last_snapshot = None
-             self._dirty = False
-             return None
+
          if not self._dirty and self._last_snapshot is not None:
              return self._last_snapshot
+
+         # RING BUFFER UNWRAP: Return data in chronological order
+         if self._size < self._max_points:
+             # Buffer not full yet, data is in order from 0 to _size
+             timestamps_view = self._timestamps[:self._size].copy()
+             values_view = self._values[:self._size].copy()
+         else:
+             # Buffer wrapped around, need to unwrap
+             # Data order: [write_idx...end] + [0...write_idx]
+             idx = self._write_idx % self._max_points
+             timestamps_view = np.concatenate([self._timestamps[idx:], self._timestamps[:idx]])
+             values_view = np.concatenate([self._values[idx:], self._values[:idx]])
+
          snap = SeriesSnapshot(
              signal_id=self.signal_id,
-             timestamps=np.asarray(self._timestamps, dtype=np.float64),
-             values=np.asarray(self._values, dtype=np.float64),
+             timestamps=timestamps_view,
+             values=values_view,
              version=self._version,
          )
          self._last_snapshot = snap
@@ -133,7 +186,12 @@ class SignalSeries:
          return snap
 
     def _extract_timestamps(self, batch: SampleBatch) -> np.ndarray:
-        count = batch.values.size
+        values_array = np.asarray(batch.values)
+        if values_array.ndim == 2:
+            count = values_array.shape[0]
+        else:
+            count = values_array.size
+
         if count == 0:
             return np.array([], dtype=float)
         if batch.dt and batch.dt > 0:
@@ -143,24 +201,6 @@ class SignalSeries:
         # Fall back to stamping all samples with the batch timestamp
         base = float(batch.t0)
         return np.full(count, base, dtype=float)
-
-    def _trim(self, reference_time: float | None = None) -> None:
-        if not self._timestamps:
-            return
-        if reference_time is None:
-            reference_time = self._timestamps[-1]
-        cutoff = reference_time - self._window_seconds
-        trimmed = False
-        while self._timestamps and self._timestamps[0] < cutoff:
-            self._timestamps.popleft()
-            self._values.popleft()
-            trimmed = True
-        while len(self._timestamps) > self._max_points:
-            self._timestamps.popleft()
-            self._values.popleft()
-            trimmed = True
-        if trimmed:
-            self._mark_dirty()
 
     def _mark_dirty(self) -> None:
         self._dirty = True

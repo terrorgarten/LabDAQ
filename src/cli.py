@@ -1,5 +1,7 @@
+"""Command-line interface for LabDAQ."""
 from __future__ import annotations
 
+import multiprocessing
 import argparse
 import logging
 import sys
@@ -13,7 +15,11 @@ from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s: %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
 
 
 def run_acquisition(config_path: Path) -> None:
@@ -71,6 +77,9 @@ def scan_resources(output_path: Path) -> None:
 
 
 def main() -> None:
+    # Required for PyInstaller multiprocessing support on Windows
+    multiprocessing.freeze_support()
+
     parser = argparse.ArgumentParser(description="LabDAQ CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 

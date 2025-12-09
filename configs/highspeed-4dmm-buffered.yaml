@@ -1,0 +1,186 @@
+# High-Speed Buffered Acquisition: 4 DMMs @ 1000 Hz
+# Total throughput: 4000 samples/second
+# Uses BUFFERED mode for maximum performance
+# Optimized UI settings for smooth operation at extreme rates
+
+devices:
+  - id: dmm1
+    resource: TCPIP0::169.254.181.45::inst0::INSTR
+    driver_hint: dmm6500
+
+  - id: dmm2
+    resource: TCPIP0::169.254.181.46::inst0::INSTR
+    driver_hint: dmm6500
+
+  - id: dmm3
+    resource: TCPIP0::169.254.181.47::inst0::INSTR
+    driver_hint: dmm6500
+
+  - id: dmm4
+    resource: TCPIP0::169.254.181.48::inst0::INSTR
+    driver_hint: dmm6500
+
+signals:
+  # DMM 1: High-speed voltage monitoring
+  - id: v_rail_1
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: buffered  # BUFFERED mode for high-speed
+      rate_hz: 1000.0  # 1 kHz sampling
+      batch_size: 100  # Fetch 100 samples at a time (every 100 ms)
+      options:
+        range: "10.0"
+        nplc: 0.01  # Minimum NPLC for speed (0.01 = ~166 µs per reading @ 60 Hz)
+        autozero: OFF  # Disable for maximum speed
+    plugins: []
+
+  # DMM 2: High-speed current shunt
+  - id: v_shunt_1
+    device: dmm2
+    channel: ch1
+    unit: V
+    read:
+      mode: buffered
+      rate_hz: 1000.0
+      batch_size: 100
+      options:
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  # DMM 3: Second voltage rail
+  - id: v_rail_2
+    device: dmm3
+    channel: ch1
+    unit: V
+    read:
+      mode: buffered
+      rate_hz: 1000.0
+      batch_size: 100
+      options:
+        range: "10.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  # DMM 4: Second current shunt
+  - id: v_shunt_2
+    device: dmm4
+    channel: ch1
+    unit: V
+    read:
+      mode: buffered
+      rate_hz: 1000.0
+      batch_size: 100
+      options:
+        range: "1.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+csv_sink:
+  enabled: true
+  directory: data
+  filename: highspeed-4dmm-buffered.csv
+  flush_every: 500  # Flush every 500 samples (0.125 sec at 4 kHz)
+  topic_prefix: data.
+
+ui:
+  enabled: true
+  topic_prefix: data.
+
+  # CRITICAL SETTINGS FOR 4 kHz TOTAL THROUGHPUT
+  refresh_hz: 10  # Lower refresh rate (10 Hz) to reduce CPU load
+  window_seconds: 10  # Shorter window (10 sec) to limit data in memory
+  max_points: 1000  # Cap at 1000 points per signal for smooth rendering
+  queue_size: 10000  # Large queue to buffer high-speed bursts
+  decimation: minmax  # ESSENTIAL - minmax binning to preserve signal envelope
+
+  signals:
+    # Plot 1: Voltage Rail 1 (raw data, heavily decimated)
+    - signal_id: v_rail_1
+      label: "Rail 1 (1 kHz)"
+      color: "#00d1b2"
+      y_min: 0.0
+      y_max: 12.0
+
+    # Plot 2: Derived Current 1 (decimated)
+    - signal_id: i_load_1
+      label: "Current 1 (1 kHz)"
+      color: "#209cee"
+      y_min: -10.0
+      y_max: 10.0
+
+    # Plot 3: Voltage Rail 2 (decimated)
+    - signal_id: v_rail_2
+      label: "Rail 2 (1 kHz)"
+      color: "#ffdd57"
+      y_min: 0.0
+      y_max: 12.0
+
+    # Plot 4: Derived Current 2 (decimated)
+    - signal_id: i_load_2
+      label: "Current 2 (1 kHz)"
+      color: "#ff3860"
+      y_min: -10.0
+      y_max: 10.0
+
+    # Plot 5: I-V Scatter 1 (heavily downsampled)
+    - signal_id: iv_curve_1
+      label: "I-V Curve 1"
+      color: "#48c774"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+    # Plot 6: I-V Scatter 2 (heavily downsampled)
+    - signal_id: iv_curve_2
+      label: "I-V Curve 2"
+      color: "#b86bff"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+plugins:
+  global_plugins:
+    # Convert shunt voltage to current (1 mΩ shunt)
+    - id: shunt_to_current_1
+      type: shunt_current
+      inputs: [v_shunt_1]
+      outputs:
+        - id: i_load_1
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Convert second shunt voltage to current
+    - id: shunt_to_current_2
+      type: shunt_current
+      inputs: [v_shunt_2]
+      outputs:
+        - id: i_load_2
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Create I-V scatter plot 1 (temporal tolerance increased for high speed)
+    - id: iv_scatter_1
+      type: voltage_current_scatter
+      inputs: [v_rail_1, i_load_1]
+      outputs:
+        - id: iv_curve_1
+          kind: scatter
+      params:
+        match_tolerance_s: 0.002  # 2 ms tolerance for 1 kHz data
+
+    # Create I-V scatter plot 2
+    - id: iv_scatter_2
+      type: voltage_current_scatter
+      inputs: [v_rail_2, i_load_2]
+      outputs:
+        - id: iv_curve_2
+          kind: scatter
+      params:
+        match_tolerance_s: 0.002
+

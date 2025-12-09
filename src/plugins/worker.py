@@ -24,13 +24,15 @@ class PluginWorker(threading.Thread):
         plugin: BaseSignalPlugin,
         bus: AbstractBus,
         stop_event: threading.Event,
-        buffer_size: int = 10,
+        buffer_size: int = 20,  # Increased buffer
+        batch_interval: float = 0.05,  # Process every 50ms to reduce overhead
     ) -> None:
         super().__init__(daemon=True, name=f"PluginWorker-{plugin.__class__.__name__}")
         self.plugin = plugin
         self.bus = bus
         self.stop_event = stop_event
         self._subscriptions: List[Subscription] = []
+        self._batch_interval = batch_interval
         self._buffer_lock = threading.Lock()
         self._buffers: Dict[str, Deque[SampleBatch]] = {
             sig_id: deque(maxlen=buffer_size) for sig_id in plugin.input_signals
@@ -40,6 +42,8 @@ class PluginWorker(threading.Thread):
     def run(self) -> None:
         logger.info("%s starting for plugin %s", self.name, self.plugin.__class__.__name__)
 
+        import time
+
         # Subscribe to all input signals
         for sig_id in self.plugin.input_signals:
             topic = f"data.{sig_id}"
@@ -47,19 +51,24 @@ class PluginWorker(threading.Thread):
             self._subscriptions.append(sub)
             logger.debug("%s subscribed to %s", self.name, topic)
 
-        # Processing loop
+        # Processing loop with batching to reduce overhead
+        next_process = time.time()
+
         while not self.stop_event.is_set():
-            # Wait for new data or timeout
-            self._pending_process.wait(timeout=0.1)
+            # Wait for batch interval or new data
+            now = time.time()
+            wait_time = max(0.001, next_process - now)
+            self._pending_process.wait(timeout=wait_time)
             self._pending_process.clear()
 
-            if self.stop_event.is_set():
-                break
-
-            try:
-                self._process_if_ready()
-            except Exception as exc:
-                logger.exception("%s plugin processing failed: %s", self.name, exc)
+            # Only process if interval has elapsed (batch processing)
+            now = time.time()
+            if now >= next_process:
+                try:
+                    self._process_if_ready()
+                except Exception as exc:
+                    logger.exception("%s plugin processing failed: %s", self.name, exc)
+                next_process = now + self._batch_interval
 
         # Cleanup
         for sub in self._subscriptions:
@@ -67,9 +76,7 @@ class PluginWorker(threading.Thread):
                 sub.unsubscribe()
             except Exception:
                 pass
-
         logger.info("%s stopped", self.name)
-
     def _handle_batch(self, topic: str, batch: SampleBatch) -> None:
         """Callback when a subscribed signal publishes data."""
         sig_id = batch.signal_id

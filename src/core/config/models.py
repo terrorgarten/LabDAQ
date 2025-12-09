@@ -77,6 +77,8 @@ class UiSignalPlotConfig(BaseModel):
     color: str | None = None
     y_min: float | None = None
     y_max: float | None = None
+    x_axis_label: str | None = None  # For scatter plots or custom X axis
+    y_axis_label: str | None = None  # For custom Y axis label
 
 
 class UiConfig(BaseModel):
@@ -136,7 +138,13 @@ class SystemConfig(BaseModel):
             raise ValueError(msg)
 
         if self.ui.signals:
+            # Known signals include both device signals and plugin outputs
             known_signals = {sig.id for sig in self.signals}
+            # Add plugin output signals
+            for plugin_cfg in self.plugins.global_plugins:
+                for output in plugin_cfg.outputs:
+                    known_signals.add(output.id)
+
             missing = [cfg.signal_id for cfg in self.ui.signals if cfg.signal_id not in known_signals]
             if missing:
                 missing_list = ", ".join(sorted(set(missing)))
