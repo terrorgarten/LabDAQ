@@ -15,6 +15,8 @@ class BaseSignalPlugin(ABC):
 
     Plugins can transform batches, emit multiple outputs, or combine signals.
     Subclasses should be decorated with @register_plugin for auto-discovery.
+
+    All plugins run in dedicated PluginWorker threads to avoid blocking acquisition.
     """
 
     def __init__(self, config: Dict[str, Any]) -> None:
@@ -31,6 +33,10 @@ class BaseSignalPlugin(ABC):
 
         Returns:
             List of output chunks (can have new signal_ids).
+
+        Note:
+            This method should be fast and non-blocking. Heavy computation
+            should be optimized (e.g., using numpy vectorization).
         """
         pass
 
@@ -46,20 +52,3 @@ class BaseSignalPlugin(ABC):
         """Return list of output signal IDs this plugin produces."""
         pass
 
-
-class PluginChain:
-    """Chain multiple signal processing plugins together."""
-
-    def __init__(self, plugins: list[BaseSignalPlugin]):
-        self.plugins = plugins
-
-    def list_plugins(self) -> list[str]:
-        """List the names of the plugins in the chain."""
-        return [plugin.__class__.__name__ for plugin in self.plugins]
-
-    def process(self, sample_chunk: SampleChunk) -> SampleChunk:
-        """Process the input chunk through the plugin chain sequentially."""
-        chunk = sample_chunk
-        for plugin in self.plugins:
-            chunk = plugin.process(chunk)
-        return chunk

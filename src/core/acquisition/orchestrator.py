@@ -24,7 +24,7 @@ except Exception:  # pragma: no cover - UI extra not installed
     PyQtGraphSink = None  # type: ignore
 
 from src.drivers.base import BaseReadDevice
-from src.plugins.base import BaseSignalPlugin, PluginChain
+from src.plugins.base import BaseSignalPlugin
 from src.plugins.registry import create_plugin_instance
 from src.plugins.worker import PluginWorker
 
@@ -83,14 +83,30 @@ class AcquisitionOrchestrator:
         for plugin_cfg in self.config.plugins.global_plugins:
             try:
                 plugin_instance = create_plugin_instance(plugin_cfg.type, plugin_cfg.model_dump())
+
+                # Determine processing policy based on plugin type
+                # Scatter plots and live views can use "latest_only"
+                # Data processing plugins should use "process_all"
+                policy = "latest_only" if "scatter" in plugin_cfg.type.lower() else "process_all"
+
                 plugin_worker = PluginWorker(
                     plugin=plugin_instance,
                     bus=self.bus,
                     stop_event=self._stop_event,
+                    policy=policy,
                 )
                 plugin_worker.start()
                 self._plugin_workers.append(plugin_worker)
-                logger.info("Started plugin worker: %s (%s)", plugin_cfg.id, plugin_cfg.type)
+                logger.info(
+                    "Started plugin worker: %s (%s, policy=%s)",
+                    plugin_cfg.id,
+                    plugin_cfg.type,
+                    policy,
+                )
+            except ValueError as exc:
+                logger.error("Invalid configuration for plugin %s: %s", plugin_cfg.id, exc)
+            except KeyError as exc:
+                logger.error("Missing required parameter for plugin %s: %s", plugin_cfg.id, exc)
             except Exception as exc:
                 logger.exception("Failed to start plugin %s: %s", plugin_cfg.id, exc)
 
@@ -118,44 +134,77 @@ class AcquisitionOrchestrator:
         for sink in self._sinks:
             try:
                 sink.attach(self.bus)
-            except Exception:
-                logger.exception("Failed to attach sink %s", sink)
+            except ValueError as exc:
+                logger.error("Invalid configuration for sink %s: %s", sink, exc)
+            except RuntimeError as exc:
+                logger.error("Runtime error attaching sink %s: %s", sink, exc)
+            except Exception as exc:
+                logger.exception("Unexpected error attaching sink %s: %s", sink, exc)
 
     def stop(self) -> None:
+        """Stop all workers, plugins, and sinks gracefully."""
+        logger.info("Stopping acquisition orchestrator...")
         self._stop_event.set()
+
+        # Stop plugin workers first (they depend on device data)
         for pw in self._plugin_workers:
             pw.join(timeout=2.0)
+            if pw.is_alive():
+                logger.warning("Plugin worker %s did not stop cleanly", pw.name)
         self._plugin_workers.clear()
+
+        # Detach sinks
         for sink in self._sinks:
             try:
                 sink.detach()
-            except Exception:
-                logger.exception("Failed to detach sink %s", sink)
+            except RuntimeError as exc:
+                logger.warning("Error detaching sink %s: %s", sink, exc)
+            except Exception as exc:
+                logger.error("Unexpected error detaching sink %s: %s", sink, exc)
+
+        # Stop device workers
         for worker in self._workers:
             worker.join(timeout=2.0)
+            if worker.is_alive():
+                logger.warning("Device worker %s did not stop cleanly", worker.name)
         self._workers.clear()
-        for driver in self._devices.values():
-            driver.shutdown()
+
+        # Shutdown devices
+        for device_id, driver in self._devices.items():
+            try:
+                driver.shutdown()
+            except Exception as exc:
+                logger.error("Error shutting down device %s: %s", device_id, exc)
         self._devices.clear()
+
         self._sinks.clear()
+
+        # Close VISA resource manager
         if self._visa_rm and self._owns_rm:
             try:
                 self._visa_rm.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Error closing VISA resource manager: %s", exc)
         self._visa_rm = None
 
+        logger.info("Acquisition orchestrator stopped")
+
     def _build_signal_mappings(self, device_id: str) -> List[SignalMapping]:
+        """Build signal mappings for a device (signal_id -> channel_id).
+
+        Note: Plugins are NOT included here - they run in separate PluginWorker threads.
+        """
         mappings: List[SignalMapping] = []
         for signal in self.config.signals:
             if signal.device != device_id:
                 continue
-            plugin_chain = PluginChain(self._instantiate_plugins(signal.plugins))
-            mappings.append((signal.id, signal.channel, plugin_chain))
+            # Just map signal ID to channel - no plugin processing in device worker
+            mappings.append((signal.id, signal.channel))
         return mappings
 
     def _instantiate_plugins(self, plugin_configs) -> List[BaseSignalPlugin]:
-        # Placeholder: actual plugin instantiation/loading will come later.
+        """Legacy method - no longer used. Plugins are instantiated in global plugin workers."""
+        # This method can be removed in future cleanup
         return []
 
     def _compute_poll_interval(self, settings: Dict[str, ReadSettings]) -> float:

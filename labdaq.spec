@@ -13,6 +13,7 @@ block_cipher = None
 hiddenimports = [
     # Core modules
     'src.cli',
+    'src.core.logging_config',
     'src.core.acquisition.orchestrator',
     'src.core.acquisition.discovery',
     'src.core.acquisition.scanner',
