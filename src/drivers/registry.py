@@ -1,15 +1,46 @@
-from typing import List, Optional, Type
+from typing import Dict, List, Optional, Type, Union, Callable
 
 from src.drivers.base import BaseReadDevice, InstrumentSession
 
 _DRIVER_REGISTRY: List[Type[BaseReadDevice]] = []
+_DRIVER_HINT_MAP: Dict[str, Type[BaseReadDevice]] = {}
 
 
-def register_driver(cls: Type[BaseReadDevice]) -> Type[BaseReadDevice]:
-    """Decorator to register a driver class in the global registry."""
-    if cls not in _DRIVER_REGISTRY:
-        _DRIVER_REGISTRY.append(cls)
-    return cls
+def register_driver(
+    hint: Optional[Union[str, Type[BaseReadDevice]]] = None
+) -> Union[Type[BaseReadDevice], Callable[[Type[BaseReadDevice]], Type[BaseReadDevice]]]:
+    """Decorator to register a driver class in the global registry.
+
+    Args:
+        hint: Optional string identifier for driver_hint matching in config.
+              If provided, this exact string can be used as driver_hint.
+
+    Example:
+        @register_driver("dmm6500")
+        class Dmm6500Driver(BaseReadDevice):
+            ...
+
+        Or without hint:
+        @register_driver
+        class MyDriver(BaseReadDevice):
+            ...
+    """
+    def decorator(cls: Type[BaseReadDevice]) -> Type[BaseReadDevice]:
+        if cls not in _DRIVER_REGISTRY:
+            _DRIVER_REGISTRY.append(cls)
+        if isinstance(hint, str):
+            _DRIVER_HINT_MAP[hint.lower()] = cls
+        return cls
+
+    # Called as @register_driver without parentheses
+    if isinstance(hint, type) and issubclass(hint, BaseReadDevice):
+        cls = hint
+        if cls not in _DRIVER_REGISTRY:
+            _DRIVER_REGISTRY.append(cls)
+        return cls
+
+    # Called as @register_driver() or @register_driver("hint")
+    return decorator
 
 
 def iter_registered_drivers() -> List[Type[BaseReadDevice]]:
@@ -24,12 +55,23 @@ def discover_driver_cls(
     """
     Discover a driver class for a given session.
 
-    - If driver_hint is provided, prefer drivers whose class name or module
-      contains the hint (case-insensitive).
-    - Otherwise, try all registered drivers in registration order.
+    - If driver_hint is provided and matches a registered hint exactly, use that driver.
+    - Otherwise, prefer drivers whose class name or module contains the hint (case-insensitive).
+    - Finally, try all registered drivers in registration order.
     - Each driver's detect(session) is called; the first that returns True is used.
     """
     _ensure_default_drivers()
+
+    # Check for exact hint match first
+    if driver_hint:
+        exact_match = _DRIVER_HINT_MAP.get(driver_hint.lower())
+        if exact_match:
+            try:
+                if exact_match.detect(session):
+                    return exact_match
+            except Exception:
+                pass  # Fall through to other candidates
+
     candidates = iter_registered_drivers()
     if driver_hint:
         hint = driver_hint.lower()

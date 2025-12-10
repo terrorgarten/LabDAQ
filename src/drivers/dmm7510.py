@@ -34,7 +34,7 @@ _AUTZERO_OPTIONS = ["ON", "OFF", "ONCE"]
 # Conservative upper bound for standard trace buffer
 _MAX_TRACE_POINTS = 27000
 
-@register_driver
+@register_driver("dmm7510")
 class Dmm7510Driver(BaseReadDevice):
     """Driver for Keithley DMM7510 bench DMM (single channel)."""
 

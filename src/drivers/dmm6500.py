@@ -46,7 +46,7 @@ _DEFAULT_BUFFER_MULTIPLIER = 5
 _POWER_LINE_FREQ = 60.0
 
 
-@register_driver
+@register_driver("dmm6500")
 class Dmm6500Driver(BaseReadDevice):
 
     def __init__(self, device_id: str, session: InstrumentSession):

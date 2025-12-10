@@ -49,7 +49,7 @@ _ALLOWED_GENERAL_FUNCS = {
 _ALLOWED_CURRENT_FUNCS = {"CURR:DC", "CURR:AC"}
 
 
-@register_driver
+@register_driver("daq6510")
 class Daq6510Driver(BaseReadDevice):
     """
     Production-ready driver for Keithley DAQ6510.
