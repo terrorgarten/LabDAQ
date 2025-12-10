@@ -14,6 +14,20 @@ pip install --upgrade pip
 pip install -e .[ui]
 ```
 
+### Building Executable (for lab deployment)
+
+To create a standalone Windows executable:
+
+```bash
+# Build the executable (creates dist/labdaq/)
+build_exe.bat
+
+# Copy dist/labdaq/ folder to target PC
+# No Python installation needed on target PC
+```
+
+See [BUILDING_EXECUTABLE.md](docs/BUILDING_EXECUTABLE.md) for details.
+
 ### Quick run examples
 
 ```bash

@@ -13,13 +13,10 @@ from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
+from src.core.logging_config import setup_colored_logging
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s: %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
+setup_colored_logging(level=logging.INFO)
 
 
 def run_acquisition(config_path: Path) -> None:

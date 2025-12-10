@@ -119,11 +119,11 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             widget = pg.PlotWidget(title=plot.label or plot.signal_id, axisItems={'bottom': time_axis})
             widget.setMenuEnabled(False)
             widget.showGrid(x=True, y=True, alpha=0.2)
-
+            
             # PERFORMANCE CRITICAL: Disable auto-ranging (from old DAQ)
             widget.enableAutoRange(False, False)
             widget.setMouseEnabled(x=True, y=True)  # Allow manual zoom/pan only
-
+            
             if plot.y_min is not None or plot.y_max is not None:
                 widget.setYRange(
                     plot.y_min if plot.y_min is not None else -1,
@@ -134,7 +134,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             widget.getAxis("bottom").setPen(axes_pen)
             widget.getPlotItem().setLabels(left=plot.label or plot.signal_id, bottom="Time")
             color = plot.color or self._palette[idx % len(self._palette)]
-
+            
             # PERFORMANCE CRITICAL: Optimize curve rendering (from old DAQ)
             curve = widget.plot(
                 pen=pg.mkPen(pg.mkColor(color), width=1.5),  # Thinner lines = faster
@@ -201,14 +201,14 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 # Scatter plot: columns are [timestamp, x_value, y_value]
                 x_data = val_array[:, 1]
                 y_data = val_array[:, 2]
-
+                
                 # PERFORMANCE: Downsample scatter data if too many points
                 max_scatter_points = 500
                 if len(x_data) > max_scatter_points:
                     step = len(x_data) // max_scatter_points
                     x_data = x_data[::step]
                     y_data = y_data[::step]
-
+                
                 curve.setData(x_data, y_data)
 
                 # Update value label for scatter (show last point)

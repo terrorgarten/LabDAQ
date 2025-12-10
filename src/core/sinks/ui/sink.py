@@ -210,7 +210,7 @@ class PyQtGraphSink(BaseSink):
                             discarded += 1
                         except queue.Empty:
                             break
-
+                    
                     # Now put the latest data
                     try:
                         self._snapshot_queue.put_nowait(payload)
