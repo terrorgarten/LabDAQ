@@ -12,7 +12,7 @@ from .registry import register_driver
 from .session.base import InstrumentSession
 
 
-@register_driver
+@register_driver("mock_dmm6500")
 class MockDmm6500(BaseReadDevice):
     """Mock Keithley DMM6500-like device.
 

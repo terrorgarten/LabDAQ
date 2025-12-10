@@ -15,7 +15,7 @@ from .session.base import InstrumentSession
 _FAKE_CHANNELS = ["101", "102", "103"]
 
 
-@register_driver
+@register_driver("mock_daq6510")
 class MockDaq6510(BaseReadDevice):
     """Multi-channel mock for DAQ6510-like scanners."""
 
