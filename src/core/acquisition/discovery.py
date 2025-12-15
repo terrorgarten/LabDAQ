@@ -62,9 +62,6 @@ def discover_devices(
         except SessionError as exc:
             logger.warning("Failed to query *IDN? for device '%s': %s", dev_cfg.id, exc)
             idn = ""
-        except Exception as exc:
-            logger.warning("Unexpected error querying *IDN? for device '%s': %s", dev_cfg.id, exc)
-            idn = ""
 
         try:
             driver = create_driver_for_session(
@@ -72,12 +69,16 @@ def discover_devices(
                 session=session,
                 driver_hint=dev_cfg.driver_hint,
             )
-        except Exception as exc:
+        except (ImportError, KeyError, TypeError, ValueError) as exc:
             session.close()
             logger.error("Failed to create driver for device '%s': %s", dev_cfg.id, exc)
             raise DeviceDiscoveryError(
                 f"Failed to create driver for device '{dev_cfg.id}': {exc}"
             ) from exc
+        except Exception as exc:
+            session.close()
+            logger.exception("Unexpected error creating driver for device '%s'", dev_cfg.id)
+            raise
 
         if driver is None:
             session.close()

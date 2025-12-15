@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Deque, Optional
 
 from src.core.bus.base import AbstractBus, Subscription
-from src.core.models import SampleChunk
+from src.core.models import SampleBatch, SampleChunk
 
 from .base import BaseSink
 
@@ -55,7 +55,7 @@ class CsvSink(BaseSink):
             self._fh = None
         self._csv_writer = None
 
-    def _handle_chunk(self, topic: str, chunk: SampleChunk) -> None:
+    def _handle_chunk(self, topic: str, chunk: SampleChunk | SampleBatch) -> None:
         should_flush = False
         with self._buffer_lock:
             self._buffer.append(chunk)
@@ -66,7 +66,7 @@ class CsvSink(BaseSink):
 
     def _flush(self, *, force: bool = False) -> None:
         with self._writer_lock:
-            rows: list[SampleChunk] = []
+            rows: list[SampleChunk | SampleBatch] = []
             with self._buffer_lock:
                 while self._buffer:
                     rows.append(self._buffer.popleft())
@@ -89,7 +89,7 @@ class CsvSink(BaseSink):
             writer.writeheader()
         return writer
 
-    def _write_chunk(self, chunk: SampleChunk) -> None:
+    def _write_chunk(self, chunk: SampleChunk | SampleBatch) -> None:
         import numpy as np
         assert self._csv_writer is not None
 

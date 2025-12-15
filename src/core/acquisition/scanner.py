@@ -31,7 +31,7 @@ class DeviceScanner:
     def list_resources(self) -> List[str]:
         try:
             resources = list(self._rm.list_resources())
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError) as exc:
             logger.error("Failed to list VISA resources: %s", exc)
             return []
         return resources
@@ -48,9 +48,6 @@ class DeviceScanner:
         except SessionError as exc:
             logger.error("Failed to query %s: %s", resource, exc)
             raise RuntimeError(f"Failed to query {resource}: {exc}") from exc
-        except Exception as exc:
-            logger.error("Unexpected error querying %s: %s", resource, exc)
-            raise RuntimeError(f"Failed to query {resource}: {exc}") from exc
         finally:
             session.close()
         return {"resource": resource, "idn": idn.strip()}
@@ -64,9 +61,6 @@ class DeviceScanner:
             except SessionError as exc:
                 logger.warning("Unable to open session for %s: %s", resource, exc)
                 continue
-            except Exception as exc:
-                logger.warning("Unexpected error opening session for %s: %s", resource, exc)
-                continue
 
             try:
                 driver = create_driver_for_session(device_id=resource, session=session)
@@ -74,8 +68,6 @@ class DeviceScanner:
                     try:
                         idn = session.query("*IDN?").strip()
                     except SessionError:
-                        idn = "unknown ID"
-                    except Exception:
                         idn = "unknown ID"
                     logger.error("No driver matched %s (%s)", resource, idn)
                     session.close()
@@ -89,8 +81,10 @@ class DeviceScanner:
                         channels=channels,
                     )
                 )
-            except Exception as exc:
+            except (SessionError, ValueError, TypeError, KeyError) as exc:
                 logger.warning("Failed to scan %s: %s", resource, exc)
+            except Exception:
+                logger.exception("Unexpected error scanning %s", resource)
             finally:
                 session.close()
         return devices

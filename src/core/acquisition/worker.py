@@ -54,8 +54,16 @@ class DeviceWorker(threading.Thread):
         # Start acquisition
         try:
             self.device.start_acquisition()
+        except SessionError as exc:
+            logger.error("Failed to start acquisition for %s (session error): %s", self.device.id, exc)
+            self._is_faulted = True
+            return
+        except (ValueError, RuntimeError) as exc:
+            logger.error("Failed to start acquisition for %s (invalid state/config): %s", self.device.id, exc)
+            self._is_faulted = True
+            return
         except Exception as exc:
-            logger.error("Failed to start acquisition for %s: %s", self.device.id, exc)
+            logger.exception("Failed to start acquisition for %s (unexpected): %s", self.device.id, exc)
             self._is_faulted = True
             return
 
@@ -153,8 +161,13 @@ class DeviceWorker(threading.Thread):
             try:
                 batch = self._chunk_to_batch(signal_id, chunk)
                 self.bus.publish(f"data.{signal_id}", batch)
+            except RuntimeError as exc:
+                # Expected during shutdown if bus is closed before workers exit.
+                logger.debug("Publish skipped for %s (bus closed): %s", signal_id, exc)
+            except (TypeError, ValueError) as exc:
+                logger.error("Failed to publish %s (invalid payload): %s", signal_id, exc)
             except Exception as exc:
-                logger.error("Failed to publish %s: %s", signal_id, exc)
+                logger.exception("Unexpected error publishing %s: %s", signal_id, exc)
                 # Publishing errors are not fatal - continue processing other signals
 
     def _chunk_to_batch(self, signal_id: str, chunk: SampleChunk) -> SampleBatch:

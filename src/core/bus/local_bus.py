@@ -108,12 +108,20 @@ class LocalBus(AbstractBus):
             q: "queue.Queue[tuple[str, Any] | None]" = queue.Queue(maxsize=1000)
 
             def worker_loop() -> None:
+                # Import logging lazily to keep import-time overhead low.
+                import logging
+
+                log = logging.getLogger(__name__)
                 while True:
                     item = q.get()
                     if item is None:
                         break
                     topic, msg = item
-                    handler(topic, msg)
+                    try:
+                        handler(topic, msg)
+                    except Exception:
+                        # Never let subscriber exceptions kill the worker thread.
+                        log.exception("LocalBus subscriber handler raised; topic=%s", topic)
 
             t = threading.Thread(target=worker_loop, daemon=True)
             state = _LocalSubscriptionState(
@@ -142,7 +150,16 @@ class LocalBus(AbstractBus):
                 try:
                     state.queue.put(None, block=False)
                 except queue.Full:
-                    state.queue.put(None)
+                    # Make room for the sentinel to avoid deadlocking on close.
+                    try:
+                        state.queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        state.queue.put(None, block=False)
+                    except queue.Full:
+                        # As a last resort, block briefly.
+                        state.queue.put(None, timeout=0.2)
         for state in subs:
             state.thread.join(timeout=1.0)
 
@@ -163,5 +180,13 @@ class LocalBus(AbstractBus):
                 self._subs.remove(state)
             state.active = False
         # send sentinel to stop worker thread
-        state.queue.put(None)
+        try:
+            state.queue.put(None, block=False)
+        except queue.Full:
+            # Make room for sentinel to avoid blocking unsubscribe indefinitely.
+            try:
+                state.queue.get_nowait()
+            except queue.Empty:
+                pass
+            state.queue.put(None, block=False)
         state.thread.join(timeout=1.0)

@@ -1,9 +1,12 @@
-from typing import Dict, List, Optional, Type, Union, Callable
+import logging
+from typing import Callable, Dict, List, Optional, Type, Union
 
 from src.drivers.base import BaseReadDevice, InstrumentSession
 
 _DRIVER_REGISTRY: List[Type[BaseReadDevice]] = []
 _DRIVER_HINT_MAP: Dict[str, Type[BaseReadDevice]] = {}
+
+logger = logging.getLogger(__name__)
 
 
 def register_driver(
@@ -69,8 +72,8 @@ def discover_driver_cls(
             try:
                 if exact_match.detect(session):
                     return exact_match
-            except Exception:
-                pass  # Fall through to other candidates
+            except Exception as exc:
+                logger.debug("Driver detect failed for hinted driver %s: %s", exact_match.__name__, exc)
 
     candidates = iter_registered_drivers()
     if driver_hint:
@@ -88,8 +91,9 @@ def discover_driver_cls(
         try:
             if driver_cls.detect(session):
                 return driver_cls
-        except Exception:
-            # Robust: ignore drivers that blow up during detect
+        except Exception as exc:
+            # Robust: ignore drivers that blow up during detect, but make it diagnosable.
+            logger.debug("Driver detect raised for %s: %s", driver_cls.__name__, exc)
             continue
     return None
 

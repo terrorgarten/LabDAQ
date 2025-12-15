@@ -80,15 +80,21 @@ class PluginWorker(threading.Thread):
                 try:
                     self._process_buffered_data()
                 except Exception as exc:
-                    logger.exception("%s plugin processing failed: %s", self.name, exc)
+                    logger.exception(
+                        "%s plugin processing failed (plugin=%s, policy=%s): %s",
+                        self.name,
+                        self.plugin.__class__.__name__,
+                        self._policy,
+                        exc,
+                    )
                 next_process = now + self._batch_interval
 
         # Cleanup
         for sub in self._subscriptions:
             try:
                 sub.unsubscribe()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("%s failed to unsubscribe cleanly: %s", self.name, exc)
 
         logger.info(
             "%s stopped (processed=%d, dropped=%d)",
@@ -177,7 +183,13 @@ class PluginWorker(threading.Thread):
             output_chunks = self.plugin.process(inputs)
             self._total_processed += 1
         except Exception as exc:
-            logger.error("%s plugin.process() failed: %s", self.name, exc)
+            logger.exception(
+                "%s plugin.process() failed (plugin=%s, inputs=%s): %s",
+                self.name,
+                self.plugin.__class__.__name__,
+                sorted(inputs.keys()),
+                exc,
+            )
             return
 
         # Publish outputs
@@ -196,8 +208,10 @@ class PluginWorker(threading.Thread):
             try:
                 self.bus.publish(topic, batch)
                 logger.debug("%s published %s (%d samples)", self.name, topic, batch.values.size)
+            except RuntimeError as exc:
+                logger.debug("%s publish skipped (bus closed) for %s: %s", self.name, topic, exc)
             except Exception as exc:
-                logger.error("%s failed to publish %s: %s", self.name, topic, exc)
+                logger.exception("%s failed to publish %s: %s", self.name, topic, exc)
 
     def _batch_to_chunk(self, batch: SampleBatch) -> SampleChunk:
         """Convert SampleBatch to SampleChunk for plugin API."""

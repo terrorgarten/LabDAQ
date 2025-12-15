@@ -12,6 +12,7 @@ from src.core.models import ReadMode, ReadSettings, SampleChunk
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
+from .session.exceptions import SessionError
 
 logger = logging.getLogger(__name__)
 
@@ -211,8 +212,9 @@ class Dmm6500Driver(BaseReadDevice):
         try:
             self._write(":ABOR")
             time.sleep(0.05)
-        except Exception:
-            pass
+        except SessionError as exc:
+            # Best-effort: instrument may already be idle or abort may not be accepted yet.
+            logger.debug("%s ABOR failed during init: %s", self._log_prefix, exc)
         self._write("*RST")
         self._write("*CLS")
         time.sleep(0.2)
@@ -292,8 +294,8 @@ class Dmm6500Driver(BaseReadDevice):
             state = self._query(":TRIG:STAT?")
             if "IDLE" in state:
                 logger.warning("%s Trigger model is IDLE immediately after start. Check configuration.", self._log_prefix)
-        except Exception:
-            pass
+        except SessionError as exc:
+            logger.debug("%s Unable to query trigger state: %s", self._log_prefix, exc)
 
     def read(self) -> Dict[str, SampleChunk]:
         if self._mode == ReadMode.BUFFERED:

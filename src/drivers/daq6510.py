@@ -12,6 +12,7 @@ from src.core.models import ReadMode, ReadSettings, SampleChunk
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
+from .session.exceptions import SessionError
 
 logger = logging.getLogger(__name__)
 
@@ -192,8 +193,8 @@ class Daq6510Driver(BaseReadDevice):
     def shutdown(self) -> None:
         try:
             self.stop_acquisition()
-        except Exception:
-            pass
+        except SessionError as exc:
+            logger.debug("%s Error stopping acquisition during shutdown: %s", self._log_prefix, exc)
         super().shutdown()
 
     # =========================================================================
@@ -299,8 +300,9 @@ class Daq6510Driver(BaseReadDevice):
 
         try:
             self._write(f":{func}:AZER {cfg['autozero']}, (@{ch_id})")
-        except Exception:
-            pass
+        except SessionError as exc:
+            # Some function modes/devices may not support AZER; treat as best-effort.
+            logger.debug("%s AZER unsupported/failed for %s (@%s): %s", self._log_prefix, func, ch_id, exc)
 
         if func == "TEMP":
             t_type = cfg["raw_opts"].get("transducer", "TC")
@@ -331,8 +333,8 @@ class Daq6510Driver(BaseReadDevice):
                 logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
                 try:
                     self._write(f":ROUT:OPEN (@{ch_id})")
-                except Exception:
-                    pass
+                except SessionError as exc:
+                    logger.debug("%s Failed to open channel %s after read error: %s", self._log_prefix, ch_id, exc)
         return results
 
     # =========================================================================
@@ -376,8 +378,8 @@ class Daq6510Driver(BaseReadDevice):
         try:
             trig_stat = self._query(":TRIG:STAT?")
             logger.debug("%s Trigger model status after load: %s", self._log_prefix, trig_stat.strip())
-        except Exception:
-            pass
+        except SessionError as exc:
+            logger.debug("%s Unable to query trigger model status after load: %s", self._log_prefix, exc)
 
         # 6. Initiate
         self._write("*WAI")

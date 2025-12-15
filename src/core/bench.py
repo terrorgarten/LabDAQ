@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 import os
 import threading
 import time
@@ -13,6 +14,9 @@ from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
 from src.core.models import SampleBatch
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -175,8 +179,8 @@ def run_bench(
     finally:
         try:
             subscription.unsubscribe()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Bench unsubscribe failed: %s", exc)
 
         try:
             orchestrator.stop()

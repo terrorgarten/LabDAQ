@@ -10,6 +10,7 @@ from .base import InstrumentSession
 from .exceptions import (
     SessionCommunicationError,
     SessionConnectionError,
+    SessionError,
     SessionNotFoundError,
     SessionTimeoutError,
 )
@@ -51,23 +52,23 @@ class VisaSession(InstrumentSession):
                 raise SessionConnectionError(
                     f"Failed to connect to '{resource_name}': {exc}"
                 ) from exc
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError, ValueError) as exc:
             raise SessionConnectionError(
                 f"Unexpected error connecting to '{resource_name}': {exc}"
             ) from exc
 
         try:
             self._inst.timeout = timeout_ms
-        except Exception as exc:
-            logger.warning("Failed to set timeout for %s: %s", resource_name, exc)
+        except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
+            logger.warning("Failed to set VISA timeout for %s: %s", resource_name, exc)
         try:
             self._inst.chunk_size = chunk_size
-        except Exception as exc:
-            logger.warning("Failed to set chunk size for %s: %s", resource_name, exc)
+        except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
+            logger.warning("Failed to set VISA chunk_size for %s: %s", resource_name, exc)
         try:
             self._inst.encoding = encoding
-        except Exception as exc:
-            logger.warning("Failed to set encoding for %s: %s", resource_name, exc)
+        except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
+            logger.warning("Failed to set VISA encoding for %s: %s", resource_name, exc)
 
     @property
     def resource_name(self) -> str:
@@ -86,9 +87,9 @@ class VisaSession(InstrumentSession):
                 raise SessionCommunicationError(
                     f"Failed to write to '{self._resource_name}': {exc}"
                 ) from exc
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError, ValueError, TypeError) as exc:
             raise SessionCommunicationError(
-                f"Unexpected error writing to '{self._resource_name}': {exc}"
+                f"Unexpected error writing to '{self._resource_name}' (cmd={cmd!r}): {exc}"
             ) from exc
         else:
             self._set_last_rtt_seconds(timer.elapsed_seconds)
@@ -106,7 +107,7 @@ class VisaSession(InstrumentSession):
                 raise SessionCommunicationError(
                     f"Failed to read from '{self._resource_name}': {exc}"
                 ) from exc
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError, ValueError, TypeError) as exc:
             raise SessionCommunicationError(
                 f"Unexpected error reading from '{self._resource_name}': {exc}"
             ) from exc
@@ -127,9 +128,9 @@ class VisaSession(InstrumentSession):
                 raise SessionCommunicationError(
                     f"Failed to query '{self._resource_name}': {exc}"
                 ) from exc
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError, ValueError, TypeError) as exc:
             raise SessionCommunicationError(
-                f"Unexpected error querying '{self._resource_name}': {exc}"
+                f"Unexpected error querying '{self._resource_name}' (cmd={cmd!r}): {exc}"
             ) from exc
         else:
             self._set_last_rtt_seconds(timer.elapsed_seconds)
@@ -148,9 +149,9 @@ class VisaSession(InstrumentSession):
                 raise SessionCommunicationError(
                     f"Failed to query binary values from '{self._resource_name}': {exc}"
                 ) from exc
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError, ValueError, TypeError) as exc:
             raise SessionCommunicationError(
-                f"Unexpected error querying binary values from '{self._resource_name}': {exc}"
+                f"Unexpected error querying binary values from '{self._resource_name}' (cmd={cmd!r}): {exc}"
             ) from exc
         else:
             self._set_last_rtt_seconds(timer.elapsed_seconds)
@@ -159,13 +160,13 @@ class VisaSession(InstrumentSession):
     def close(self) -> None:
         try:
             self._inst.close()
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError, AttributeError) as exc:
             logger.warning("Failed to close VISA session %s: %s", self._resource_name, exc)
 
     # Convenience helper for ID query
     def ask_idn(self) -> str:
         try:
             return self.query("*IDN?")
-        except Exception as exc:
-            logger.error("Failed to query *IDN? for %s: %s", self._resource_name, exc)
+        except SessionError as exc:
+            logger.warning("Failed to query *IDN? for %s: %s", self._resource_name, exc)
             return ""

@@ -8,6 +8,9 @@ import sys
 import time
 from pathlib import Path
 
+import yaml
+from pydantic import ValidationError
+
 from src.core.acquisition.discovery import DeviceDiscoveryError
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
@@ -27,8 +30,17 @@ def run_acquisition(config_path: Path) -> None:
     except FileNotFoundError:
         logger.error("Configuration file not found: %s", config_path)
         sys.exit(1)
-    except Exception as exc:
-        logger.error("Failed to load configuration: %s", exc)
+    except (IsADirectoryError, PermissionError, OSError) as exc:
+        logger.error("Unable to read configuration file %s: %s", config_path, exc)
+        sys.exit(1)
+    except yaml.YAMLError as exc:
+        logger.error("Invalid YAML in configuration file %s: %s", config_path, exc)
+        sys.exit(1)
+    except ValidationError as exc:
+        logger.error("Configuration validation failed for %s: %s", config_path, exc)
+        sys.exit(1)
+    except (TypeError, ValueError) as exc:
+        logger.error("Invalid configuration content in %s: %s", config_path, exc)
         sys.exit(1)
 
     bus = LocalBus()
@@ -47,19 +59,21 @@ def run_acquisition(config_path: Path) -> None:
     except DeviceDiscoveryError as exc:
         logger.error("Device discovery failed: %s", exc)
         sys.exit(1)
+    except ValueError as exc:
+        logger.error("Invalid configuration: %s", exc)
+        sys.exit(1)
     except Exception as exc:
-        logger.error("Acquisition failed: %s", exc)
-        logger.debug("Full traceback:", exc_info=True)
+        logger.exception("Acquisition failed unexpectedly: %s", exc)
         sys.exit(1)
     finally:
         try:
             orchestrator.stop()
         except Exception as exc:
-            logger.error("Error during shutdown: %s", exc)
+            logger.exception("Error during shutdown: %s", exc)
         try:
             bus.close()
         except Exception as exc:
-            logger.error("Error closing bus: %s", exc)
+            logger.exception("Error closing bus: %s", exc)
         if stop_requested:
             sys.exit(0)
 

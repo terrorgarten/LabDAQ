@@ -20,7 +20,7 @@ from src.core.sinks.csv_sink import CsvSink
 # UI sink is optional to keep headless installs lean
 try:
     from src.core.sinks.ui.sink import PyQtGraphSink
-except Exception:  # pragma: no cover - UI extra not installed
+except ImportError:  # pragma: no cover - UI extra not installed
     PyQtGraphSink = None  # type: ignore
 
 from src.drivers.base import BaseReadDevice
@@ -107,8 +107,10 @@ class AcquisitionOrchestrator:
                 logger.error("Invalid configuration for plugin %s: %s", plugin_cfg.id, exc)
             except KeyError as exc:
                 logger.error("Missing required parameter for plugin %s: %s", plugin_cfg.id, exc)
+            except (ImportError, TypeError) as exc:
+                logger.error("Failed to load plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc)
             except Exception as exc:
-                logger.exception("Failed to start plugin %s: %s", plugin_cfg.id, exc)
+                logger.exception("Failed to start plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc)
 
         if not self._sinks:
             cfg = self.config.csv_sink
@@ -160,7 +162,7 @@ class AcquisitionOrchestrator:
             except RuntimeError as exc:
                 logger.warning("Error detaching sink %s: %s", sink, exc)
             except Exception as exc:
-                logger.error("Unexpected error detaching sink %s: %s", sink, exc)
+                logger.exception("Unexpected error detaching sink %s: %s", sink, exc)
 
         # Stop device workers
         for worker in self._workers:
@@ -174,7 +176,7 @@ class AcquisitionOrchestrator:
             try:
                 driver.shutdown()
             except Exception as exc:
-                logger.error("Error shutting down device %s: %s", device_id, exc)
+                logger.exception("Error shutting down device %s: %s", device_id, exc)
         self._devices.clear()
 
         self._sinks.clear()
@@ -183,7 +185,7 @@ class AcquisitionOrchestrator:
         if self._visa_rm and self._owns_rm:
             try:
                 self._visa_rm.close()
-            except Exception as exc:
+            except (pyvisa.errors.Error, OSError) as exc:
                 logger.warning("Error closing VISA resource manager: %s", exc)
         self._visa_rm = None
 
