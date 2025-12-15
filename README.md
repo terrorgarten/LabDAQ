@@ -205,6 +205,38 @@ plugins:
 
 ## Architecture
 
+## Core Components (How the system fits together)
+
+- `AcquisitionOrchestrator`: boots the system from YAML config, creates device workers + plugin workers, and attaches sinks.
+- `DeviceWorker`: per-device acquisition loop (thread). Reads from the driver and publishes `SampleBatch` messages on `data.<signal_id>`.
+- `PluginWorker`: per-plugin processing loop (thread). Subscribes to `data.<input>` topics, buffers inputs, calls `plugin.process()`, and publishes derived outputs.
+- `LocalBus`: in-process pub/sub. Each subscription has its own queue + worker thread.
+- `CsvSink`: subscribes to `data.*` and appends batches to CSV (wide-ish schema supporting time-series + scatter).
+- `PyQtGraphSink`: optional UI sink. Runs a separate UI process and receives decimated snapshots over multiprocessing queues.
+
+### Lifecycle / flow (high level)
+
+1. `src.cli` loads config.
+2. Orchestrator discovers devices + configures channels.
+3. DeviceWorkers publish raw data.
+4. PluginWorkers consume raw data and publish derived data.
+5. Sinks consume everything they’re subscribed to (CSV/UI).
+
+### Topic conventions
+
+- All signal data (raw or derived) is published under: `data.<signal_id>`
+- Sinks/plugins typically subscribe by prefix (`data.`) or specific topics (`data.some_signal`).
+
+## Known Risks & Guardrails
+
+These are the main “gotchas” to keep in mind as you evolve the MVP:
+
+- **Backpressure & drops**: `LocalBus` uses bounded queues per subscriber. If a subscriber can’t keep up, messages will be dropped and counted (see the `bench` metrics).
+- **Subscriber exception isolation**: subscriber callbacks are wrapped so an exception won’t kill the subscription thread (otherwise you can silently lose the stream).
+- **UI config shape**: the current UI configuration uses `ui.plots[].curves[]`. If you omit `plots`, the UI sink falls back to “one plot per known signal id”.
+- **Threading expectations**: plugin code must be non-blocking/fast (vectorized numpy preferred). Heavy or blocking work will cause backlog/drops.
+- **Timing meaning**: `SampleBatch.rtt_ms` is device session RTT (not total end-to-end latency). For full pipeline latency you’d need additional timestamps.
+
 ### System Overview
 
 LabDAQ uses a message bus architecture. Device Workers (Producers) push raw data to a local bus. Plugin Workers (Transformers) process that data. Sinks (Consumers) display or save it.
