@@ -61,38 +61,11 @@ for %%f in (system.*.yaml multiplexor*.yaml) do (
 REM Create data directory
 if not exist dist\labdaq\data mkdir dist\labdaq\data
 
-REM Create README for deployment
-echo Creating README...
-(
-echo ====================================
-echo  LabDAQ - Laboratory Data Acquisition
-echo ====================================
-echo.
-echo QUICK START:
-echo.
-echo 1. Ensure NI-VISA is installed on this PC
-echo 2. Open a Command Prompt in this folder
-echo 3. Run: labdaq.exe scan configs\system.scaffold.yaml
-echo 4. Edit the generated YAML config
-echo 5. Run: labdaq.exe run configs\your-config.yaml
-echo.
-echo EXAMPLE CONFIGS:
-echo   - configs\system.multiplexor-ui.yaml  - Multi-signal with live plots
-echo   - configs\system.highspeed-ui.yaml    - High-speed demo
-echo   - configs\system.plugin-demo.yaml     - Plugin system example
-echo.
-echo DATA OUTPUT:
-echo   - CSV files: data\*.csv
-echo   - Logs: Console output
-echo.
-echo TROUBLESHOOTING:
-echo   - No VISA resources found: Install NI-VISA or compatible driver
-echo   - UI doesn't open: Check if [ui] extra dependencies are included
-echo   - Performance issues: Reduce window_seconds or max_points in config
-echo.
-echo For full documentation, see: https://github.com/your-org/labdaq
-echo.
-) > dist\labdaq\README.txt
+REM Copy README into the output bundle (do not overwrite)
+if exist README.md (
+    if not exist dist\labdaq\README.md copy README.md dist\labdaq\README.md >nul
+)
+
 
 echo.
 echo ====================================
@@ -111,4 +84,3 @@ echo   Copy the entire 'dist\labdaq' folder to target PC
 echo   Ensure NI-VISA is installed on target PC
 echo.
 pause
-
