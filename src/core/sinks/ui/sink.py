@@ -14,7 +14,7 @@ from src.core.models import SampleBatch
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
-from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, UiApp
+from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, CurveDescriptor, UiApp
 
 logger = logging.getLogger(__name__)
 
@@ -119,11 +119,19 @@ class PyQtGraphSink(BaseSink):
         self._stop_monitor()
         if self._ui_service:
             self._ui_service.stop()
+        
+        # Prevent hanging on exit if queues are full
+        self._snapshot_queue.cancel_join_thread()
         self._snapshot_queue.close()
+        
+        self._control_queue.cancel_join_thread()
         self._control_queue.close()
+        
         if self._status_queue:
+            self._status_queue.cancel_join_thread()
             self._status_queue.close()
             self._status_queue = None
+            
         self._ui_service = None
         self._bus = None
 
@@ -265,20 +273,31 @@ class PyQtGraphSink(BaseSink):
         self._monitor_thread = None
 
     def _build_plots(self) -> Iterable[PlotDescriptor]:
-        if self._config.signals:
-            return [
-                PlotDescriptor(
-                    signal_id=cfg.signal_id,
-                    label=cfg.label or cfg.signal_id,
-                    color=cfg.color,
-                    y_min=cfg.y_min,
-                    y_max=cfg.y_max,
-                    x_axis_label=cfg.x_axis_label,
-                    y_axis_label=cfg.y_axis_label,
+        if self._config.plots:
+            for idx, plot_cfg in enumerate(self._config.plots):
+                yield PlotDescriptor(
+                    id=f"plot_{idx}",
+                    title=plot_cfg.title,
+                    curves=[
+                        CurveDescriptor(
+                            signal_id=c.signal_id,
+                            label=c.label,
+                            color=c.color
+                        ) for c in plot_cfg.curves
+                    ],
+                    y_min=plot_cfg.y_min,
+                    y_max=plot_cfg.y_max,
+                    x_axis_label=plot_cfg.x_axis_label,
+                    y_axis_label=plot_cfg.y_axis_label,
                 )
-                for cfg in self._config.signals
-            ]
-        return [PlotDescriptor(signal_id=sid, label=sid) for sid in self._signal_ids]
+        else:
+            # Default: one plot per signal
+            for sid in self._signal_ids:
+                yield PlotDescriptor(
+                    id=f"plot_{sid}",
+                    title=sid,
+                    curves=[CurveDescriptor(signal_id=sid, label=sid)]
+                )
 
     @property
     def _refresh_interval_ms(self) -> int:
