@@ -134,10 +134,9 @@ class DeviceWorker(threading.Thread):
             except Exception as exc:
                 logger.error("Failed to stop acquisition for %s: %s", self.device.id, exc)
 
-            try:
-                self.device.shutdown()
-            except Exception as exc:
-                logger.error("Failed to shutdown device %s: %s", self.device.id, exc)
+            # Do NOT call shutdown() here. The Orchestrator owns the device lifecycle
+            # and will call shutdown() when it's ready to close everything.
+            # This prevents "Invalid session handle" errors during graceful shutdown.
 
             logger.info("Worker stopped for device %s", self.device.id)
 

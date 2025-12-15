@@ -71,14 +71,19 @@ class CsvSinkConfig(BaseModel):
     topic_prefix: str = "data."
 
 
-class UiSignalPlotConfig(BaseModel):
+class UiCurveConfig(BaseModel):
     signal_id: str
     label: str | None = None
     color: str | None = None
+
+
+class UiPlotConfig(BaseModel):
+    title: str | None = None
+    curves: list[UiCurveConfig] = Field(default_factory=list)
     y_min: float | None = None
     y_max: float | None = None
-    x_axis_label: str | None = None  # For scatter plots or custom X axis
-    y_axis_label: str | None = None  # For custom Y axis label
+    x_axis_label: str | None = None
+    y_axis_label: str | None = None
 
 
 class UiConfig(BaseModel):
@@ -90,7 +95,7 @@ class UiConfig(BaseModel):
     max_points: int = Field(default=2000, ge=100)
     queue_size: int = Field(default=2000, ge=200)
     decimation: Literal["minmax", "raw"] = "minmax"
-    signals: list[UiSignalPlotConfig] = Field(default_factory=list)
+    plots: list[UiPlotConfig] = Field(default_factory=list)
 
 
 class PluginsConfig(BaseModel):
@@ -137,7 +142,7 @@ class SystemConfig(BaseModel):
             msg = f"Device channels configured multiple times: {formatted}"
             raise ValueError(msg)
 
-        if self.ui.signals:
+        if self.ui.plots:
             # Known signals include both device signals and plugin outputs
             known_signals = {sig.id for sig in self.signals}
             # Add plugin output signals
@@ -145,7 +150,12 @@ class SystemConfig(BaseModel):
                 for output in plugin_cfg.outputs:
                     known_signals.add(output.id)
 
-            missing = [cfg.signal_id for cfg in self.ui.signals if cfg.signal_id not in known_signals]
+            missing = []
+            for plot in self.ui.plots:
+                for curve in plot.curves:
+                    if curve.signal_id not in known_signals:
+                        missing.append(curve.signal_id)
+            
             if missing:
                 missing_list = ", ".join(sorted(set(missing)))
                 msg = f"UI sink references unknown signals: {missing_list}"
