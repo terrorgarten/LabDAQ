@@ -8,6 +8,12 @@ import threading
 import time
 from typing import Any, Iterable, Optional
 
+try:
+    # multiprocessing.Event is a factory; the concrete type lives in multiprocessing.synchronize
+    from multiprocessing.synchronize import Event as MpEvent
+except Exception:  # pragma: no cover - platform specific
+    MpEvent = Any  # type: ignore[assignment]
+
 from src.core.bus.base import AbstractBus, Subscription
 from src.core.config.models import UiConfig
 from src.core.models import SampleBatch
@@ -25,8 +31,8 @@ def _ui_process_entry(
     snapshot_queue: mp.Queue[Any],
     control_queue: mp.Queue[str],
     status_queue: mp.Queue[str],
-    ready: mp.Event,
-    stop_flag: mp.Event,
+    ready: MpEvent,
+    stop_flag: MpEvent,
 ) -> None:
     try:
         try:

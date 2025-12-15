@@ -126,17 +126,19 @@ def test_ui_can_reference_plugin_outputs(tmp_path: Path) -> None:
       enabled: false
     ui:
       enabled: true
-      signals:
-        - signal_id: raw_signal
-          label: "Raw"
-        - signal_id: scaled_signal
-          label: "Scaled (from plugin)"
+      plots:
+        - title: "Demo"
+          curves:
+            - signal_id: raw_signal
+              label: "Raw"
+            - signal_id: scaled_signal
+              label: "Scaled (from plugin)"
     """
     file_path = tmp_path / "config.yaml"
     file_path.write_text(content, encoding="utf-8")
 
     cfg = load_system_config(file_path)
-    assert cfg.ui.signals[0].signal_id == "raw_signal"
-    assert cfg.ui.signals[1].signal_id == "scaled_signal"
+    assert cfg.ui.plots[0].curves[0].signal_id == "raw_signal"
+    assert cfg.ui.plots[0].curves[1].signal_id == "scaled_signal"
     assert len(cfg.plugins.global_plugins) == 1
     assert cfg.plugins.global_plugins[0].outputs[0].id == "scaled_signal"

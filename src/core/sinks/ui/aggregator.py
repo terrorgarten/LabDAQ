@@ -115,6 +115,8 @@ class SignalSeries:
         # This eliminates concatenation overhead and enables O(1) writes
         self._timestamps: np.ndarray = np.zeros(max_points, dtype=np.float64)
         self._values: np.ndarray = np.zeros(max_points, dtype=np.float64)
+        self._scatter_values: np.ndarray | None = None
+        self._scatter_cols: int | None = None
         self._write_idx = 0  # Current write position
         self._size = 0  # Number of valid samples (0 to max_points)
 
@@ -124,29 +126,43 @@ class SignalSeries:
         self._last_snapshot: SeriesSnapshot | None = None
 
     def ingest(self, batch: SampleBatch) -> None:
-        timestamps = self._extract_timestamps(batch)
-        if timestamps.size == 0:
-            return
         values = np.asarray(batch.values, dtype=float)
 
-        # Detect if this is scatter data (2D) or time series (1D)
-        if values.ndim == 2:
+        is_scatter = batch.kind == "scatter" or values.ndim == 2
+        if is_scatter:
+            if values.ndim != 2:
+                # Malformed scatter payload; ignore.
+                return
+
             self._is_scatter = True
-            # Scatter data: for now, just store latest point (simplified for performance)
-            # TODO: Implement proper 2D ring buffer if needed
-            if len(timestamps) > 0:
+            cols = int(values.shape[1])
+            if self._scatter_values is None or self._scatter_cols != cols:
+                self._scatter_cols = cols
+                self._scatter_values = np.zeros((self._max_points, cols), dtype=np.float64)
+                self._timestamps = np.zeros(self._max_points, dtype=np.float64)
+                self._write_idx = 0
+                self._size = 0
+
+            # Prefer first column as timestamp for scatter payloads shaped like [t, x, y, ...]
+            timestamps = values[:, 0].astype(np.float64, copy=False)
+            if timestamps.size == 0:
+                return
+
+            for row_ts, row in zip(timestamps, values):
                 idx = self._write_idx % self._max_points
-                self._timestamps[idx] = timestamps[-1]
-                self._values[idx] = 0  # Placeholder - scatter needs special handling
+                self._timestamps[idx] = float(row_ts)
+                self._scatter_values[idx, :] = row
                 self._write_idx += 1
                 self._size = min(self._size + 1, self._max_points)
         else:
             self._is_scatter = False
+            timestamps = self._extract_timestamps(batch)
+            if timestamps.size == 0:
+                return
             new_values = values.ravel()
             new_timestamps = timestamps.ravel()
 
             # RING BUFFER WRITE: O(1) per sample, no concatenation!
-            # This is the key performance optimization from old DAQ
             for t, v in zip(new_timestamps, new_values):
                 idx = self._write_idx % self._max_points
                 self._timestamps[idx] = t
@@ -157,33 +173,43 @@ class SignalSeries:
         self._mark_dirty()
 
     def snapshot(self, reference_time: float | None = None) -> SeriesSnapshot | None:
-         if self._size == 0:
-             return None
+        if self._size == 0:
+            return None
 
-         if not self._dirty and self._last_snapshot is not None:
-             return self._last_snapshot
+        if not self._dirty and self._last_snapshot is not None:
+            return self._last_snapshot
 
-         # RING BUFFER UNWRAP: Return data in chronological order
-         if self._size < self._max_points:
-             # Buffer not full yet, data is in order from 0 to _size
-             timestamps_view = self._timestamps[:self._size].copy()
-             values_view = self._values[:self._size].copy()
-         else:
-             # Buffer wrapped around, need to unwrap
-             # Data order: [write_idx...end] + [0...write_idx]
-             idx = self._write_idx % self._max_points
-             timestamps_view = np.concatenate([self._timestamps[idx:], self._timestamps[:idx]])
-             values_view = np.concatenate([self._values[idx:], self._values[:idx]])
+        # RING BUFFER UNWRAP: Return data in chronological order
+        if self._size < self._max_points:
+            timestamps_view = self._timestamps[:self._size].copy()
+            if self._is_scatter and self._scatter_values is not None:
+                values_view: np.ndarray = self._scatter_values[:self._size, :].copy()
+            else:
+                values_view = self._values[:self._size].copy()
+        else:
+            idx = self._write_idx % self._max_points
+            timestamps_view = np.concatenate([self._timestamps[idx:], self._timestamps[:idx]])
+            if self._is_scatter and self._scatter_values is not None:
+                values_view = np.concatenate([self._scatter_values[idx:, :], self._scatter_values[:idx, :]], axis=0)
+            else:
+                values_view = np.concatenate([self._values[idx:], self._values[:idx]])
 
-         snap = SeriesSnapshot(
-             signal_id=self.signal_id,
-             timestamps=timestamps_view,
-             values=values_view,
-             version=self._version,
-         )
-         self._last_snapshot = snap
-         self._dirty = False
-         return snap
+        # Window trimming (use last sample as reference for deterministic behavior)
+        if timestamps_view.size and self._window_seconds > 0:
+            cutoff = float(timestamps_view[-1]) - float(self._window_seconds)
+            keep = timestamps_view >= cutoff
+            timestamps_view = timestamps_view[keep]
+            values_view = values_view[keep]
+
+        snap = SeriesSnapshot(
+            signal_id=self.signal_id,
+            timestamps=timestamps_view,
+            values=values_view,
+            version=self._version,
+        )
+        self._last_snapshot = snap
+        self._dirty = False
+        return snap
 
     def _extract_timestamps(self, batch: SampleBatch) -> np.ndarray:
         values_array = np.asarray(batch.values)

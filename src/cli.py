@@ -12,6 +12,7 @@ from src.core.acquisition.discovery import DeviceDiscoveryError
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
+from src.core.bench import run_bench
 from src.core.config.loader import load_system_config
 from src.core.logging_config import setup_colored_logging
 
@@ -92,12 +93,36 @@ def main() -> None:
         help="Output YAML path",
     )
 
+    bench_parser = subparsers.add_parser("bench", help="Run a timed bench/stress test and record metrics")
+    bench_parser.add_argument("config", type=Path, help="Path to system config YAML")
+    bench_parser.add_argument("--duration", type=float, default=60.0, help="Duration in seconds")
+    bench_parser.add_argument("--interval", type=float, default=1.0, help="Metrics sampling interval in seconds")
+    bench_parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("data") / "bench-metrics.csv",
+        help="Output CSV path for metrics",
+    )
+    bench_parser.add_argument(
+        "--tracemalloc",
+        action="store_true",
+        help="Enable tracemalloc memory tracking (adds overhead)",
+    )
+
     args = parser.parse_args()
 
     if args.command == "run":
         run_acquisition(args.config)
     elif args.command == "scan":
         scan_resources(args.output)
+    elif args.command == "bench":
+        run_bench(
+            args.config,
+            duration_s=float(args.duration),
+            interval_s=float(args.interval),
+            out_csv=args.out,
+            enable_tracemalloc=bool(args.tracemalloc),
+        )
 
 
 if __name__ == "__main__":
