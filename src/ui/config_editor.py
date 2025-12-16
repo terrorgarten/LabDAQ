@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -724,11 +725,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_add_plugin.clicked.connect(self._add_plugin)
         self.btn_edit_plugin = QtWidgets.QPushButton("Edit Plugin")
         self.btn_edit_plugin.clicked.connect(self._edit_plugin)
+        self.btn_dup_plugin = QtWidgets.QPushButton("Duplicate Plugin")
+        self.btn_dup_plugin.clicked.connect(self._duplicate_plugin)
         self.btn_remove_plugin = QtWidgets.QPushButton("Remove Plugin")
         self.btn_remove_plugin.clicked.connect(self._remove_plugin)
         
         plugin_btns.addWidget(self.btn_add_plugin)
         plugin_btns.addWidget(self.btn_edit_plugin)
+        plugin_btns.addWidget(self.btn_dup_plugin)
         plugin_btns.addWidget(self.btn_remove_plugin)
         plugin_layout.addLayout(plugin_btns)
         
@@ -769,11 +773,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_add_plot.clicked.connect(self._add_plot)
         self.btn_edit_plot = QtWidgets.QPushButton("Edit Plot")
         self.btn_edit_plot.clicked.connect(self._edit_plot)
+        self.btn_dup_plot = QtWidgets.QPushButton("Duplicate Plot")
+        self.btn_dup_plot.clicked.connect(self._duplicate_plot)
         self.btn_remove_plot = QtWidgets.QPushButton("Remove Plot")
         self.btn_remove_plot.clicked.connect(self._remove_plot)
         
         plot_btns.addWidget(self.btn_add_plot)
         plot_btns.addWidget(self.btn_edit_plot)
+        plot_btns.addWidget(self.btn_dup_plot)
         plot_btns.addWidget(self.btn_remove_plot)
         
         self.btn_auto_plot = QtWidgets.QPushButton("Auto-Generate Plots")
@@ -936,6 +943,43 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.plugins[row] = dlg.get_config()
             self._refresh_plugin_table()
             self.config_changed.emit()
+
+    def _duplicate_plugin(self):
+        row = self.plugin_table.currentRow()
+        if row < 0: return
+        
+        plugin = copy.deepcopy(self.plugins[row])
+        
+        # Generate new ID
+        base_id = plugin.get("id", "plugin")
+        new_id = f"{base_id}_copy"
+        counter = 1
+        while any(p.get("id") == new_id for p in self.plugins):
+            new_id = f"{base_id}_copy{counter}"
+            counter += 1
+        plugin["id"] = new_id
+        
+        # Update output IDs to avoid collision
+        outputs = plugin.get("outputs", [])
+        for out in outputs:
+            base_out_id = out.get("id", "output")
+            new_out_id = f"{base_out_id}_copy"
+            counter = 1
+            # Check against all signals and other plugin outputs
+            # Note: _get_all_signal_ids includes current plugins, so we need to be careful
+            # But since we haven't added the new plugin yet, it's fine.
+            # However, we should check against the *new* IDs we are generating too if multiple outputs
+            all_ids = self._get_all_signal_ids()
+            while new_out_id in all_ids:
+                new_out_id = f"{base_out_id}_copy{counter}"
+                counter += 1
+            out["id"] = new_out_id
+            # Add to all_ids so next output in this loop doesn't collide (unlikely but good practice)
+            all_ids.append(new_out_id)
+            
+        self.plugins.append(plugin)
+        self._refresh_plugin_table()
+        self.config_changed.emit()
 
     def _remove_plugin(self):
         row = self.plugin_table.currentRow()
@@ -1171,6 +1215,23 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.plots[row] = dlg.get_config()
             self._refresh_plot_table()
             self.config_changed.emit()
+
+    def _duplicate_plot(self):
+        row = self.plot_table.currentRow()
+        if row < 0: return
+        
+        plot = copy.deepcopy(self.plots[row])
+        
+        # Update title
+        plot["title"] = f"{plot.get('title', 'Plot')} (Copy)"
+        
+        # Generate new ID if it exists
+        if "id" in plot:
+            plot["id"] = f"{plot['id']}_{int(time.time())}"
+            
+        self.plots.append(plot)
+        self._refresh_plot_table()
+        self.config_changed.emit()
 
     def _remove_plot(self):
         row = self.plot_table.currentRow()

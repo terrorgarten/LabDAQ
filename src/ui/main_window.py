@@ -5,6 +5,7 @@ import multiprocessing
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -143,6 +144,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scan_thread: Optional[DeviceScanThread] = None
         self.current_config: dict = {"devices": [], "signals": []}
         
+        self.config_dirty = False
+        self.current_config_path: Optional[Path] = None
+        
         self._setup_ui()
         self._setup_logging()
 
@@ -235,6 +239,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Config Editor
         self.config_editor = ConfigEditorWidget()
         self.config_editor.scan_requested.connect(self.scan_devices)
+        self.config_editor.config_changed.connect(self.on_config_changed)
         layout.addWidget(self.config_editor)
 
     def _setup_logging(self):
@@ -255,12 +260,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.progress = QtWidgets.QProgressDialog("Scanning for VISA resources...", "Cancel", 0, 0, self)
         self.progress.setWindowModality(QtCore.Qt.WindowModal)
         self.progress.setWindowFlags(self.progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+        self.progress.canceled.connect(self.on_scan_canceled)
         self.progress.show()
 
         self.scan_thread = DeviceScanThread(self.scanner)
         self.scan_thread.finished_signal.connect(self.on_scan_finished)
         self.scan_thread.error_signal.connect(self.on_scan_error)
         self.scan_thread.start()
+
+    def on_scan_canceled(self):
+        if self.scan_thread and self.scan_thread.isRunning():
+            self.scan_thread.terminate()
+            self.scan_thread.wait()
+        
+        self.config_editor.btn_scan.setEnabled(True)
+        self.status_bar.showMessage("Scan canceled")
+        logger.info("Device scan canceled by user")
 
     def on_scan_finished(self, devices):
         self.progress.close()
@@ -276,6 +291,68 @@ class MainWindow(QtWidgets.QMainWindow):
         logger.error(f"Scan failed: {error_msg}")
         QtWidgets.QMessageBox.critical(self, "Scan Failed", f"Error during scan: {error_msg}")
 
+    def on_config_changed(self):
+        self.config_dirty = True
+        title = "LabDAQ Control Center"
+        if self.current_config_path:
+            title += f" - {self.current_config_path.name}"
+        title += " *"
+        self.setWindowTitle(title)
+
+    def closeEvent(self, event):
+        if self.config_dirty:
+            reply = QtWidgets.QMessageBox.question(
+                self, 
+                "Unsaved Changes",
+                "You have unsaved configuration changes. Do you want to save them before exiting?",
+                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Save
+            )
+
+            if reply == QtWidgets.QMessageBox.Save:
+                if self._save_on_exit():
+                    event.accept()
+                else:
+                    event.ignore()
+            elif reply == QtWidgets.QMessageBox.Discard:
+                event.accept()
+            else:
+                event.ignore()
+        else:
+            event.accept()
+
+    def _save_on_exit(self) -> bool:
+        """
+        Save logic for exit. 
+        Returns True if saved successfully (or user cancelled save-as), False if error.
+        """
+        try:
+            config = self.config_editor.get_full_config()
+            
+            if self.current_config_path:
+                # Auto-generate name
+                timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                stem = self.current_config_path.stem
+                # Avoid stacking "-edited-..."
+                if "-edited-" in stem:
+                    stem = stem.split("-edited-")[0]
+                    
+                new_name = f"{stem}-edited-{timestamp}.yaml"
+                save_path = self.current_config_path.parent / new_name
+                
+                with open(save_path, 'w') as f:
+                    yaml.dump(config, f, sort_keys=False)
+                
+                logger.info(f"Auto-saved config to {save_path}")
+                QtWidgets.QMessageBox.information(self, "Saved", f"Configuration saved to:\n{save_path.name}")
+                return True
+            else:
+                # New config, ask for location
+                return self.save_config()
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Save Error", str(e))
+            return False
+
     def load_config(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load Config", "", "YAML Files (*.yaml *.yml)")
         if path:
@@ -283,20 +360,31 @@ class MainWindow(QtWidgets.QMainWindow):
                 with open(path, 'r') as f:
                     config = yaml.safe_load(f)
                 self.config_editor.load_config(config)
+                
+                self.current_config_path = Path(path)
+                self.config_dirty = False
+                self.setWindowTitle(f"LabDAQ Control Center - {self.current_config_path.name}")
                 self.status_bar.showMessage(f"Loaded {path}")
             except Exception as e:
                 QtWidgets.QMessageBox.critical(self, "Error", str(e))
 
-    def save_config(self):
+    def save_config(self) -> bool:
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save Config", "", "YAML Files (*.yaml *.yml)")
         if path:
             try:
                 config = self.config_editor.get_full_config()
                 with open(path, 'w') as f:
                     yaml.dump(config, f, sort_keys=False)
+                
+                self.current_config_path = Path(path)
+                self.config_dirty = False
+                self.setWindowTitle(f"LabDAQ Control Center - {self.current_config_path.name}")
                 self.status_bar.showMessage(f"Saved {path}")
+                return True
             except Exception as e:
                 QtWidgets.QMessageBox.critical(self, "Error", str(e))
+                return False
+        return False
 
     def _show_plot_window(self):
         if not self.acquisition_thread or not self.acquisition_thread.isRunning():
