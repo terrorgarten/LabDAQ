@@ -92,9 +92,9 @@ class PyQtGraphSink(BaseSink):
         )
         self._ready_event = mp.Event()
         self._stop_event = mp.Event()
-        self._snapshot_queue: mp.Queue[Any] = mp.Queue(maxsize=config.queue_size)
-        self._control_queue: mp.Queue[str] = mp.Queue(maxsize=8)
-        self._status_queue: mp.Queue[str] | None = None
+        self._snapshot_queue: Optional[mp.Queue[Any]] = None
+        self._control_queue: Optional[mp.Queue[str]] = None
+        self._status_queue: Optional[mp.Queue[str]] = None
         self._ui_service: SubprocessService | None = None
         self._backpressure_logger = logging.getLogger(f"{__name__}.queue")
         self._publisher_thread: Optional[threading.Thread] = None
@@ -105,6 +105,10 @@ class PyQtGraphSink(BaseSink):
 
     def attach(self, bus: AbstractBus) -> None:
         self._bus = bus
+        # Initialize queues here to ensure they are fresh on every attach
+        self._snapshot_queue = mp.Queue(maxsize=self._config.queue_size)
+        self._control_queue = mp.Queue(maxsize=8)
+        
         self._subscription = bus.subscribe(self._config.topic_prefix, self._handle_batch)
         logger.info("PyQtGraph sink subscribed to %s", self._config.topic_prefix)
         self._start_ui()
@@ -118,24 +122,40 @@ class PyQtGraphSink(BaseSink):
         if self._publisher_thread and self._publisher_thread.is_alive():
             self._publisher_thread.join(timeout=1.0)
         self._stop_event.set()
-        try:
-            self._control_queue.put_nowait("stop")
-        except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
-            pass
+        
+        if self._control_queue:
+            try:
+                self._control_queue.put_nowait("stop")
+            except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
+                pass
+        
         self._stop_monitor()
         if self._ui_service:
             self._ui_service.stop()
         
         # Prevent hanging on exit if queues are full
-        self._snapshot_queue.cancel_join_thread()
-        self._snapshot_queue.close()
+        if self._snapshot_queue:
+            try:
+                self._snapshot_queue.cancel_join_thread()
+                self._snapshot_queue.close()
+            except Exception:
+                pass
+            self._snapshot_queue = None
         
-        self._control_queue.cancel_join_thread()
-        self._control_queue.close()
+        if self._control_queue:
+            try:
+                self._control_queue.cancel_join_thread()
+                self._control_queue.close()
+            except Exception:
+                pass
+            self._control_queue = None
         
         if self._status_queue:
-            self._status_queue.cancel_join_thread()
-            self._status_queue.close()
+            try:
+                self._status_queue.cancel_join_thread()
+                self._status_queue.close()
+            except Exception:
+                pass
             self._status_queue = None
             
         self._ui_service = None

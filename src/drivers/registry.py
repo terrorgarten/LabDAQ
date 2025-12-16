@@ -51,6 +51,26 @@ def iter_registered_drivers() -> List[Type[BaseReadDevice]]:
     return list(_DRIVER_REGISTRY)
 
 
+def list_registered_drivers() -> List[str]:
+    """Return a list of registered driver names (hints)."""
+    _ensure_default_drivers()
+    return list(_DRIVER_HINT_MAP.keys())
+
+
+def get_driver_class(name: str) -> Optional[Type[BaseReadDevice]]:
+    """Get driver class by name (hint)."""
+    _ensure_default_drivers()
+    return _DRIVER_HINT_MAP.get(name.lower())
+
+
+def get_driver_name(cls: Type[BaseReadDevice]) -> Optional[str]:
+    """Get the registered name (hint) for a driver class."""
+    for name, driver_cls in _DRIVER_HINT_MAP.items():
+        if driver_cls == cls:
+            return name
+    return None
+
+
 def discover_driver_cls(
         session: InstrumentSession,
         driver_hint: Optional[str] = None,

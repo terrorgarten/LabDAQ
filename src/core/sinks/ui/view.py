@@ -152,18 +152,13 @@ class LivePlotWindow(QtWidgets.QMainWindow):
     def _on_fit_all(self) -> None:
         """Auto-range all plots once."""
         for widget in self._widgets.values():
-            widget.autoRange()
+            widget.enableAutoRange()
 
     def _format_number(self, value: float) -> str:
-        """Format float with up to 8 decimals, stripping trailing zeros."""
-        # Format to 8 decimals
-        s = f"{value:.8f}"
-        # Strip trailing zeros
-        s = s.rstrip('0')
-        # Strip trailing decimal point if it's an integer now
-        if s.endswith('.'):
-            s = s[:-1]
-        return s
+        """Format float with space separators and fixed decimals."""
+        # Use space as thousands separator, 4 decimals fixed for stability
+        # We can make precision configurable later if needed
+        return f"{value:,.4f}".replace(",", " ")
 
     def _on_mouse_leave(self, plot_id: str) -> None:
         """Handle mouse leaving the widget area."""
@@ -399,7 +394,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 label_lines.append(f"<span style='font-size: 8pt; color: #888;'>{prefix} {time_str}</span>")
             
             full_text = "<br/>".join(label_lines)
-            value_label.setText(f"<span style='color: #f5f7fa; background-color: rgba(0,0,0,180); padding: 4px;'>{full_text}</span>")
+            # Use monospace font for stable width
+            value_label.setText(f"<span style='color: #f5f7fa; background-color: rgba(0,0,0,180); padding: 4px; font-family: Consolas, monospace;'>{full_text}</span>")
 
     def _setup_ui(self) -> None:
         central = QtWidgets.QWidget()
@@ -423,7 +419,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             widget.showGrid(x=True, y=True, alpha=0.2)
             
             # PERFORMANCE CRITICAL: Disable auto-ranging (from old DAQ)
-            widget.enableAutoRange(False, False)
+            # widget.enableAutoRange(False, False)
+            # User requested auto-range by default
+            widget.enableAutoRange(True, True)
             widget.setMouseEnabled(x=True, y=True)  # Allow manual zoom/pan only
             
             if plot.y_min is not None or plot.y_max is not None:

@@ -1,0 +1,413 @@
+from __future__ import annotations
+
+import logging
+import multiprocessing
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+import yaml
+from PyQt5 import QtCore, QtWidgets, QtGui
+
+from src.core.acquisition.orchestrator import AcquisitionOrchestrator
+from src.core.acquisition.scanner import DeviceScanner
+from src.core.bus.local_bus import LocalBus
+from src.core.config.loader import load_system_config
+from src.core.config.models import SystemConfig
+
+from src.ui.config_editor import ConfigEditorWidget
+
+logger = logging.getLogger(__name__)
+
+
+class LogHandler(logging.Handler):
+    """Custom logging handler sending logs to a signal."""
+    def __init__(self, signal):
+        super().__init__()
+        self.signal = signal
+
+    def emit(self, record):
+        msg = self.format(record)
+        self.signal.emit(msg)
+
+
+class AcquisitionThread(QtCore.QThread):
+    """Thread for running the acquisition orchestrator."""
+    finished_signal = QtCore.pyqtSignal(str)
+    error_signal = QtCore.pyqtSignal(str)
+
+    def __init__(self, config_path: Path):
+        super().__init__()
+        self.config_path = config_path
+        self.orchestrator: Optional[AcquisitionOrchestrator] = None
+        self.bus: Optional[LocalBus] = None
+        self._stop_event = threading.Event()
+
+    def run(self):
+        try:
+            cfg = load_system_config(self.config_path)
+            self.bus = LocalBus()
+            self.orchestrator = AcquisitionOrchestrator(cfg, self.bus)
+            
+            self.orchestrator.start()
+            
+            # Keep thread alive until stopped
+            while not self._stop_event.is_set():
+                time.sleep(0.1)
+                
+        except Exception as e:
+            logger.exception("Acquisition error")
+            self.error_signal.emit(str(e))
+        finally:
+            self.stop_acquisition()
+            self.finished_signal.emit("Acquisition stopped")
+
+    def stop(self):
+        self._stop_event.set()
+
+    def stop_acquisition(self):
+        if self.orchestrator:
+            try:
+                self.orchestrator.stop()
+            except Exception as e:
+                logger.error(f"Error stopping orchestrator: {e}")
+        if self.bus:
+            try:
+                self.bus.close()
+            except Exception as e:
+                logger.error(f"Error closing bus: {e}")
+
+
+class DeviceScanThread(QtCore.QThread):
+    finished_signal = QtCore.pyqtSignal(list)
+    error_signal = QtCore.pyqtSignal(str)
+
+    def __init__(self, scanner):
+        super().__init__()
+        self.scanner = scanner
+
+    def run(self):
+        try:
+            # Use the scanner's scan method which performs detection
+            scanned_devices = self.scanner.scan()
+            
+            devices = []
+            if not scanned_devices:
+                # Fallback to raw resource listing if scan returns nothing (e.g. no drivers matched)
+                resources = self.scanner.list_resources()
+                for i, res in enumerate(resources):
+                    devices.append({
+                        "id": f"dev_{i+1}",
+                        "resource": res,
+                        "driver": "unknown"
+                    })
+            else:
+                from src.drivers.registry import list_registered_drivers, get_driver_class
+                
+                # Map class names to registry keys
+                class_to_key = {}
+                for key in list_registered_drivers():
+                    cls = get_driver_class(key)
+                    if cls:
+                        class_to_key[cls.__name__] = key
+
+                for i, dev in enumerate(scanned_devices):
+                    driver_key = class_to_key.get(dev.driver_name, "unknown")
+                    # If unknown, try to use the hint from scanner if it matches a registry key
+                    if driver_key == "unknown" and dev.driver_hint in class_to_key.values():
+                        driver_key = dev.driver_hint
+                        
+                    devices.append({
+                        "id": f"dev_{i+1}",
+                        "resource": dev.resource,
+                        "driver": driver_key
+                    })
+            
+            self.finished_signal.emit(devices)
+        except Exception as e:
+            self.error_signal.emit(str(e))
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    log_signal = QtCore.pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("LabDAQ Control Center")
+        self.resize(1200, 800)
+
+        self.scanner = DeviceScanner()
+        self.acquisition_thread: Optional[AcquisitionThread] = None
+        self.scan_thread: Optional[DeviceScanThread] = None
+        self.current_config: dict = {"devices": [], "signals": []}
+        
+        self._setup_ui()
+        self._setup_logging()
+
+    def _setup_ui(self):
+        central_widget = QtWidgets.QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QtWidgets.QVBoxLayout(central_widget)
+
+        # Tabs
+        self.tabs = QtWidgets.QTabWidget()
+        main_layout.addWidget(self.tabs)
+
+        # Home Tab
+        self.home_tab = QtWidgets.QWidget()
+        self._setup_home_tab()
+        self.tabs.addTab(self.home_tab, "Home")
+
+        # Configuration Tab
+        self.config_tab = QtWidgets.QWidget()
+        self._setup_config_tab()
+        self.tabs.addTab(self.config_tab, "Configuration")
+
+        # Status Bar
+        self.status_bar = QtWidgets.QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("Ready")
+
+    def _setup_home_tab(self):
+        layout = QtWidgets.QVBoxLayout(self.home_tab)
+
+        # Control Panel
+        control_group = QtWidgets.QGroupBox("Acquisition Control")
+        control_layout = QtWidgets.QHBoxLayout()
+        
+        self.btn_start = QtWidgets.QPushButton("Start Acquisition")
+        self.btn_start.clicked.connect(self.start_acquisition)
+        self.btn_start.setStyleSheet("background-color: #4CAF50; color: white; font-weight: bold; padding: 10px;")
+        
+        self.btn_stop = QtWidgets.QPushButton("Stop Acquisition")
+        self.btn_stop.clicked.connect(self.stop_acquisition)
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.setStyleSheet("background-color: #f44336; color: white; font-weight: bold; padding: 10px;")
+
+        self.btn_show_plots = QtWidgets.QPushButton("Show Plot Window")
+        self.btn_show_plots.clicked.connect(self._show_plot_window)
+
+        control_layout.addWidget(self.btn_start)
+        control_layout.addWidget(self.btn_stop)
+        control_layout.addWidget(self.btn_show_plots)
+        control_group.setLayout(control_layout)
+        layout.addWidget(control_group)
+
+        # Tools Panel
+        tools_group = QtWidgets.QGroupBox("Tools & Modules")
+        tools_layout = QtWidgets.QGridLayout()
+        
+        btn_psu = QtWidgets.QPushButton("PSU Ramping")
+        btn_psu.clicked.connect(lambda: self.spawn_tool("PSU Ramping"))
+        
+        tools_layout.addWidget(btn_psu, 0, 0)
+        tools_group.setLayout(tools_layout)
+        layout.addWidget(tools_group)
+
+        # Log View
+        log_group = QtWidgets.QGroupBox("System Logs")
+        log_layout = QtWidgets.QVBoxLayout()
+        self.log_view = QtWidgets.QTextEdit()
+        self.log_view.setReadOnly(True)
+        log_layout.addWidget(self.log_view)
+        log_group.setLayout(log_layout)
+        layout.addWidget(log_group)
+
+    def _setup_config_tab(self):
+        layout = QtWidgets.QVBoxLayout(self.config_tab)
+
+        # Toolbar
+        toolbar = QtWidgets.QHBoxLayout()
+        
+        self.btn_load = QtWidgets.QPushButton("Load Config")
+        self.btn_load.clicked.connect(self.load_config)
+        toolbar.addWidget(self.btn_load)
+        
+        self.btn_save = QtWidgets.QPushButton("Save Config")
+        self.btn_save.clicked.connect(self.save_config)
+        toolbar.addWidget(self.btn_save)
+        
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+
+        # Config Editor
+        self.config_editor = ConfigEditorWidget()
+        self.config_editor.scan_requested.connect(self.scan_devices)
+        layout.addWidget(self.config_editor)
+
+    def _setup_logging(self):
+        handler = LogHandler(self.log_signal)
+        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+        handler.setFormatter(formatter)
+        logging.getLogger().addHandler(handler)
+        self.log_signal.connect(self.append_log)
+
+    def append_log(self, msg):
+        self.log_view.append(msg)
+
+    def scan_devices(self):
+        self.status_bar.showMessage("Scanning devices...")
+        self.config_editor.btn_scan.setEnabled(False)
+        
+        # Show a progress dialog
+        self.progress = QtWidgets.QProgressDialog("Scanning for VISA resources...", "Cancel", 0, 0, self)
+        self.progress.setWindowModality(QtCore.Qt.WindowModal)
+        self.progress.setWindowFlags(self.progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+        self.progress.show()
+
+        self.scan_thread = DeviceScanThread(self.scanner)
+        self.scan_thread.finished_signal.connect(self.on_scan_finished)
+        self.scan_thread.error_signal.connect(self.on_scan_error)
+        self.scan_thread.start()
+
+    def on_scan_finished(self, devices):
+        self.progress.close()
+        self.config_editor.btn_scan.setEnabled(True)
+        self.config_editor.set_devices(devices)
+        self.status_bar.showMessage(f"Found {len(devices)} devices")
+        QtWidgets.QMessageBox.information(self, "Scan Complete", f"Found {len(devices)} devices.")
+
+    def on_scan_error(self, error_msg):
+        self.progress.close()
+        self.config_editor.btn_scan.setEnabled(True)
+        self.status_bar.showMessage(f"Scan failed: {error_msg}")
+        logger.error(f"Scan failed: {error_msg}")
+        QtWidgets.QMessageBox.critical(self, "Scan Failed", f"Error during scan: {error_msg}")
+
+    def load_config(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load Config", "", "YAML Files (*.yaml *.yml)")
+        if path:
+            try:
+                with open(path, 'r') as f:
+                    config = yaml.safe_load(f)
+                self.config_editor.load_config(config)
+                self.status_bar.showMessage(f"Loaded {path}")
+            except Exception as e:
+                QtWidgets.QMessageBox.critical(self, "Error", str(e))
+
+    def save_config(self):
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save Config", "", "YAML Files (*.yaml *.yml)")
+        if path:
+            try:
+                config = self.config_editor.get_full_config()
+                with open(path, 'w') as f:
+                    yaml.dump(config, f, sort_keys=False)
+                self.status_bar.showMessage(f"Saved {path}")
+            except Exception as e:
+                QtWidgets.QMessageBox.critical(self, "Error", str(e))
+
+    def _show_plot_window(self):
+        if not self.acquisition_thread or not self.acquisition_thread.isRunning():
+            QtWidgets.QMessageBox.information(self, "Info", "Acquisition is not running.")
+            return
+
+        orch = self.acquisition_thread.orchestrator
+        if not orch:
+            return
+
+        # Find PyQtGraphSink
+        ui_sink = None
+        for sink in orch._sinks:
+            if sink.__class__.__name__ == "PyQtGraphSink":
+                ui_sink = sink
+                break
+        
+        if not ui_sink:
+            QtWidgets.QMessageBox.warning(self, "Warning", "UI Sink is not enabled in configuration.")
+            return
+
+        # Check if UI process is alive
+        if ui_sink._ui_service and ui_sink._ui_service.process and ui_sink._ui_service.process.is_alive():
+            QtWidgets.QMessageBox.information(self, "Info", "Plot window is already running.")
+        else:
+            # Try to restart it
+            try:
+                bus = self.acquisition_thread.bus
+                if not bus:
+                    return
+                
+                ui_sink.detach()
+                ui_sink.attach(bus)
+                QtWidgets.QMessageBox.information(self, "Success", "Plot window restarted.")
+            except Exception as e:
+                QtWidgets.QMessageBox.critical(self, "Error", f"Failed to restart plot window: {e}")
+
+    def start_acquisition(self):
+        # Save current config to temp file
+        temp_config = Path("temp_run_config.yaml")
+        
+        # Update UI config based on checkbox
+        try:
+            # Always get fresh config from editor
+            config_dict = self.config_editor.get_full_config()
+            
+            if "ui" not in config_dict:
+                config_dict["ui"] = {}
+            config_dict["ui"]["enabled"] = True
+            
+            # Ensure we are not carrying over stale state
+            # The config_editor.get_full_config() returns the current state of the lists
+            # so if items were removed from self.signals, they should be gone.
+            
+            with open(temp_config, 'w') as f:
+                yaml.dump(config_dict, f, sort_keys=False)
+                
+            logger.info(f"Saved temporary config to {temp_config.absolute()}")
+            
+        except Exception as e:
+            QtWidgets.QMessageBox.critical(self, "Config Error", f"Invalid configuration: {e}")
+            return
+
+        self.acquisition_thread = AcquisitionThread(temp_config)
+        self.acquisition_thread.finished_signal.connect(self.on_acquisition_finished)
+        self.acquisition_thread.error_signal.connect(self.on_acquisition_error)
+        
+        self.acquisition_thread.start()
+        self.btn_start.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.status_bar.showMessage("Acquisition running...")
+
+    def stop_acquisition(self):
+        if self.acquisition_thread:
+            self.acquisition_thread.stop()
+            self.btn_stop.setEnabled(False)
+            self.status_bar.showMessage("Stopping...")
+
+    def on_acquisition_finished(self, msg):
+        self.btn_start.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self.status_bar.showMessage(msg)
+        logger.info(msg)
+
+    def on_acquisition_error(self, msg):
+        self.btn_start.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self.status_bar.showMessage(f"Error: {msg}")
+        QtWidgets.QMessageBox.critical(self, "Acquisition Error", msg)
+
+    def spawn_tool(self, tool_name):
+        QtWidgets.QMessageBox.information(self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)")
+
+
+def main():
+    multiprocessing.freeze_support()
+    app = QtWidgets.QApplication(sys.argv)
+    app.setApplicationName("LabDAQ")
+    
+    # Set application icon (handle PyInstaller path)
+    if hasattr(sys, '_MEIPASS'):
+        icon_path = Path(sys._MEIPASS) / "labdaq.ico"
+    else:
+        icon_path = Path("labdaq.ico")
+
+    if icon_path.exists():
+        app.setWindowIcon(QtGui.QIcon(str(icon_path.absolute())))
+    
+    window = MainWindow()
+    window.show()
+    sys.exit(app.exec_())
+
+if __name__ == "__main__":
+    main()

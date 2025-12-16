@@ -52,3 +52,21 @@ class BaseSignalPlugin(ABC):
         """Return list of output signal IDs this plugin produces."""
         pass
 
+    @classmethod
+    def describe(cls) -> Dict[str, Any]:
+        """Return a schema describing the plugin's configuration requirements.
+        
+        Returns:
+            Dict with keys:
+                - description: str
+                - inputs: List[Dict] (each with 'label', 'type')
+                - outputs: List[Dict] (each with 'label', 'type')
+                - params: List[Dict] (each with 'name', 'type', 'default', 'label')
+        """
+        return {
+            "description": cls.__doc__ or "No description available.",
+            "inputs": [],   # Default: no specific input requirements (generic list)
+            "outputs": [],  # Default: no specific output requirements
+            "params": []    # Default: no parameters
+        }
+

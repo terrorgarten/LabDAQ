@@ -93,6 +93,11 @@ def main() -> None:
     multiprocessing.freeze_support()
 
     parser = argparse.ArgumentParser(description="LabDAQ CLI")
+    
+    # Default to GUI if no arguments provided (for double-click execution)
+    if len(sys.argv) == 1:
+        sys.argv.append("gui")
+
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="Run acquisition")
@@ -123,6 +128,8 @@ def main() -> None:
         help="Enable tracemalloc memory tracking (adds overhead)",
     )
 
+    gui_parser = subparsers.add_parser("gui", help="Launch the graphical user interface")
+
     args = parser.parse_args()
 
     if args.command == "run":
@@ -137,6 +144,13 @@ def main() -> None:
             out_csv=args.out,
             enable_tracemalloc=bool(args.tracemalloc),
         )
+    elif args.command == "gui":
+        try:
+            from src.ui.main_window import main as gui_main
+            gui_main()
+        except ImportError as exc:
+            logger.error("Failed to launch GUI. Ensure 'ui' dependencies are installed: %s", exc)
+            sys.exit(1)
 
 
 if __name__ == "__main__":

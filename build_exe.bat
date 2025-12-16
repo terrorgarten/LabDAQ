@@ -43,17 +43,17 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-REM Create deployment package
+REM Create deployment package structure
 echo.
-echo Creating deployment package...
+echo Finalizing deployment package...
 
-REM Copy example configs without overwriting existing ones
-echo.
-echo Checking for new example configurations...
+REM Ensure configs directory exists
 if not exist dist\labdaq\configs mkdir dist\labdaq\configs
+
+REM Copy example configs
+echo Copying configuration files...
 for %%f in (system.*.yaml multiplexor*.yaml) do (
     if not exist "dist\labdaq\configs\%%f" (
-        echo Copying new config: %%f
         copy "%%f" "dist\labdaq\configs\" >nul
     )
 )
@@ -61,11 +61,10 @@ for %%f in (system.*.yaml multiplexor*.yaml) do (
 REM Create data directory
 if not exist dist\labdaq\data mkdir dist\labdaq\data
 
-REM Copy README into the output bundle (do not overwrite)
+REM Copy README
 if exist README.md (
-    if not exist dist\labdaq\README.md copy README.md dist\labdaq\README.md >nul
+    copy README.md dist\labdaq\README.md >nul
 )
-
 
 echo.
 echo ====================================
@@ -75,12 +74,12 @@ echo.
 echo Executable location: dist\labdaq\
 echo Main executable: dist\labdaq\labdaq.exe
 echo.
-echo To test locally:
-echo   cd dist\labdaq
-echo   labdaq.exe scan configs\system.scaffold.yaml
+echo Usage:
+echo   1. Double-click labdaq.exe to launch the GUI.
+echo   2. Or run from command line: labdaq.exe run configs\system.example.yaml
 echo.
 echo To deploy:
-echo   Copy the entire 'dist\labdaq' folder to target PC
-echo   Ensure NI-VISA is installed on target PC
+echo   Copy the entire 'dist\labdaq' folder to the target PC.
+echo   Ensure NI-VISA is installed on the target PC.
 echo.
 pause

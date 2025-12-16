@@ -78,6 +78,19 @@ class Dmm6500Driver(BaseReadDevice):
             return False
         return "KEITHLEY" in idn and "DMM6500" in idn
 
+    @classmethod
+    def get_capabilities(cls) -> Dict[str, Any]:
+        return {
+            "channels": ["ch1"],
+            "nplc": _NPLC_OPTIONS,
+            "modes": _MEASUREMENT_MODES,
+            "ranges": _RANGES_BY_FUNCTION,
+            "defaults": {
+                "nplc": 1.0,
+                "mode": "DCV"
+            }
+        }
+
     def list_channels(self) -> List[str]:
         return ["ch1"]
 
@@ -448,13 +461,22 @@ class Dmm6500Driver(BaseReadDevice):
 
     def _parse_value(self, resp: str) -> float:
         try:
+            # Check for common SCPI error strings that might be returned as data
+            if "FAILURE" in resp or "error" in resp.lower():
+                logger.error("%s Device returned error string instead of data: %s", self._log_prefix, resp)
+                raise RuntimeError(f"Device returned error: {resp}")
             return float(resp.strip().split(",")[0])
-        except Exception:
+        except ValueError:
             return float("nan")
 
     def _parse_list(self, resp: str) -> List[float]:
         if not resp:
             return []
+        # Check for error strings in bulk data
+        if "FAILURE" in resp or "error" in resp.lower():
+            logger.error("%s Device returned error string in list data: %s", self._log_prefix, resp)
+            raise RuntimeError(f"Device returned error: {resp}")
+            
         parts = resp.split(",")
         values: List[float] = []
         for part in parts:
