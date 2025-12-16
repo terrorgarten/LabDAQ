@@ -27,24 +27,49 @@ pip install -e .[ui]
 ### Production Deployment
 To build a standalone executable for lab deployment (no Python required on target system):
 
-```bash
-build_exe.bat
-# Deploy dist/labdaq/ folder to target system
-```
+1.  Run the build script:
+    ```bash
+    build_exe.bat
+    ```
+2.  The executable will be created in `dist/labdaq/`.
+3.  Copy the entire `dist/labdaq/` folder to the target machine.
+4.  Run `labdaq.exe` to start the application.
 
 ## Quick Start
 
-1.  **Scan for connected devices**
-    Generates a scaffold configuration file based on detected instruments.
+The easiest way to use LabDAQ is via the Graphical User Interface (GUI).
+
+1.  **Launch the GUI**
     ```bash
-    python -m src.cli scan system.scaffold.yaml
+    python -m src.cli gui
     ```
 
-2.  **Run acquisition**
-    Starts the acquisition loop and the live plotting UI.
-    ```bash
-    python -m src.cli run system.multiplexor-ui.yaml
-    ```
+2.  **Scan for Devices**
+    *   Go to the **Configuration** tab.
+    *   Click **Scan for Devices**.
+    *   The system will detect connected VISA instruments (e.g., Keithley DMMs).
+
+3.  **Configure Signals & Plugins**
+    *   **Add Signals:** Map device channels to signal IDs (e.g., `voltage_rail_1`).
+    *   **Add Plugins:** Use built-in plugins like `Shunt Current` or `PT-100 Temperature` to process raw data.
+    *   **Add Plots:** Create real-time visualizations for your signals.
+
+4.  **Run Acquisition**
+    *   Go to the **Home** tab.
+    *   Click **Start Acquisition**.
+    *   Click **Show Plot Window** to view live data.
+
+---
+
+## Configuration GUI
+
+The Configuration Editor allows you to manage your system setup without editing YAML files manually.
+
+### Key Features
+*   **Device Scanning:** Automatically detects connected instruments.
+*   **Smart Duplication:** Quickly duplicate plugins and plots. The system automatically handles ID naming collisions (e.g., `plugin_copy1`).
+*   **Save on Exit:** The application tracks unsaved changes and prompts you to save before closing. It automatically versions files (e.g., `config-edited-20251216.yaml`) to prevent overwriting your original setup.
+*   **Live Validation:** Basic validation ensures signal IDs and device references are correct.
 
 ---
 
@@ -187,18 +212,28 @@ The UI runs in a separate process. Performance settings are critical for high-sp
 
 ### Plugin Configuration
 
-Plugins process raw signals to create derived data (e.g., calculating power from voltage and current).
+Plugins process raw signals to create derived data. LabDAQ includes several built-in plugins:
+
+*   **Shunt Current (`shunt_current`):** Calculates current from a voltage drop across a shunt resistor ($I = V/R$).
+*   **PT-100 Temperature (`pt100_temp`):** Converts voltage/resistance to temperature using the CERN Cryolab calibration curve. Handles 4-wire measurements or fixed-current excitation.
+*   **Scatter (`voltage_current_scatter`):** Combines two signals (e.g., V and I) into X-Y scatter data for IV curves.
+*   **Multiply (`multiply`):** Multiplies two signals (e.g., Power = V * I).
+*   **Scale (`scale`):** Applies linear scaling ($y = mx + b$).
+
+**Example YAML Configuration:**
 
 ```yaml
 plugins:
   global_plugins:
-    - id: power_calc
-      type: multiply_signals
-      inputs: [voltage_rail_1, current_shunt]
+    - id: temp_sensor_1
+      type: pt100_temp
+      inputs: [voltage_ch101]
       outputs:
-        - id: power_total
-          unit: W
-      params: {}
+        - id: temperature_1
+          unit: K
+      params:
+        fixed_current: 0.001
+        use_fixed_current: true
 ```
 
 ---
@@ -407,30 +442,44 @@ class MyInstrumentDriver(BaseReadDevice):
 
 ### Adding a Custom Plugin
 
-Plugins transform data. They subscribe to input signals and publish output signals.
+1.  Create a new file in `src/plugins/` (e.g., `my_plugin.py`).
+2.  Inherit from `BaseSignalPlugin`.
+3.  Decorate with `@register_plugin("my_plugin_type")`.
+4.  Import your new file in `src/plugins/builtin.py` (or ensure it's imported by the application) to register it.
 
 ```python
+from typing import Dict, List, Any
+from src.core.models import SampleChunk
 from src.plugins.base import BaseSignalPlugin
 from src.plugins.registry import register_plugin
 
-@register_plugin("power_calculator")
-class PowerPlugin(BaseSignalPlugin):
+@register_plugin("my_custom_plugin")
+class MyCustomPlugin(BaseSignalPlugin):
     
-    def process(self, inputs):
+    @classmethod
+    def describe(cls) -> Dict[str, Any]:
+        return {
+            "description": "My custom processing logic.",
+            "inputs": [{"label": "Input Signal", "type": "signal"}],
+            "outputs": [{"label": "Output Signal", "type": "signal"}],
+            "params": [{"name": "factor", "type": "float", "default": 1.0}]
+        }
+
+    def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
         # inputs: Dict[signal_id, SampleChunk]
-        v_chunk = inputs.get(self.config["inputs"][0])
-        i_chunk = inputs.get(self.config["inputs"][1])
-        
-        if v_chunk is None or i_chunk is None:
+        chunk = inputs.get(self.config["inputs"][0])
+        if chunk is None:
             return []
             
-        # Vectorized calculation
-        power = v_chunk.values * i_chunk.values
+        factor = float(self.params.get("factor", 1.0))
         
-        # Create output chunk using input timing
+        # Vectorized calculation
+        result = chunk.values * factor
+        
+        # Create output chunk
         return [self.create_output_chunk(
-            values=power,
-            source_chunk=v_chunk
+            values=result,
+            source_chunk=chunk
         )]
 ```
 

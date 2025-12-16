@@ -61,7 +61,7 @@ hiddenimports.extend(collect_submodules('pyvisa_py'))
 hiddenimports.extend(collect_submodules('pyqtgraph'))
 
 # Data files to include
-datas = []
+datas = [('labdaq.ico', '.')]
 datas += collect_data_files('pyvisa')
 datas += collect_data_files('pyvisa_py')
 
@@ -102,13 +102,13 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
-    console=True,  # Keep console for logging output
+    console=False,  # Disable console window for GUI app
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon='labdaq.ico',
 )
 
 coll = COLLECT(

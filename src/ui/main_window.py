@@ -22,6 +22,12 @@ from src.ui.config_editor import ConfigEditorWidget
 
 logger = logging.getLogger(__name__)
 
+VERSION = "v0.1"
+RELEASE_DATE = "12 December 2025"
+AUTHOR = "Matej Konopik"
+EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
+DESCRIPTION = "Data acquisition system for EP Magnet R&D team at CERN"
+
 
 class LogHandler(logging.Handler):
     """Custom logging handler sending logs to a signal."""
@@ -136,7 +142,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("LabDAQ Control Center")
+        self.setWindowTitle(f"LabDAQ Control Center {VERSION}")
         self.resize(1200, 800)
 
         self.scanner = DeviceScanner()
@@ -157,6 +163,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Tabs
         self.tabs = QtWidgets.QTabWidget()
+        
+        # About Button
+        self.btn_about = QtWidgets.QToolButton()
+        self.btn_about.setText("?")
+        self.btn_about.setToolTip("About LabDAQ")
+        self.btn_about.clicked.connect(self.show_about)
+        self.tabs.setCornerWidget(self.btn_about, QtCore.Qt.TopRightCorner)
+        
         main_layout.addWidget(self.tabs)
 
         # Home Tab
@@ -293,7 +307,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_config_changed(self):
         self.config_dirty = True
-        title = "LabDAQ Control Center"
+        title = f"LabDAQ Control Center {VERSION}"
         if self.current_config_path:
             title += f" - {self.current_config_path.name}"
         title += " *"
@@ -363,7 +377,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 
                 self.current_config_path = Path(path)
                 self.config_dirty = False
-                self.setWindowTitle(f"LabDAQ Control Center - {self.current_config_path.name}")
+                self.setWindowTitle(f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}")
                 self.status_bar.showMessage(f"Loaded {path}")
             except Exception as e:
                 QtWidgets.QMessageBox.critical(self, "Error", str(e))
@@ -378,7 +392,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 
                 self.current_config_path = Path(path)
                 self.config_dirty = False
-                self.setWindowTitle(f"LabDAQ Control Center - {self.current_config_path.name}")
+                self.setWindowTitle(f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}")
                 self.status_bar.showMessage(f"Saved {path}")
                 return True
             except Exception as e:
@@ -477,6 +491,20 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def spawn_tool(self, tool_name):
         QtWidgets.QMessageBox.information(self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)")
+
+    def show_about(self):
+        msg = QtWidgets.QMessageBox(self)
+        msg.setWindowTitle("About LabDAQ")
+        msg.setTextFormat(QtCore.Qt.RichText)
+        msg.setText(
+            f"<h3>LabDAQ {VERSION}</h3>"
+            f"<p>{DESCRIPTION}</p>"
+            f"<p><b>Author:</b> {AUTHOR}<br>"
+            f"<b>Contact:</b> <a href='mailto:{EMAILS.split(', ')[0]}'>{EMAILS.split(', ')[0]}</a><br>"
+            f"{EMAILS.split(', ')[1]}</p>"
+            f"<p><i>{RELEASE_DATE}</i><br>Prerelease version</p>"
+        )
+        msg.exec_()
 
 
 def main():
