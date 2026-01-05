@@ -19,6 +19,7 @@ from src.core.config.loader import load_system_config
 from src.core.config.models import SystemConfig
 
 from src.ui.config_editor import ConfigEditorWidget
+from src.ui.theme import apply_modern_theme, configure_table_modern
 
 logger = logging.getLogger(__name__)
 
@@ -160,10 +161,14 @@ class MainWindow(QtWidgets.QMainWindow):
         central_widget = QtWidgets.QWidget()
         self.setCentralWidget(central_widget)
         main_layout = QtWidgets.QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
 
         # Tabs
         self.tabs = QtWidgets.QTabWidget()
-        
+        self.tabs.setDocumentMode(True)  # Better integration with window
+        self.tabs.setTabPosition(QtWidgets.QTabWidget.North)
+
         # About Button
         self.btn_about = QtWidgets.QToolButton()
         self.btn_about.setText("?")
@@ -181,7 +186,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Configuration Tab
         self.config_tab = QtWidgets.QWidget()
         self._setup_config_tab()
-        self.tabs.addTab(self.config_tab, "Configuration")
+        self.tabs.addTab(self.config_tab, "Configurator")
 
         # Status Bar
         self.status_bar = QtWidgets.QStatusBar()
@@ -190,22 +195,32 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _setup_home_tab(self):
         layout = QtWidgets.QVBoxLayout(self.home_tab)
+        layout.setSpacing(12)
+        layout.setContentsMargins(16, 16, 16, 16)
 
         # Control Panel
         control_group = QtWidgets.QGroupBox("Acquisition Control")
         control_layout = QtWidgets.QHBoxLayout()
-        
+        control_layout.setSpacing(12)
+
         self.btn_start = QtWidgets.QPushButton("Start Acquisition")
         self.btn_start.clicked.connect(self.start_acquisition)
-        self.btn_start.setStyleSheet("background-color: #4CAF50; color: white; font-weight: bold; padding: 10px;")
-        
+        self.btn_start.setProperty("class", "success")
+        self.btn_start.setMinimumHeight(40)
+        self.btn_start.setStyle(self.btn_start.style())  # Force style update
+
         self.btn_stop = QtWidgets.QPushButton("Stop Acquisition")
         self.btn_stop.clicked.connect(self.stop_acquisition)
         self.btn_stop.setEnabled(False)
-        self.btn_stop.setStyleSheet("background-color: #f44336; color: white; font-weight: bold; padding: 10px;")
+        self.btn_stop.setProperty("class", "danger")
+        self.btn_stop.setMinimumHeight(40)
+        self.btn_stop.setStyle(self.btn_stop.style())  # Force style update
 
         self.btn_show_plots = QtWidgets.QPushButton("Show Plot Window")
         self.btn_show_plots.clicked.connect(self._show_plot_window)
+        self.btn_show_plots.setProperty("class", "primary")
+        self.btn_show_plots.setMinimumHeight(40)
+        self.btn_show_plots.setStyle(self.btn_show_plots.style())  # Force style update
 
         control_layout.addWidget(self.btn_start)
         control_layout.addWidget(self.btn_stop)
@@ -216,10 +231,12 @@ class MainWindow(QtWidgets.QMainWindow):
         # Tools Panel
         tools_group = QtWidgets.QGroupBox("Tools & Modules")
         tools_layout = QtWidgets.QGridLayout()
-        
+        tools_layout.setSpacing(8)
+
         btn_psu = QtWidgets.QPushButton("PSU Ramping")
         btn_psu.clicked.connect(lambda: self.spawn_tool("PSU Ramping"))
-        
+        btn_psu.setMinimumHeight(36)
+
         tools_layout.addWidget(btn_psu, 0, 0)
         tools_group.setLayout(tools_layout)
         layout.addWidget(tools_group)
@@ -227,24 +244,31 @@ class MainWindow(QtWidgets.QMainWindow):
         # Log View
         log_group = QtWidgets.QGroupBox("System Logs")
         log_layout = QtWidgets.QVBoxLayout()
+        log_layout.setContentsMargins(8, 8, 8, 8)
         self.log_view = QtWidgets.QTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(200)
         log_layout.addWidget(self.log_view)
         log_group.setLayout(log_layout)
         layout.addWidget(log_group)
 
     def _setup_config_tab(self):
         layout = QtWidgets.QVBoxLayout(self.config_tab)
+        layout.setSpacing(12)
+        layout.setContentsMargins(16, 16, 16, 16)
 
-        # Toolbar
+        # Toolbar with modern buttons
         toolbar = QtWidgets.QHBoxLayout()
-        
+        toolbar.setSpacing(8)
+
         self.btn_load = QtWidgets.QPushButton("Load Config")
         self.btn_load.clicked.connect(self.load_config)
+        self.btn_load.setMinimumHeight(36)
         toolbar.addWidget(self.btn_load)
         
         self.btn_save = QtWidgets.QPushButton("Save Config")
         self.btn_save.clicked.connect(self.save_config)
+        self.btn_save.setMinimumHeight(36)
         toolbar.addWidget(self.btn_save)
         
         toolbar.addStretch()
@@ -512,6 +536,9 @@ def main():
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("LabDAQ")
     
+    # Apply modern theme
+    apply_modern_theme(app)
+
     # Set application icon (handle PyInstaller path)
     if hasattr(sys, '_MEIPASS'):
         icon_path = Path(sys._MEIPASS) / "labdaq.ico"

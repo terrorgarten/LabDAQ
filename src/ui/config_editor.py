@@ -13,6 +13,7 @@ from src.core.models import ReadSettings, ReadMode
 from src.drivers.registry import get_driver_class, list_registered_drivers
 from src.drivers.session.visa_session import VisaSession
 from src.plugins.registry import list_registered_plugins, get_plugin_class
+from src.ui.theme import configure_table_modern
 import src.plugins.builtin  # Ensure built-ins are registered
 
 # Ensure drivers are registered
@@ -632,23 +633,30 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _setup_ui(self):
         layout = QtWidgets.QVBoxLayout(self)
-        
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
         self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setDocumentMode(False)
         layout.addWidget(self.tabs)
 
         # --- Devices Tab ---
         dev_tab = QtWidgets.QWidget()
         dev_layout = QtWidgets.QVBoxLayout(dev_tab)
-        
+        dev_layout.setSpacing(12)
+        dev_layout.setContentsMargins(12, 12, 12, 12)
+
         self.device_table = QtWidgets.QTableWidget()
         self.device_table.setColumnCount(3)
         self.device_table.setHorizontalHeaderLabels(["ID", "Resource", "Driver"])
         self.device_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.device_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.device_table.doubleClicked.connect(self._edit_device)
+        configure_table_modern(self.device_table)
         dev_layout.addWidget(self.device_table)
         
         dev_btns = QtWidgets.QHBoxLayout()
+        dev_btns.setSpacing(8)
         self.btn_add_dev = QtWidgets.QPushButton("Add Device")
         self.btn_add_dev.clicked.connect(self._add_device)
         self.btn_edit_dev = QtWidgets.QPushButton("Edit Device")
@@ -675,16 +683,20 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # --- Signals Tab ---
         sig_tab = QtWidgets.QWidget()
         sig_layout = QtWidgets.QVBoxLayout(sig_tab)
-        
+        sig_layout.setSpacing(12)
+        sig_layout.setContentsMargins(12, 12, 12, 12)
+
         self.signal_table = QtWidgets.QTableWidget()
         self.signal_table.setColumnCount(5)
         self.signal_table.setHorizontalHeaderLabels(["ID", "Device", "Channel", "Rate", "NPLC"])
         self.signal_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.signal_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.signal_table.doubleClicked.connect(self._edit_signal)
+        configure_table_modern(self.signal_table)
         sig_layout.addWidget(self.signal_table)
         
         sig_btns = QtWidgets.QHBoxLayout()
+        sig_btns.setSpacing(8)
         self.btn_add_sig = QtWidgets.QPushButton("Add Signal")
         self.btn_add_sig.clicked.connect(self._add_signal)
         self.btn_edit_sig = QtWidgets.QPushButton("Edit Signal")
@@ -711,16 +723,20 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # --- Plugins Tab ---
         plugin_tab = QtWidgets.QWidget()
         plugin_layout = QtWidgets.QVBoxLayout(plugin_tab)
-        
+        plugin_layout.setSpacing(12)
+        plugin_layout.setContentsMargins(12, 12, 12, 12)
+
         self.plugin_table = QtWidgets.QTableWidget()
         self.plugin_table.setColumnCount(3)
         self.plugin_table.setHorizontalHeaderLabels(["Type", "Inputs", "Outputs"])
         self.plugin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.plugin_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.plugin_table.doubleClicked.connect(self._edit_plugin)
+        configure_table_modern(self.plugin_table)
         plugin_layout.addWidget(self.plugin_table)
         
         plugin_btns = QtWidgets.QHBoxLayout()
+        plugin_btns.setSpacing(8)
         self.btn_add_plugin = QtWidgets.QPushButton("Add Plugin")
         self.btn_add_plugin.clicked.connect(self._add_plugin)
         self.btn_edit_plugin = QtWidgets.QPushButton("Edit Plugin")
@@ -741,7 +757,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # --- Plots Tab ---
         plot_tab = QtWidgets.QWidget()
         plot_layout = QtWidgets.QVBoxLayout(plot_tab)
-        
+        plot_layout.setSpacing(12)
+        plot_layout.setContentsMargins(12, 12, 12, 12)
+
         # Global UI Settings
         ui_settings_group = QtWidgets.QGroupBox("Global UI Settings")
         ui_settings_layout = QtWidgets.QFormLayout(ui_settings_group)
@@ -766,9 +784,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plot_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.plot_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.plot_table.doubleClicked.connect(self._edit_plot)
+        configure_table_modern(self.plot_table)
         plot_layout.addWidget(self.plot_table)
         
         plot_btns = QtWidgets.QHBoxLayout()
+        plot_btns.setSpacing(8)
         self.btn_add_plot = QtWidgets.QPushButton("Add Plot")
         self.btn_add_plot.clicked.connect(self._add_plot)
         self.btn_edit_plot = QtWidgets.QPushButton("Edit Plot")
