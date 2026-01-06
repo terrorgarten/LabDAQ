@@ -115,11 +115,15 @@ class AcquisitionOrchestrator:
         if not self._sinks:
             cfg = self.config.csv_sink
             if cfg.enabled:
+                # Auto-optimize flush_every based on signal count and rate
+                optimal_flush = self._calculate_optimal_flush(self.config.signals)
+                logger.info(f"Using optimized flush_every: {optimal_flush} (based on {len(self.config.signals)} signals)")
+
                 self._sinks.append(
                     CsvSink(
                         directory=cfg.directory,
                         filename=cfg.filename,
-                        flush_every=cfg.flush_every,
+                        flush_every=optimal_flush,
                         topic_prefix=cfg.topic_prefix,
                     )
                 )
@@ -190,6 +194,62 @@ class AcquisitionOrchestrator:
         self._visa_rm = None
 
         logger.info("Acquisition orchestrator stopped")
+
+    def _calculate_optimal_flush(self, signals) -> int:
+        """
+        Calculate optimal flush_every based on signal count and sampling rates.
+
+        Best practices:
+        - Low velocity: flush MORE frequently (small flush_every) to protect precious data
+        - High velocity: flush LESS frequently (large flush_every) for better performance
+
+        Rationale:
+        - Slow measurements (e.g., temperature at 0.1 Hz): Losing 150 samples = 25 minutes of data!
+        - Fast measurements (e.g., voltage at 1000 Hz): Losing 150 samples = 0.15 seconds of data, negligible.
+
+        This ensures:
+        - Data safety for slow, precious measurements
+        - Performance optimization for high-velocity acquisitions
+        - Balanced approach for typical use cases
+        """
+        if not signals:
+            return 50  # Default fallback
+
+        signal_count = len(signals)
+
+        # Calculate average sampling rate
+        total_rate = 0.0
+        for sig in signals:
+            read_cfg = sig.read if hasattr(sig, 'read') else sig.get('read', {})
+            rate = read_cfg.get('rate_hz', 1.0) if isinstance(read_cfg, dict) else getattr(read_cfg, 'rate_hz', 1.0)
+            total_rate += rate
+
+        avg_rate = total_rate / signal_count if signal_count > 0 else 1.0
+
+        # Estimate samples per second
+        samples_per_sec = signal_count * avg_rate
+
+        # Optimize flush frequency (INVERTED LOGIC):
+        # Low velocity = flush frequently (protect precious slow data)
+        # High velocity = flush infrequently (performance, losing a few samples is fine)
+
+        if samples_per_sec < 10:
+            # Low velocity: flush every 10 lines = max 1-2 seconds of data at risk
+            optimal = 10
+        elif samples_per_sec < 100:
+            # Medium velocity: flush every 25 lines = max 0.25-2.5 seconds at risk
+            optimal = 25
+        elif samples_per_sec < 1000:
+            # High velocity: flush every 100 lines = max 0.1-1 second at risk
+            optimal = 100
+        else:
+            # Ultra-high velocity: flush every 200 lines = max 0.2 seconds at risk, better performance
+            optimal = 200
+
+        logger.debug(f"Flush optimization: {signal_count} signals, avg rate {avg_rate:.2f} Hz, "
+                    f"~{samples_per_sec:.1f} samples/sec -> flush_every={optimal}")
+
+        return optimal
 
     def _build_signal_mappings(self, device_id: str) -> List[SignalMapping]:
         """Build signal mappings for a device (signal_id -> channel_id).

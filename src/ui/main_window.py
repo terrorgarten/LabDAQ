@@ -334,7 +334,7 @@ class MainWindow(QtWidgets.QMainWindow):
         title = f"LabDAQ Control Center {VERSION}"
         if self.current_config_path:
             title += f" - {self.current_config_path.name}"
-        title += " *"
+        title += " (unsaved configuration changes)"
         self.setWindowTitle(title)
 
     def closeEvent(self, event):

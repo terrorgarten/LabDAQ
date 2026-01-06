@@ -38,7 +38,7 @@ class DeviceScanner:
 
     def identify(self, resource: str) -> Dict[str, Any]:
         try:
-            session = VisaSession(resource, rm=self._rm)
+            session = VisaSession(resource, rm=self._rm, timeout_ms=2000)
         except SessionError as exc:
             logger.error("Failed to connect to %s: %s", resource, exc)
             raise RuntimeError(f"Failed to connect to {resource}: {exc}") from exc
@@ -57,7 +57,7 @@ class DeviceScanner:
         resources = self.list_resources()
         for resource in resources:
             try:
-                session = VisaSession(resource, rm=self._rm)
+                session = VisaSession(resource, rm=self._rm, timeout_ms=2000)
             except SessionError as exc:
                 logger.warning("Unable to open session for %s: %s", resource, exc)
                 continue

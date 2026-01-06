@@ -3,24 +3,18 @@ from __future__ import annotations
 import copy
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import numpy as np
 import pyvisa
-from PyQt5 import QtCore, QtWidgets, QtGui
+from PyQt5 import QtCore, QtWidgets
 
 from src.core.models import ReadSettings, ReadMode
 from src.drivers.registry import get_driver_class, list_registered_drivers
 from src.drivers.session.visa_session import VisaSession
 from src.plugins.registry import list_registered_plugins, get_plugin_class
 from src.ui.theme import configure_table_modern
-import src.plugins.builtin  # Ensure built-ins are registered
 
-# Ensure drivers are registered
-import src.drivers.daq6510
-import src.drivers.dmm6500
-import src.drivers.dmm7510
-import src.drivers.mock_daq6510
 
 logger = logging.getLogger(__name__)
 
@@ -586,20 +580,47 @@ class CsvConfigWidget(QtWidgets.QWidget):
         self.dir_edit = QtWidgets.QLineEdit(self.config.get("directory", "data"))
         layout.addRow("Directory:", self.dir_edit)
         
+        # Filename with timestamp button
+        filename_layout = QtWidgets.QHBoxLayout()
         self.file_edit = QtWidgets.QLineEdit(self.config.get("filename", "labdaq.csv"))
-        layout.addRow("Filename:", self.file_edit)
-        
-        self.flush_spin = QtWidgets.QSpinBox()
-        self.flush_spin.setRange(1, 10000)
-        self.flush_spin.setValue(self.config.get("flush_every", 50))
-        layout.addRow("Flush Every (lines):", self.flush_spin)
+        filename_layout.addWidget(self.file_edit)
+
+        self.btn_add_timestamp = QtWidgets.QPushButton("Add Timestamp")
+        self.btn_add_timestamp.setToolTip("Add timestamp prefix to filename for default sorting")
+        self.btn_add_timestamp.clicked.connect(self._add_timestamp_to_filename)
+        filename_layout.addWidget(self.btn_add_timestamp)
+        layout.addRow("Filename:", filename_layout)
+
+        # Note: flush_every is now automatically optimized based on signal count and rate
+        # No user configuration needed!
+
+    def _add_timestamp_to_filename(self):
+        """Add timestamp prefix to the filename."""
+        from datetime import datetime
+
+        current_filename = self.file_edit.text()
+
+        # Generate timestamp in format: YYYY-MM-DD_HH-MM-SS
+        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+
+        # If filename already has a timestamp-like prefix, replace it
+        # Otherwise, just prepend the timestamp
+        parts = current_filename.split('_', 1)
+        if len(parts) > 1 and '-' in parts[0]:
+            # Might be a timestamp already, replace it
+            new_filename = f"{timestamp}_{parts[1]}"
+        else:
+            # No timestamp, prepend it
+            new_filename = f"{timestamp}_{current_filename}"
+
+        self.file_edit.setText(new_filename)
 
     def get_config(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled_cb.isChecked(),
             "directory": self.dir_edit.text(),
             "filename": self.file_edit.text(),
-            "flush_every": self.flush_spin.value(),
+            "flush_every": 50,  # Default value, will be auto-optimized by orchestrator
             "topic_prefix": self.config.get("topic_prefix", "data.")
         }
 
@@ -608,7 +629,7 @@ class CsvConfigWidget(QtWidgets.QWidget):
         self.enabled_cb.setChecked(config.get("enabled", True))
         self.dir_edit.setText(config.get("directory", "data"))
         self.file_edit.setText(config.get("filename", "labdaq.csv"))
-        self.flush_spin.setValue(config.get("flush_every", 50))
+        # flush_every is no longer user-configurable, it's auto-optimized
 
 
 
@@ -651,6 +672,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.device_table.setHorizontalHeaderLabels(["ID", "Resource", "Driver"])
         self.device_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.device_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.device_table.doubleClicked.connect(self._edit_device)
         configure_table_modern(self.device_table)
         dev_layout.addWidget(self.device_table)
@@ -691,6 +713,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.signal_table.setHorizontalHeaderLabels(["ID", "Device", "Channel", "Rate", "NPLC"])
         self.signal_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.signal_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.signal_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.signal_table.doubleClicked.connect(self._edit_signal)
         configure_table_modern(self.signal_table)
         sig_layout.addWidget(self.signal_table)
@@ -731,6 +754,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plugin_table.setHorizontalHeaderLabels(["Type", "Inputs", "Outputs"])
         self.plugin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.plugin_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.plugin_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.plugin_table.doubleClicked.connect(self._edit_plugin)
         configure_table_modern(self.plugin_table)
         plugin_layout.addWidget(self.plugin_table)
@@ -783,6 +807,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plot_table.setHorizontalHeaderLabels(["Title", "X Label", "Y Label"])
         self.plot_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.plot_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.plot_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.plot_table.doubleClicked.connect(self._edit_plot)
         configure_table_modern(self.plot_table)
         plot_layout.addWidget(self.plot_table)
@@ -877,6 +902,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 try:
                     # Open raw resource first to check connectivity
                     inst = rm.open_resource(resource)
+                    inst.timeout = 2000  # 2 second timeout for faster testing
                     inst.close()
                     
                     # Now try to instantiate driver
@@ -885,7 +911,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                         results.append(f"{dev_id}: Driver {driver_name} not found")
                         continue
                         
-                    session = VisaSession(resource, rm)
+                    session = VisaSession(resource, rm, timeout_ms=2000)
                     driver = cls(dev_id, session)
                     
                     # Basic query
@@ -1052,7 +1078,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                         results.append(f"{dev_id}: Driver not found")
                         continue
                         
-                    session = VisaSession(dev_conf["resource"], rm)
+                    session = VisaSession(dev_conf["resource"], rm, timeout_ms=2000)
                     driver = cls(dev_id, session)
                     
                     # Configure channels
