@@ -214,12 +214,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_stop.setEnabled(False)
         self.btn_stop.setProperty("class", "danger")
         self.btn_stop.setMinimumHeight(40)
+        self.btn_stop.setCursor(QtCore.Qt.PointingHandCursor)  # Hand cursor on hover
         self.btn_stop.setStyle(self.btn_stop.style())  # Force style update
 
         self.btn_show_plots = QtWidgets.QPushButton("Show Plot Window")
         self.btn_show_plots.clicked.connect(self._show_plot_window)
         self.btn_show_plots.setProperty("class", "primary")
         self.btn_show_plots.setMinimumHeight(40)
+        self.btn_show_plots.setEnabled(False)  # Disabled until acquisition starts
         self.btn_show_plots.setStyle(self.btn_show_plots.style())  # Force style update
 
         control_layout.addWidget(self.btn_start)
@@ -237,7 +239,13 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_psu.clicked.connect(lambda: self.spawn_tool("PSU Ramping"))
         btn_psu.setMinimumHeight(36)
 
+        btn_data_folder = QtWidgets.QPushButton("Open Data Folder")
+        btn_data_folder.clicked.connect(self.open_data_folder)
+        btn_data_folder.setMinimumHeight(36)
+        btn_data_folder.setToolTip("Open the data output directory in file explorer")
+
         tools_layout.addWidget(btn_psu, 0, 0)
+        tools_layout.addWidget(btn_data_folder, 0, 1)
         tools_group.setLayout(tools_layout)
         layout.addWidget(tools_group)
 
@@ -425,40 +433,119 @@ class MainWindow(QtWidgets.QMainWindow):
         return False
 
     def _show_plot_window(self):
+        """Show/spawn all configured plot group windows."""
+        # Check if acquisition is running
         if not self.acquisition_thread or not self.acquisition_thread.isRunning():
-            QtWidgets.QMessageBox.information(self, "Info", "Acquisition is not running.")
+            QtWidgets.QMessageBox.information(
+                self,
+                "Info",
+                "Acquisition is not running. Start acquisition first."
+            )
             return
 
         orch = self.acquisition_thread.orchestrator
         if not orch:
+            logger.error("Orchestrator not available")
             return
 
-        # Find PyQtGraphSink
-        ui_sink = None
+        # Find all PyQtGraphSink instances
+        ui_sinks = []
         for sink in orch._sinks:
             if sink.__class__.__name__ == "PyQtGraphSink":
-                ui_sink = sink
-                break
-        
-        if not ui_sink:
-            QtWidgets.QMessageBox.warning(self, "Warning", "UI Sink is not enabled in configuration.")
+                ui_sinks.append(sink)
+
+        if not ui_sinks:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Warning",
+                "UI Sink is not enabled in configuration.\n"
+                "Please configure plot groups in the Configurator."
+            )
             return
 
-        # Check if UI process is alive
-        if ui_sink._ui_service and ui_sink._ui_service.process and ui_sink._ui_service.process.is_alive():
-            QtWidgets.QMessageBox.information(self, "Info", "Plot window is already running.")
-        else:
-            # Try to restart it
+        # Check status of all UI windows
+        running_windows = []
+        dead_windows = []
+
+        for sink in ui_sinks:
+            window_title = getattr(sink, '_window_title', 'Unknown')
+            group_id = getattr(sink, '_group_id', 'unknown')
+
+            # Check if UI process is alive
+            if (hasattr(sink, '_ui_service') and
+                sink._ui_service and
+                hasattr(sink._ui_service, 'process') and
+                sink._ui_service.process and
+                sink._ui_service.process.is_alive()):
+                running_windows.append(window_title)
+            else:
+                dead_windows.append((sink, window_title, group_id))
+
+        # If all windows are running, notify user
+        if not dead_windows:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Info",
+                f"All {len(ui_sinks)} plot window(s) are already running:\n" +
+                "\n".join(f"  • {w}" for w in running_windows)
+            )
+            return
+
+        # Respawn dead windows
+        bus = self.acquisition_thread.bus
+        if not bus:
+            logger.error("Bus not available")
+            return
+
+        respawned = []
+        failed = []
+
+        for sink, window_title, group_id in dead_windows:
             try:
-                bus = self.acquisition_thread.bus
-                if not bus:
-                    return
-                
-                ui_sink.detach()
-                ui_sink.attach(bus)
-                QtWidgets.QMessageBox.information(self, "Success", "Plot window restarted.")
+                logger.info(f"Respawning plot window: {window_title} (group: {group_id})")
+
+                # Detach and reattach to respawn the process
+                sink.detach()
+                sink.attach(bus)
+
+                # Verify it started
+                if (hasattr(sink, '_ui_service') and
+                    sink._ui_service and
+                    hasattr(sink._ui_service, 'process') and
+                    sink._ui_service.process and
+                    sink._ui_service.process.is_alive()):
+                    respawned.append(window_title)
+                else:
+                    failed.append(window_title)
+
             except Exception as e:
-                QtWidgets.QMessageBox.critical(self, "Error", f"Failed to restart plot window: {e}")
+                logger.error(f"Failed to respawn {window_title}: {e}")
+                failed.append(window_title)
+
+        # Show result to user
+        if respawned and not failed:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Success",
+                f"Spawned {len(respawned)} plot window(s):\n" +
+                "\n".join(f"  • {w}" for w in respawned)
+            )
+        elif respawned and failed:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Partial Success",
+                f"Spawned {len(respawned)} window(s):\n" +
+                "\n".join(f"  • {w}" for w in respawned) +
+                f"\n\nFailed to spawn {len(failed)} window(s):\n" +
+                "\n".join(f"  • {w}" for w in failed)
+            )
+        else:
+            QtWidgets.QMessageBox.critical(
+                self,
+                "Error",
+                f"Failed to spawn {len(failed)} plot window(s):\n" +
+                "\n".join(f"  • {w}" for w in failed)
+            )
 
     def start_acquisition(self):
         # Save current config to temp file
@@ -493,28 +580,65 @@ class MainWindow(QtWidgets.QMainWindow):
         self.acquisition_thread.start()
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
+        self.btn_show_plots.setEnabled(True)  # Enable plot window button
         self.status_bar.showMessage("Acquisition running...")
 
     def stop_acquisition(self):
         if self.acquisition_thread:
             self.acquisition_thread.stop()
             self.btn_stop.setEnabled(False)
+            self.btn_show_plots.setEnabled(False)  # Disable plot window button
             self.status_bar.showMessage("Stopping...")
 
     def on_acquisition_finished(self, msg):
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        self.btn_show_plots.setEnabled(False)  # Disable plot window button
         self.status_bar.showMessage(msg)
         logger.info(msg)
 
     def on_acquisition_error(self, msg):
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        self.btn_show_plots.setEnabled(False)  # Disable plot window button
         self.status_bar.showMessage(f"Error: {msg}")
         QtWidgets.QMessageBox.critical(self, "Acquisition Error", msg)
 
     def spawn_tool(self, tool_name):
         QtWidgets.QMessageBox.information(self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)")
+
+    def open_data_folder(self):
+        """Open the data folder in file explorer."""
+        try:
+            # Get the data directory from config, default to "data"
+            config = self.config_editor.get_full_config()
+            csv_config = config.get("csv_sink", {})
+            data_dir = csv_config.get("directory", "data")
+
+            # Make it absolute if relative
+            data_path = Path(data_dir)
+            if not data_path.is_absolute():
+                data_path = Path.cwd() / data_path
+
+            # Create directory if it doesn't exist
+            data_path.mkdir(parents=True, exist_ok=True)
+
+            # Open in file explorer (cross-platform)
+            import subprocess
+            import platform
+
+            if platform.system() == "Windows":
+                subprocess.run(["explorer", str(data_path.absolute())], check=False)
+            elif platform.system() == "Darwin":  # macOS
+                subprocess.run(["open", str(data_path.absolute())], check=False)
+            else:  # Linux
+                subprocess.run(["xdg-open", str(data_path.absolute())], check=False)
+
+            logger.info(f"Opened data folder: {data_path.absolute()}")
+
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Error", f"Failed to open data folder: {e}")
+            logger.error(f"Failed to open data folder: {e}")
 
     def show_about(self):
         msg = QtWidgets.QMessageBox(self)

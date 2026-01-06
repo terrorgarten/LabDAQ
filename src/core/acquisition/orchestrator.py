@@ -125,6 +125,7 @@ class AcquisitionOrchestrator:
                         filename=cfg.filename,
                         flush_every=optimal_flush,
                         topic_prefix=cfg.topic_prefix,
+                        auto_timestamp=cfg.auto_timestamp,
                     )
                 )
         ui_cfg = self.config.ui
@@ -133,10 +134,62 @@ class AcquisitionOrchestrator:
                 logger.warning("UI requested but ui extra missing; skipping PyQtGraph sink")
             else:
                 # Include both device signals and plugin outputs
-                known_signal_ids = [sig.id for sig in self.config.signals]
+                all_signal_ids = [sig.id for sig in self.config.signals]
                 for plugin_cfg in self.config.plugins.global_plugins:
-                    known_signal_ids.extend([out.id for out in plugin_cfg.outputs])
-                self._sinks.append(PyQtGraphSink(ui_cfg, known_signal_ids))
+                    all_signal_ids.extend([out.id for out in plugin_cfg.outputs])
+
+                # Create UI sinks based on groups (if configured) or single window (legacy)
+                if ui_cfg.groups:
+                    logger.info(f"Creating {len(ui_cfg.groups)} grouped UI windows")
+                    for group in ui_cfg.groups:
+                        if not group.enabled:
+                            logger.info(f"Skipping disabled group: {group.id}")
+                            continue
+
+                        # Extract signal IDs from plots' curves
+                        group_signal_ids = set()
+                        for plot in group.plots:
+                            for curve in plot.curves:
+                                if curve.signal_id in all_signal_ids:
+                                    group_signal_ids.add(curve.signal_id)
+
+                        group_signal_ids = list(group_signal_ids)
+                        if not group_signal_ids:
+                            logger.warning(f"Plot group '{group.id}' has no valid signals, skipping")
+                            continue
+
+                        # Create a per-group UiConfig with overrides
+                        group_ui_cfg = ui_cfg.model_copy()
+                        if group.refresh_hz is not None:
+                            group_ui_cfg.refresh_hz = group.refresh_hz
+                        if group.window_seconds is not None:
+                            group_ui_cfg.window_seconds = group.window_seconds
+                        if group.max_points is not None:
+                            group_ui_cfg.max_points = group.max_points
+                        if group.queue_size is not None:
+                            group_ui_cfg.queue_size = group.queue_size
+                        group_ui_cfg.plots = group.plots
+
+                        logger.info(f"Creating UI sink for plot group '{group.id}' with {len(group.plots)} plots and {len(group_signal_ids)} signals")
+                        self._sinks.append(
+                            PyQtGraphSink(
+                                group_ui_cfg,
+                                group_signal_ids,
+                                group_id=group.id,
+                                window_title=group.name
+                            )
+                        )
+                else:
+                    # Fallback - single window with all signals
+                    logger.info("Creating single UI window")
+                    self._sinks.append(
+                        PyQtGraphSink(
+                            ui_cfg,
+                            all_signal_ids,
+                            group_id="default",
+                            window_title="LabDAQ Live Plot"
+                        )
+                    )
         for sink in self._sinks:
             try:
                 sink.attach(self.bus)

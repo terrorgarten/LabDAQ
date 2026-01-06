@@ -24,11 +24,20 @@ class CsvSink(BaseSink):
         filename: str = "labdaq.csv",
         flush_every: int = 50,
         topic_prefix: str = "data.",
+        auto_timestamp: bool = False,
     ) -> None:
         self.directory = Path(directory)
-        self.filename = filename
         self.flush_every = max(1, flush_every)
         self.topic_prefix = topic_prefix
+        
+        # Apply timestamp prefix if requested
+        if auto_timestamp:
+            from datetime import datetime
+            timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            self.filename = f"{timestamp}_{filename}"
+        else:
+            self.filename = filename
+        
         self._subscription: Optional[Subscription] = None
         self._buffer: Deque[SampleChunk] = deque()
         self._buffer_lock = threading.Lock()

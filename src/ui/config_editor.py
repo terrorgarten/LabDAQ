@@ -342,6 +342,16 @@ class PlotConfigDialog(QtWidgets.QDialog):
         }
 
 
+def create_help_label(text: str) -> QtWidgets.QLabel:
+    """Create a styled help label with proper word wrap spanning full width."""
+    label = QtWidgets.QLabel(text)
+    label.setStyleSheet("color: #9D9D9D; font-style: italic; font-size: 9pt;")  # Changed to 9pt for better balance
+    label.setWordWrap(True)
+    label.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+    label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Minimum)
+    return label
+
+
 class PluginConfigDialog(QtWidgets.QDialog):
     def __init__(self, parent=None, plugin_data=None, available_signals=None):
         super().__init__(parent)
@@ -564,6 +574,224 @@ class PluginConfigDialog(QtWidgets.QDialog):
         }
 
 
+class PlotGroupDialog(QtWidgets.QDialog):
+    """Dialog for creating/editing plot groups."""
+
+    def __init__(self, parent=None, group_data=None, available_plots=None):
+        super().__init__(parent)
+        self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+        self.group_data = group_data or {}
+        self.available_plots = available_plots or []
+        self.setWindowTitle("Configure Plot Group")
+        self.resize(700, 600)
+        self._setup_ui()
+        self._load_data()
+
+    def _setup_ui(self):
+        layout = QtWidgets.QVBoxLayout(self)
+
+        # Basic info
+        info_layout = QtWidgets.QFormLayout()
+
+        self.id_edit = QtWidgets.QLineEdit()
+        self.id_edit.setPlaceholderText("e.g., group_dmm")
+        info_layout.addRow("Group ID:", self.id_edit)
+
+        self.name_edit = QtWidgets.QLineEdit()
+        self.name_edit.setPlaceholderText("e.g., DMM Measurements")
+        info_layout.addRow("Window Name:", self.name_edit)
+
+        self.enabled_cb = QtWidgets.QCheckBox("Enabled")
+        self.enabled_cb.setChecked(True)
+        info_layout.addRow("", self.enabled_cb)
+
+        layout.addLayout(info_layout)
+
+        # Plot selection
+        plots_group = QtWidgets.QGroupBox("Plots in this Group")
+        plots_layout = QtWidgets.QVBoxLayout(plots_group)
+
+        help_label = QtWidgets.QLabel(
+            "Select which plots to display in this window. "
+            "Each plot can contain multiple signals as curves."
+        )
+        help_label.setStyleSheet("color: #9D9D9D; font-style: italic; font-size: 9pt;")
+        help_label.setWordWrap(True)
+        plots_layout.addWidget(help_label)
+
+        self.plot_list = QtWidgets.QListWidget()
+        self.plot_list.setSelectionMode(QtWidgets.QAbstractItemView.MultiSelection)
+        # Set minimum height to show ~20 items without scrolling
+        self.plot_list.setMinimumHeight(400)
+        for plot in self.available_plots:
+            title = plot.get("title", "Untitled Plot")
+            curves = plot.get("curves", [])
+            signal_count = len(curves)
+            display_text = f"{title} ({signal_count} signal{'s' if signal_count != 1 else ''})"
+            item = QtWidgets.QListWidgetItem(display_text)
+            item.setData(QtCore.Qt.UserRole, plot)  # Store plot data
+            self.plot_list.addItem(item)
+        plots_layout.addWidget(self.plot_list)
+
+        layout.addWidget(plots_group)
+
+        # Advanced settings (optional overrides)
+        advanced_group = QtWidgets.QGroupBox("Advanced Settings (Optional Overrides)")
+        advanced_layout = QtWidgets.QFormLayout(advanced_group)
+
+        self.refresh_hz_spin = QtWidgets.QDoubleSpinBox()
+        self.refresh_hz_spin.setRange(1, 120)
+        self.refresh_hz_spin.setValue(30)
+        self.refresh_hz_spin.setSuffix(" Hz")
+        advanced_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
+
+        self.window_seconds_spin = QtWidgets.QSpinBox()
+        self.window_seconds_spin.setRange(10, 3600)
+        self.window_seconds_spin.setValue(60)
+        self.window_seconds_spin.setSuffix(" s")
+        advanced_layout.addRow("Window Size:", self.window_seconds_spin)
+
+        # Max Points with Auto option
+        max_points_layout = QtWidgets.QHBoxLayout()
+        self.max_points_spin = QtWidgets.QSpinBox()
+        self.max_points_spin.setRange(100, 100000)
+        self.max_points_spin.setValue(2000)
+        self.max_points_spin.setSpecialValueText("Auto")  # Show "Auto" when at minimum
+        max_points_layout.addWidget(self.max_points_spin)
+
+        self.max_points_auto_cb = QtWidgets.QCheckBox("Auto")
+        self.max_points_auto_cb.setToolTip("Automatically calculate based on window size and refresh rate")
+        self.max_points_auto_cb.setChecked(True)
+        self.max_points_auto_cb.toggled.connect(self._on_max_points_auto_toggled)
+        max_points_layout.addWidget(self.max_points_auto_cb)
+        advanced_layout.addRow("Max Points:", max_points_layout)
+
+        # Queue Size with Auto option
+        queue_size_layout = QtWidgets.QHBoxLayout()
+        self.queue_size_spin = QtWidgets.QSpinBox()
+        self.queue_size_spin.setRange(200, 50000)
+        self.queue_size_spin.setValue(2000)
+        self.queue_size_spin.setSpecialValueText("Auto")  # Show "Auto" when at minimum
+        queue_size_layout.addWidget(self.queue_size_spin)
+
+        self.queue_size_auto_cb = QtWidgets.QCheckBox("Auto")
+        self.queue_size_auto_cb.setToolTip("Automatically calculate based on signal velocity and count")
+        self.queue_size_auto_cb.setChecked(True)
+        self.queue_size_auto_cb.toggled.connect(self._on_queue_size_auto_toggled)
+        queue_size_layout.addWidget(self.queue_size_auto_cb)
+        advanced_layout.addRow("Queue Size:", queue_size_layout)
+
+        layout.addWidget(advanced_group)
+        self.advanced_group = advanced_group
+
+        # Initialize auto states
+        self._on_max_points_auto_toggled(True)
+        self._on_queue_size_auto_toggled(True)
+
+        # Buttons
+        btn_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
+        btn_box.accepted.connect(self.accept)
+        btn_box.rejected.connect(self.reject)
+        layout.addWidget(btn_box)
+
+    def _on_max_points_auto_toggled(self, checked):
+        """Handle max points auto checkbox toggle."""
+        if checked:
+            # Auto mode: show "Auto" text and disable
+            self.max_points_spin.setEnabled(False)
+            self.max_points_spin.setValue(100)  # Minimum value shows "Auto" text
+            self.max_points_spin.setStyleSheet("QSpinBox { color: gray; }")
+        else:
+            # Manual mode: enable and restore normal styling
+            self.max_points_spin.setEnabled(True)
+            if self.max_points_spin.value() == 100:
+                self.max_points_spin.setValue(2000)  # Restore default
+            self.max_points_spin.setStyleSheet("")
+
+    def _on_queue_size_auto_toggled(self, checked):
+        """Handle queue size auto checkbox toggle."""
+        if checked:
+            # Auto mode: show "Auto" text and disable
+            self.queue_size_spin.setEnabled(False)
+            self.queue_size_spin.setValue(200)  # Minimum value shows "Auto" text
+            self.queue_size_spin.setStyleSheet("QSpinBox { color: gray; }")
+        else:
+            # Manual mode: enable and restore normal styling
+            self.queue_size_spin.setEnabled(True)
+            if self.queue_size_spin.value() == 200:
+                self.queue_size_spin.setValue(2000)  # Restore default
+            self.queue_size_spin.setStyleSheet("")
+
+    def _load_data(self):
+        if not self.group_data:
+            return
+
+        self.id_edit.setText(self.group_data.get("id", ""))
+        self.name_edit.setText(self.group_data.get("name", ""))
+        self.enabled_cb.setChecked(self.group_data.get("enabled", True))
+
+        # Select plots that are in this group
+        selected_plots = self.group_data.get("plots", [])
+        selected_titles = {p.get("title") for p in selected_plots}
+
+        for i in range(self.plot_list.count()):
+            item = self.plot_list.item(i)
+            plot_data = item.data(QtCore.Qt.UserRole)
+            if plot_data.get("title") in selected_titles:
+                item.setSelected(True)
+
+        # Advanced settings
+        if "refresh_hz" in self.group_data:
+            self.refresh_hz_spin.setValue(self.group_data["refresh_hz"])
+        if "window_seconds" in self.group_data:
+            self.window_seconds_spin.setValue(self.group_data["window_seconds"])
+
+        # Max points with auto detection
+        if "max_points" in self.group_data:
+            self.max_points_auto_cb.setChecked(False)
+            self.max_points_spin.setValue(self.group_data["max_points"])
+            self._on_max_points_auto_toggled(False)
+        else:
+            self.max_points_auto_cb.setChecked(True)
+            self._on_max_points_auto_toggled(True)
+
+        # Queue size with auto detection
+        if "queue_size" in self.group_data:
+            self.queue_size_auto_cb.setChecked(False)
+            self.queue_size_spin.setValue(self.group_data["queue_size"])
+            self._on_queue_size_auto_toggled(False)
+        else:
+            self.queue_size_auto_cb.setChecked(True)
+            self._on_queue_size_auto_toggled(True)
+
+    def get_config(self) -> Dict[str, Any]:
+        selected_items = self.plot_list.selectedItems()
+        plots = [item.data(QtCore.Qt.UserRole) for item in selected_items]
+
+        config = {
+            "id": self.id_edit.text() or f"group_{int(time.time())}",
+            "name": self.name_edit.text() or "Unnamed Group",
+            "plots": plots,
+            "enabled": self.enabled_cb.isChecked()
+        }
+
+        # Always include refresh_hz and window_seconds
+        config["refresh_hz"] = self.refresh_hz_spin.value()
+        config["window_seconds"] = self.window_seconds_spin.value()
+
+        # Only include max_points if not using auto
+        if not self.max_points_auto_cb.isChecked():
+            config["max_points"] = self.max_points_spin.value()
+
+        # Only include queue_size if not using auto
+        if not self.queue_size_auto_cb.isChecked():
+            config["queue_size"] = self.queue_size_spin.value()
+
+        return config
+
+
 class CsvConfigWidget(QtWidgets.QWidget):
     def __init__(self, config: Dict[str, Any], parent=None):
         super().__init__(parent)
@@ -573,53 +801,74 @@ class CsvConfigWidget(QtWidgets.QWidget):
     def _setup_ui(self):
         layout = QtWidgets.QFormLayout(self)
         
+        # Add help text at the top
+        help_label = create_help_label(
+            "Configure CSV data logging. All signals are saved to a single wide-format CSV file. "
+            "Enable auto-timestamp to automatically add acquisition start time to filenames."
+        )
+        layout.addRow(help_label)
+
         self.enabled_cb = QtWidgets.QCheckBox("Enable CSV Logging")
         self.enabled_cb.setChecked(self.config.get("enabled", True))
         layout.addRow("", self.enabled_cb)
         
+        # Directory with open button
+        dir_layout = QtWidgets.QHBoxLayout()
         self.dir_edit = QtWidgets.QLineEdit(self.config.get("directory", "data"))
-        layout.addRow("Directory:", self.dir_edit)
-        
-        # Filename with timestamp button
-        filename_layout = QtWidgets.QHBoxLayout()
-        self.file_edit = QtWidgets.QLineEdit(self.config.get("filename", "labdaq.csv"))
-        filename_layout.addWidget(self.file_edit)
+        dir_layout.addWidget(self.dir_edit)
 
-        self.btn_add_timestamp = QtWidgets.QPushButton("Add Timestamp")
-        self.btn_add_timestamp.setToolTip("Add timestamp prefix to filename for default sorting")
-        self.btn_add_timestamp.clicked.connect(self._add_timestamp_to_filename)
-        filename_layout.addWidget(self.btn_add_timestamp)
-        layout.addRow("Filename:", filename_layout)
+        self.btn_open_folder = QtWidgets.QPushButton("Open Folder")
+        self.btn_open_folder.setToolTip("Open data directory in file explorer")
+        self.btn_open_folder.clicked.connect(self._open_data_folder)
+        dir_layout.addWidget(self.btn_open_folder)
+        layout.addRow("Directory:", dir_layout)
+
+        self.file_edit = QtWidgets.QLineEdit(self.config.get("filename", "labdaq.csv"))
+        layout.addRow("Filename:", self.file_edit)
+
+        # Auto-timestamp checkbox
+        self.auto_timestamp_cb = QtWidgets.QCheckBox("Auto-add timestamp prefix at acquisition start")
+        self.auto_timestamp_cb.setChecked(self.config.get("auto_timestamp", False))
+        self.auto_timestamp_cb.setToolTip(
+            "When enabled, timestamp (YYYY-MM-DD_HH-MM-SS) will be automatically\n"
+            "added as prefix to the filename when starting acquisition"
+        )
+        layout.addRow("", self.auto_timestamp_cb)
 
         # Note: flush_every is now automatically optimized based on signal count and rate
         # No user configuration needed!
 
-    def _add_timestamp_to_filename(self):
-        """Add timestamp prefix to the filename."""
-        from datetime import datetime
+    def _open_data_folder(self):
+        """Open the data folder in file explorer."""
+        from pathlib import Path
+        import subprocess
+        import platform
 
-        current_filename = self.file_edit.text()
+        try:
+            data_dir = self.dir_edit.text() or "data"
+            data_path = Path(data_dir)
 
-        # Generate timestamp in format: YYYY-MM-DD_HH-MM-SS
-        timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            if not data_path.is_absolute():
+                data_path = Path.cwd() / data_path
 
-        # If filename already has a timestamp-like prefix, replace it
-        # Otherwise, just prepend the timestamp
-        parts = current_filename.split('_', 1)
-        if len(parts) > 1 and '-' in parts[0]:
-            # Might be a timestamp already, replace it
-            new_filename = f"{timestamp}_{parts[1]}"
-        else:
-            # No timestamp, prepend it
-            new_filename = f"{timestamp}_{current_filename}"
+            data_path.mkdir(parents=True, exist_ok=True)
 
-        self.file_edit.setText(new_filename)
+            if platform.system() == "Windows":
+                subprocess.run(["explorer", str(data_path.absolute())], check=False)
+            elif platform.system() == "Darwin":  # macOS
+                subprocess.run(["open", str(data_path.absolute())], check=False)
+            else:  # Linux
+                subprocess.run(["xdg-open", str(data_path.absolute())], check=False)
+
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(self, "Error", f"Failed to open folder: {e}")
 
     def get_config(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled_cb.isChecked(),
             "directory": self.dir_edit.text(),
             "filename": self.file_edit.text(),
+            "auto_timestamp": self.auto_timestamp_cb.isChecked(),
             "flush_every": 50,  # Default value, will be auto-optimized by orchestrator
             "topic_prefix": self.config.get("topic_prefix", "data.")
         }
@@ -629,6 +878,7 @@ class CsvConfigWidget(QtWidgets.QWidget):
         self.enabled_cb.setChecked(config.get("enabled", True))
         self.dir_edit.setText(config.get("directory", "data"))
         self.file_edit.setText(config.get("filename", "labdaq.csv"))
+        self.auto_timestamp_cb.setChecked(config.get("auto_timestamp", False))
         # flush_every is no longer user-configurable, it's auto-optimized
 
 
@@ -643,6 +893,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.signals: List[Dict[str, Any]] = []
         self.plots: List[Dict[str, Any]] = []
         self.plugins: List[Dict[str, Any]] = []
+        self.plot_groups: List[Dict[str, Any]] = []  # New: plot groups for multi-window UI
         self.csv_config: Dict[str, Any] = {
             "enabled": True,
             "directory": "data",
@@ -666,6 +917,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         dev_layout = QtWidgets.QVBoxLayout(dev_tab)
         dev_layout.setSpacing(12)
         dev_layout.setContentsMargins(12, 12, 12, 12)
+
+        dev_help = create_help_label(
+            "Configure your measurement devices (DMMs, DAQs, etc.). "
+            "Use 'Scan for Devices' to automatically detect VISA resources, or add manually."
+        )
+        dev_layout.addWidget(dev_help)
 
         self.device_table = QtWidgets.QTableWidget()
         self.device_table.setColumnCount(3)
@@ -708,6 +965,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         sig_layout.setSpacing(12)
         sig_layout.setContentsMargins(12, 12, 12, 12)
 
+        sig_help = create_help_label(
+            "Define measurement signals by selecting device channels and configuring measurement parameters. "
+            "Use 'Add All Channels' to quickly add all available channels from your devices."
+        )
+        sig_layout.addWidget(sig_help)
+
         self.signal_table = QtWidgets.QTableWidget()
         self.signal_table.setColumnCount(5)
         self.signal_table.setHorizontalHeaderLabels(["ID", "Device", "Channel", "Rate", "NPLC"])
@@ -749,6 +1012,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plugin_layout.setSpacing(12)
         plugin_layout.setContentsMargins(12, 12, 12, 12)
 
+        plugin_help = create_help_label(
+            "Add data processing plugins to create derived signals (e.g., multiply voltage × current to get power). "
+            "Plugin outputs can be used in plots just like regular signals."
+        )
+        plugin_layout.addWidget(plugin_help)
+
         self.plugin_table = QtWidgets.QTableWidget()
         self.plugin_table.setColumnCount(3)
         self.plugin_table.setHorizontalHeaderLabels(["Type", "Inputs", "Outputs"])
@@ -783,6 +1052,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plot_layout = QtWidgets.QVBoxLayout(plot_tab)
         plot_layout.setSpacing(12)
         plot_layout.setContentsMargins(12, 12, 12, 12)
+
+        plot_help = create_help_label(
+            "Configure plots for real-time data visualization. Each plot can display multiple signals as curves. "
+            "Use 'Auto-Generate Plots' to create a plot for each signal automatically."
+        )
+        plot_layout.addWidget(plot_help)
 
         # Global UI Settings
         ui_settings_group = QtWidgets.QGroupBox("Global UI Settings")
@@ -835,6 +1110,58 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plot_layout.addLayout(plot_btns)
         
         self.tabs.addTab(plot_tab, "Plots")
+
+        # --- Plot Groups Tab ---
+        groups_tab = QtWidgets.QWidget()
+        groups_layout = QtWidgets.QVBoxLayout(groups_tab)
+        groups_layout.setSpacing(12)
+        groups_layout.setContentsMargins(12, 12, 12, 12)
+
+        info_label = create_help_label(
+            "Plot Groups allow you to organize plots into separate UI windows, "
+            "each running in its own process for better performance."
+        )
+        groups_layout.addWidget(info_label)
+
+        self.groups_table = QtWidgets.QTableWidget()
+        self.groups_table.setColumnCount(4)
+        self.groups_table.setHorizontalHeaderLabels(["ID", "Name", "Plots", "Enabled"])
+        self.groups_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.groups_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.groups_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.groups_table.doubleClicked.connect(self._edit_group)
+        configure_table_modern(self.groups_table)
+        groups_layout.addWidget(self.groups_table)
+
+        groups_btns = QtWidgets.QHBoxLayout()
+        groups_btns.setSpacing(8)
+        self.btn_add_group = QtWidgets.QPushButton("Add Group")
+        self.btn_add_group.clicked.connect(self._add_group)
+        self.btn_edit_group = QtWidgets.QPushButton("Edit Group")
+        self.btn_edit_group.clicked.connect(self._edit_group)
+        self.btn_dup_group = QtWidgets.QPushButton("Duplicate Group")
+        self.btn_dup_group.clicked.connect(self._duplicate_group)
+        self.btn_remove_group = QtWidgets.QPushButton("Remove Group")
+        self.btn_remove_group.clicked.connect(self._remove_group)
+
+        groups_btns.addWidget(self.btn_add_group)
+        groups_btns.addWidget(self.btn_edit_group)
+        groups_btns.addWidget(self.btn_dup_group)
+        groups_btns.addWidget(self.btn_remove_group)
+
+        self.btn_auto_group = QtWidgets.QPushButton("Auto-Group by Device")
+        self.btn_auto_group.setToolTip("Automatically create plot groups, one per device")
+        self.btn_auto_group.clicked.connect(self._auto_create_groups_by_device)
+        groups_btns.addWidget(self.btn_auto_group)
+
+        self.btn_single_group = QtWidgets.QPushButton("Add All Plots to Single Group")
+        self.btn_single_group.setToolTip("Create one group with all plots (default behavior)")
+        self.btn_single_group.clicked.connect(self._create_single_default_group)
+        groups_btns.addWidget(self.btn_single_group)
+
+        groups_layout.addLayout(groups_btns)
+
+        self.tabs.addTab(groups_tab, "Groups")
 
         # --- CSV Output Tab ---
         self.csv_widget = CsvConfigWidget(self.csv_config)
@@ -1322,6 +1649,275 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         else:
             QtWidgets.QMessageBox.information(self, "Info", "All signals already have plots.")
 
+    # --- Signal Group Management Methods ---
+
+    def _refresh_groups_table(self):
+        """Refresh the plot groups table display."""
+        self.groups_table.setRowCount(len(self.plot_groups))
+        for i, group in enumerate(self.plot_groups):
+            self.groups_table.setItem(i, 0, QtWidgets.QTableWidgetItem(group.get("id", "")))
+            self.groups_table.setItem(i, 1, QtWidgets.QTableWidgetItem(group.get("name", "")))
+            plot_count = len(group.get("plots", []))
+            self.groups_table.setItem(i, 2, QtWidgets.QTableWidgetItem(f"{plot_count} plot{'s' if plot_count != 1 else ''}"))
+            enabled = "Yes" if group.get("enabled", True) else "No"
+            self.groups_table.setItem(i, 3, QtWidgets.QTableWidgetItem(enabled))
+
+    def _add_group(self):
+        """Add a new plot group."""
+        if not self.plots:
+            QtWidgets.QMessageBox.warning(self, "No Plots", "Please configure plots first.")
+            return
+
+        dlg = PlotGroupDialog(self, available_plots=self.plots)
+        if dlg.exec_() == QtWidgets.QDialog.Accepted:
+            self.plot_groups.append(dlg.get_config())
+            self._refresh_groups_table()
+            self.config_changed.emit()
+
+    def _edit_group(self):
+        """Edit an existing plot group."""
+        row = self.groups_table.currentRow()
+        if row < 0:
+            return
+
+        group = self.plot_groups[row]
+        dlg = PlotGroupDialog(self, group, self.plots)
+        if dlg.exec_() == QtWidgets.QDialog.Accepted:
+            self.plot_groups[row] = dlg.get_config()
+            self._refresh_groups_table()
+            self.config_changed.emit()
+
+    def _duplicate_group(self):
+        """Duplicate an existing plot group."""
+        row = self.groups_table.currentRow()
+        if row < 0:
+            return
+
+        group = copy.deepcopy(self.plot_groups[row])
+
+        # Generate unique ID
+        base_id = group.get("id", "group")
+        new_id = f"{base_id}_copy"
+        counter = 1
+        while any(g.get("id") == new_id for g in self.plot_groups):
+            new_id = f"{base_id}_copy{counter}"
+            counter += 1
+        group["id"] = new_id
+
+        # Update name
+        group["name"] = f"{group.get('name', 'Group')} (Copy)"
+
+        self.plot_groups.append(group)
+        self._refresh_groups_table()
+        self.config_changed.emit()
+
+    def _remove_group(self):
+        """Remove a plot group."""
+        row = self.groups_table.currentRow()
+        if row >= 0:
+            self.plot_groups.pop(row)
+            self._refresh_groups_table()
+            self.config_changed.emit()
+
+    def _auto_create_groups(self):
+        """Automatically create groups by device."""
+        if not self.devices or not self.signals:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "No Data",
+                "Please configure devices and signals first."
+            )
+            return
+
+        # Group signals by device
+        device_groups = {}
+        for sig in self.signals:
+            device_id = sig.get("device")
+            if device_id:
+                if device_id not in device_groups:
+                    device_groups[device_id] = []
+                device_groups[device_id].append(sig.get("id"))
+
+        if not device_groups:
+            QtWidgets.QMessageBox.information(
+                self,
+                "No Groupable Signals",
+                "No signals found that can be grouped by device."
+            )
+            return
+
+        # Create groups
+        count = 0
+        for device_id, signal_ids in device_groups.items():
+            # Check if group already exists
+            group_id = f"group_{device_id}"
+            if any(g.get("id") == group_id for g in self.signal_groups):
+                continue
+
+            # Find device name
+            device = next((d for d in self.devices if d.get("id") == device_id), None)
+            device_name = device_id.upper() if device else device_id
+
+            # Create auto-plots for this group
+            auto_plots = []
+            for sig_id in signal_ids:
+                auto_plots.append({
+                    "title": f"{sig_id}",
+                    "x_axis_label": "Time (s)",
+                    "y_axis_label": sig_id,
+                    "curves": [{"signal_id": sig_id}]
+                })
+
+            self.signal_groups.append({
+                "id": group_id,
+                "name": f"{device_name} Measurements",
+                "signal_ids": signal_ids,
+                "enabled": True,
+                "plots": auto_plots
+            })
+            count += 1
+
+        if count > 0:
+            self._refresh_groups_table()
+            self.config_changed.emit()
+            QtWidgets.QMessageBox.information(
+                self,
+                "Success",
+                f"Created {count} signal group(s) by device."
+            )
+        else:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Already Exists",
+                "All device groups already exist."
+            )
+
+    def _create_single_default_group(self):
+        """Create a single default group containing all plots."""
+        if not self.plots:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "No Plots",
+                "Please configure plots first."
+            )
+            return
+
+        # Check if a default group already exists
+        if any(g.get("id") == "group_default" for g in self.plot_groups):
+            reply = QtWidgets.QMessageBox.question(
+                self,
+                "Group Exists",
+                "A default group already exists. Replace it with all current plots?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
+            )
+            if reply == QtWidgets.QMessageBox.Yes:
+                # Remove existing default group
+                self.plot_groups = [g for g in self.plot_groups if g.get("id") != "group_default"]
+            else:
+                return
+
+        # Create default group with all plots
+        default_group = {
+            "id": "group_default",
+            "name": "All Plots",
+            "plots": copy.deepcopy(self.plots),
+            "enabled": True,
+            "refresh_hz": 30,
+            "window_seconds": 60
+            # max_points and queue_size will auto-calculate
+        }
+
+        self.plot_groups.append(default_group)
+        self._refresh_groups_table()
+        self.config_changed.emit()
+
+        QtWidgets.QMessageBox.information(
+            self,
+            "Success",
+            f"Created default group with {len(self.plots)} plot(s)."
+        )
+
+    def _auto_create_groups_by_device(self):
+        """Automatically create plot groups by device - groups plots that show signals from the same device."""
+        if not self.devices or not self.plots:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "No Data",
+                "Please configure devices and plots first."
+            )
+            return
+
+        # For each plot, determine which device(s) it displays
+        # Group plots that display signals from the same device
+        device_plots = {}
+
+        for plot in self.plots:
+            # Extract signal IDs from this plot's curves
+            plot_signal_ids = [curve.get("signal_id") for curve in plot.get("curves", [])]
+
+            # Determine which device(s) these signals belong to
+            plot_devices = set()
+            for sig_id in plot_signal_ids:
+                # Find signal configuration
+                signal_cfg = next((s for s in self.signals if s.get("id") == sig_id), None)
+                if signal_cfg:
+                    device_id = signal_cfg.get("device")
+                    if device_id:
+                        plot_devices.add(device_id)
+
+            # If plot shows signals from exactly one device, assign it to that device
+            if len(plot_devices) == 1:
+                device_id = list(plot_devices)[0]
+                if device_id not in device_plots:
+                    device_plots[device_id] = []
+                device_plots[device_id].append(plot)
+
+        if not device_plots:
+            QtWidgets.QMessageBox.information(
+                self,
+                "No Groupable Plots",
+                "No plots found that can be grouped by device.\n"
+                "Make sure plots are configured and contain signals from devices."
+            )
+            return
+
+        # Create groups
+        count = 0
+        for device_id, plots in device_plots.items():
+            # Check if group already exists
+            group_id = f"group_{device_id}"
+            if any(g.get("id") == group_id for g in self.plot_groups):
+                continue
+
+            # Find device name
+            device = next((d for d in self.devices if d.get("id") == device_id), None)
+            device_name = device_id.upper() if device else device_id
+
+            self.plot_groups.append({
+                "id": group_id,
+                "name": f"{device_name} Measurements",
+                "plots": copy.deepcopy(plots),
+                "enabled": True,
+                "refresh_hz": 30,
+                "window_seconds": 60
+            })
+            count += 1
+
+        if count > 0:
+            self._refresh_groups_table()
+            self.config_changed.emit()
+            QtWidgets.QMessageBox.information(
+                self,
+                "Success",
+                f"Created {count} plot group(s) by device."
+            )
+        else:
+            QtWidgets.QMessageBox.information(
+                self,
+                "Already Exists",
+                "All device groups already exist."
+            )
+
     def get_full_config(self) -> Dict[str, Any]:
         return {
             "devices": self.devices,
@@ -1331,7 +1927,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "enabled": True,
                 "refresh_hz": self.refresh_hz_spin.value(),
                 "window_seconds": self.window_seconds_spin.value(),
-                "plots": self.plots
+                "plots": self.plots,
+                "groups": self.plot_groups
             },
             "plugins": {
                 "search_path": [],
@@ -1344,7 +1941,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.signals = config.get("signals", [])
         ui_config = config.get("ui", {})
         self.plots = ui_config.get("plots", [])
-        
+        self.plot_groups = ui_config.get("groups", [])
+
         self.refresh_hz_spin.setValue(ui_config.get("refresh_hz", 30))
         self.window_seconds_spin.setValue(ui_config.get("window_seconds", 60))
         
@@ -1368,3 +1966,4 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self._refresh_signal_table()
         self._refresh_plugin_table()
         self._refresh_plot_table()
+        self._refresh_groups_table()

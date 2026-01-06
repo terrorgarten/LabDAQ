@@ -33,6 +33,7 @@ def _ui_process_entry(
     status_queue: mp.Queue[str],
     ready: MpEvent,
     stop_flag: MpEvent,
+    window_title: str = "LabDAQ Live Plot",
 ) -> None:
     try:
         try:
@@ -41,6 +42,7 @@ def _ui_process_entry(
             pass
         app = UiApp([])
         window = LivePlotWindow(plots, refresh_ms, stop_flag)
+        window.setWindowTitle(window_title)
         window.bind_snapshot_queue(snapshot_queue)
         window.show()
         ready.set()
@@ -76,11 +78,19 @@ def _ui_process_entry(
 class PyQtGraphSink(BaseSink):
     """Live plotting sink that stays decoupled from acquisition workers."""
 
-    def __init__(self, config: UiConfig, signal_ids: Iterable[str]) -> None:
+    def __init__(
+        self,
+        config: UiConfig,
+        signal_ids: Iterable[str],
+        group_id: str = "default",
+        window_title: str = "LabDAQ Live Plot"
+    ) -> None:
         if not config.enabled:
             raise ValueError("UI sink initialized while disabled in config")
         self._config = config
         self._signal_ids = list(signal_ids)
+        self._group_id = group_id
+        self._window_title = window_title
         self._subscription: Optional[Subscription] = None
         self._bus: Optional[AbstractBus] = None
         decimator = create_decimator(config.decimation)
@@ -170,7 +180,7 @@ class PyQtGraphSink(BaseSink):
         self._stop_event.clear()
         self._status_queue = mp.Queue(maxsize=32)
         self._ui_service = SubprocessService(
-            name="ui-sink",
+            name=f"ui-sink-{self._group_id}",
             target=_ui_process_entry,
             args=(
                 plots,
@@ -180,11 +190,12 @@ class PyQtGraphSink(BaseSink):
                 self._status_queue,
                 self._ready_event,
                 self._stop_event,
+                self._window_title,
             ),
         )
         self._ui_service.start()
         if not self._ready_event.wait(timeout=5.0):
-            raise RuntimeError("UI process failed to initialize")
+            raise RuntimeError(f"UI process for group '{self._group_id}' failed to initialize")
         self._start_monitor()
 
     def _start_publisher(self) -> None:

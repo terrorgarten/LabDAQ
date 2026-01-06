@@ -69,6 +69,7 @@ class CsvSinkConfig(BaseModel):
     filename: str = "labdaq.csv"
     flush_every: int = Field(default=50, ge=1)
     topic_prefix: str = "data."
+    auto_timestamp: bool = False  # Auto-add timestamp prefix at acquisition start
 
 
 class UiCurveConfig(BaseModel):
@@ -86,6 +87,21 @@ class UiPlotConfig(BaseModel):
     y_axis_label: str | None = None
 
 
+class PlotGroupConfig(BaseModel):
+    """Configuration for a group of plots that share a UI window and process."""
+
+    id: str  # Unique group identifier (e.g., "group_dmm", "group_temperature")
+    name: str  # Display name for the window (e.g., "DMM Measurements")
+    plots: list[UiPlotConfig] = Field(default_factory=list)  # Plots in this group
+    enabled: bool = True  # Whether to spawn UI for this group
+
+    # Per-group UI settings (can override global defaults)
+    refresh_hz: float | None = None  # Override refresh rate
+    window_seconds: float | None = None  # Override window size
+    max_points: int | None = None  # Override max points
+    queue_size: int | None = None  # Override queue size
+
+
 class UiConfig(BaseModel):
     enabled: bool = False
     endpoint: str | None = None
@@ -95,7 +111,8 @@ class UiConfig(BaseModel):
     max_points: int = Field(default=2000, ge=100)
     queue_size: int = Field(default=2000, ge=200)
     decimation: Literal["minmax", "raw"] = "minmax"
-    plots: list[UiPlotConfig] = Field(default_factory=list)
+    plots: list[UiPlotConfig] = Field(default_factory=list)  # Legacy: all plots in one window
+    groups: list[PlotGroupConfig] = Field(default_factory=list)  # New: grouped plots
 
 
 class PluginsConfig(BaseModel):

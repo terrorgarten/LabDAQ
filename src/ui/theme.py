@@ -109,7 +109,7 @@ def get_modern_stylesheet() -> str:
         background-color: {COLORS["surface"]};
     }}
     
-    /* Primary Action Buttons */
+    /* Primary Button */
     QPushButton[class="primary"] {{
         background-color: {COLORS["primary"]};
         color: {COLORS["text_on_primary"]};
@@ -125,6 +125,11 @@ def get_modern_stylesheet() -> str:
         background-color: {COLORS["primary_pressed"]};
     }}
     
+    QPushButton[class="primary"]:disabled {{
+        background-color: {COLORS["surface_secondary"]};
+        color: {COLORS["text_disabled"]};
+    }}
+    
     /* Success Button */
     QPushButton[class="success"] {{
         background-color: {COLORS["success"]};
@@ -137,6 +142,11 @@ def get_modern_stylesheet() -> str:
         background-color: #0E6A0E;
     }}
     
+    QPushButton[class="success"]:disabled {{
+        background-color: {COLORS["surface_secondary"]};
+        color: {COLORS["text_disabled"]};
+    }}
+    
     /* Danger Button */
     QPushButton[class="danger"] {{
         background-color: {COLORS["danger"]};
@@ -147,6 +157,11 @@ def get_modern_stylesheet() -> str:
     
     QPushButton[class="danger"]:hover {{
         background-color: #A72D2D;
+    }}
+    
+    QPushButton[class="danger"]:disabled {{
+        background-color: {COLORS["surface_secondary"]};
+        color: {COLORS["text_disabled"]};
     }}
     
     /* Tool Buttons */
@@ -381,20 +396,36 @@ def get_modern_stylesheet() -> str:
     }}
     
     QCheckBox::indicator {{
-        width: 18px;
-        height: 18px;
-        border: 1px solid {COLORS["border"]};
+        width: 20px;
+        height: 20px;
+        border: 2px solid {COLORS["border"]};
         border-radius: 3px;
         background-color: {COLORS["input_background"]};
     }}
     
     QCheckBox::indicator:hover {{
         border-color: {COLORS["border_focus"]};
+        background-color: {COLORS["surface_secondary"]};
     }}
     
     QCheckBox::indicator:checked {{
         background-color: {COLORS["primary"]};
-        border-color: {COLORS["primary"]};
+        border: 2px solid {COLORS["primary"]};
+        /* Use checkmark character */
+        font-family: "Segoe UI Symbol", "Arial Unicode MS";
+        font-size: 16px;
+        color: white;
+    }}
+    
+    QCheckBox::indicator:checked:hover {{
+        background-color: {COLORS["primary_hover"]};
+        border-color: {COLORS["primary_hover"]};
+    }}
+    
+    QCheckBox::indicator:disabled {{
+        background-color: {COLORS["surface"]};
+        border-color: {COLORS["border"]};
+        opacity: 0.5;
     }}
     
     /* Radio Button */
@@ -588,14 +619,20 @@ def get_modern_stylesheet() -> str:
 
 def apply_modern_theme(app: QApplication):
     """Apply modern theme to the application."""
+    import logging
+    logger = logging.getLogger(__name__)
 
     # Set application style - Fusion works best for dark themes
     available_styles = {s.lower() for s in QStyleFactory.keys()}
 
     if "fusion" in available_styles:
         app.setStyle("Fusion")
+        logger.info("Applied Fusion style")
     elif "windowsvista" in available_styles:
         app.setStyle("windowsvista")
+        logger.info("Applied WindowsVista style")
+    else:
+        logger.info("Using default style")
 
     # Set modern font - slightly smaller for production use
     font = QFont("Segoe UI", 9)
