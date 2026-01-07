@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.dmm7510 import Dmm7510Driver
 from src.drivers.session.base import InstrumentSession

@@ -2,7 +2,6 @@ import time
 from typing import Any, List, Tuple
 
 import pytest
-
 from src.core.bus.local_bus import LocalBus
 
 
@@ -135,3 +134,27 @@ def test_close_stops_all_subscribers_and_blocks_new_publish():
     # subscribe after close should raise
     with pytest.raises(RuntimeError):
         bus.subscribe("data.", handler)
+
+
+def test_handler_exception_does_not_kill_subscription_thread():
+    bus = LocalBus()
+    received: List[Tuple[str, Any]] = []
+    state = {"fail": True}
+
+    def handler(topic: str, msg: Any) -> None:
+        if state["fail"]:
+            state["fail"] = False
+            raise RuntimeError("boom")
+        received.append((topic, msg))
+
+    sub = bus.subscribe("data.", handler)
+
+    # First publish triggers an exception in handler.
+    bus.publish("data.a", 1)
+    # Second publish should still be delivered.
+    bus.publish("data.b", 2)
+
+    assert wait_for_condition(lambda: received == [("data.b", 2)])
+
+    sub.unsubscribe()
+    bus.close()

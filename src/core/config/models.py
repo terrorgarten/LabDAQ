@@ -36,6 +36,24 @@ class PluginConfig(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class GlobalPluginOutputConfig(BaseModel):
+    """Describes one output signal from a plugin."""
+
+    id: str
+    topic: str | None = None  # defaults to data.{id}
+    kind: str = "time_series"  # "time_series", "scatter", etc.
+
+
+class GlobalPluginConfig(BaseModel):
+    """Configuration for a global/multi-signal plugin worker."""
+
+    id: str  # unique plugin instance ID
+    type: str  # plugin type from registry (e.g., "shunt_current")
+    inputs: list[str]  # signal IDs this plugin consumes
+    outputs: list[GlobalPluginOutputConfig]
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
 class SignalConfig(BaseModel):
     id: str
     device: str
@@ -51,14 +69,37 @@ class CsvSinkConfig(BaseModel):
     filename: str = "labdaq.csv"
     flush_every: int = Field(default=50, ge=1)
     topic_prefix: str = "data."
+    auto_timestamp: bool = False  # Auto-add timestamp prefix at acquisition start
 
 
-class UiSignalPlotConfig(BaseModel):
+class UiCurveConfig(BaseModel):
     signal_id: str
     label: str | None = None
     color: str | None = None
+
+
+class UiPlotConfig(BaseModel):
+    title: str | None = None
+    curves: list[UiCurveConfig] = Field(default_factory=list)
     y_min: float | None = None
     y_max: float | None = None
+    x_axis_label: str | None = None
+    y_axis_label: str | None = None
+
+
+class PlotGroupConfig(BaseModel):
+    """Configuration for a group of plots that share a UI window and process."""
+
+    id: str  # Unique group identifier (e.g., "group_dmm", "group_temperature")
+    name: str  # Display name for the window (e.g., "DMM Measurements")
+    plots: list[UiPlotConfig] = Field(default_factory=list)  # Plots in this group
+    enabled: bool = True  # Whether to spawn UI for this group
+
+    # Per-group UI settings (can override global defaults)
+    refresh_hz: float | None = None  # Override refresh rate
+    window_seconds: float | None = None  # Override window size
+    max_points: int | None = None  # Override max points
+    queue_size: int | None = None  # Override queue size
 
 
 class UiConfig(BaseModel):
@@ -70,11 +111,13 @@ class UiConfig(BaseModel):
     max_points: int = Field(default=2000, ge=100)
     queue_size: int = Field(default=2000, ge=200)
     decimation: Literal["minmax", "raw"] = "minmax"
-    signals: list[UiSignalPlotConfig] = Field(default_factory=list)
+    plots: list[UiPlotConfig] = Field(default_factory=list)  # Legacy: all plots in one window
+    groups: list[PlotGroupConfig] = Field(default_factory=list)  # New: grouped plots
 
 
 class PluginsConfig(BaseModel):
     search_path: list[str] = Field(default_factory=list)
+    global_plugins: list[GlobalPluginConfig] = Field(default_factory=list)
 
 
 class SystemConfig(BaseModel):
@@ -116,9 +159,20 @@ class SystemConfig(BaseModel):
             msg = f"Device channels configured multiple times: {formatted}"
             raise ValueError(msg)
 
-        if self.ui.signals:
+        if self.ui.plots:
+            # Known signals include both device signals and plugin outputs
             known_signals = {sig.id for sig in self.signals}
-            missing = [cfg.signal_id for cfg in self.ui.signals if cfg.signal_id not in known_signals]
+            # Add plugin output signals
+            for plugin_cfg in self.plugins.global_plugins:
+                for output in plugin_cfg.outputs:
+                    known_signals.add(output.id)
+
+            missing = []
+            for plot in self.ui.plots:
+                for curve in plot.curves:
+                    if curve.signal_id not in known_signals:
+                        missing.append(curve.signal_id)
+            
             if missing:
                 missing_list = ", ".join(sorted(set(missing)))
                 msg = f"UI sink references unknown signals: {missing_list}"

@@ -4,31 +4,27 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: add intervals, add config validation steps for channel ids">
-      <change afterPath="$PROJECT_DIR$/.idea/copilotDiffState.xml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/multiplexor-buf.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/multiplexor.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/core/process/service.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/core/sinks/ui/__init__.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/core/sinks/ui/aggregator.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/core/sinks/ui/view.py" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/system.daq6510-4wire.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/system.daq6510-example.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/system.daq6510-single.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/system.multiplexor-ui.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/tests/sinks/test_ui_aggregator.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/.idea/labdaq.iml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/labdaq.iml" afterDir="false" />
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: UI UX improvements of the config UI: flush every removed, timestamps in csv files, device discovery speed improved">
+      <change afterPath="$PROJECT_DIR$/configs/multi-device-grouped.yaml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/configs/plot-groups-demo.yaml" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/data/poc_ic_test/20251216_vi_test_sharp.csv" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/data/poc_ic_test/20251216_vi_test_sharp_2.csv" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/data/poc_ic_test/poc_ic_test.ipynb" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/docs/SIGNAL_GROUPS.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/docs/SIGNAL_GROUPS_IMPLEMENTATION.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/docs/TODO.md" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/src/ui/assets/checkmark.svg" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/.idea/copilotDiffState.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/copilotDiffState.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/docs/system-config.example.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/docs/system-config.example.yaml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/pyproject.toml" beforeDir="false" afterPath="$PROJECT_DIR$/pyproject.toml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/cli.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/cli.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/configs/werka_ready.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/configs/weronika_test.yaml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/dist/labdaq/configs/critical-current-test.yaml" beforeDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/acquisition/worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/worker.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/bus/local_bus.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/bus/local_bus.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/daq6510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/config_editor.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/config_editor.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/main_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/main_window.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/theme.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/theme.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -44,7 +40,33 @@
     </option>
   </component>
   <component name="Git.Settings">
+    <option name="RECENT_BRANCH_BY_REPOSITORY">
+      <map>
+        <entry key="$PROJECT_DIR$" value="feat/plugins" />
+      </map>
+    </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="GitLabMergeRequestFiltersHistory">{
+  &quot;lastFilter&quot;: {
+    &quot;state&quot;: &quot;OPENED&quot;,
+    &quot;assignee&quot;: {
+      &quot;type&quot;: &quot;org.jetbrains.plugins.gitlab.mergerequest.ui.filters.GitLabMergeRequestsFiltersValue.MergeRequestsMemberFilterValue.MergeRequestsAssigneeFilterValue&quot;,
+      &quot;username&quot;: &quot;mkonopik&quot;,
+      &quot;fullname&quot;: &quot;Matej Konopik&quot;
+    }
+  }
+}</component>
+  <component name="GitLabMergeRequestsSettings">{
+  &quot;selectedUrlAndAccountId&quot;: {
+    &quot;first&quot;: &quot;ssh://git@gitlab.cern.ch:7999/mkonopik/labdaq&quot;,
+    &quot;second&quot;: &quot;78f8bd8e-e8c1-41c9-b611-8142dc9f9292&quot;
+  }
+}</component>
+  <component name="JsbtTreeLayoutManager">
+    <layout place="tools.popupGrunt">
+      <scroll-view-position x="0" y="0" />
+    </layout>
   </component>
   <component name="ProjectColorInfo">{
   &quot;associatedIndex&quot;: 1
@@ -65,8 +87,8 @@
     &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
     &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
     &quot;SHARE_PROJECT_CONFIGURATION_FILES&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;master&quot;,
-    &quot;last_opened_file_path&quot;: &quot;C:/Users/mkonopik/PycharmProjects/labdaq&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;feat/control-center-gui&quot;,
+    &quot;last_opened_file_path&quot;: &quot;C:/Users/mkonopik/PycharmProjects/labdaq/data/poc_ic_test&quot;,
     &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
     &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
     &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
@@ -78,9 +100,16 @@
 }</component>
   <component name="RecentsManager">
     <key name="CopyFile.RECENT_KEYS">
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\poc_ic_test" />
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\dist\labdaq\configs" />
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\configs" />
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\validation" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq" />
     </key>
     <key name="MoveFile.RECENT_KEYS">
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\validation" />
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\docs" />
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\configs" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\src\drivers\session" />
     </key>
   </component>
@@ -128,6 +157,13 @@
       <workItem from="1764079839951" duration="2613000" />
       <workItem from="1764083445814" duration="9252000" />
       <workItem from="1764149454551" duration="101160000" />
+      <workItem from="1765208555380" duration="13651000" />
+      <workItem from="1765355225951" duration="8154000" />
+      <workItem from="1765370460155" duration="2469000" />
+      <workItem from="1765528746997" duration="2395000" />
+      <workItem from="1765544448814" duration="7891000" />
+      <workItem from="1765801365830" duration="25381000" />
+      <workItem from="1767599439195" duration="23863000" />
     </task>
     <task id="LOCAL-00001" summary="initial commit">
       <option name="closed" value="true" />
@@ -225,7 +261,191 @@
       <option name="project" value="LOCAL" />
       <updated>1764860428771</updated>
     </task>
-    <option name="localTasksCounter" value="13" />
+    <task id="LOCAL-00013" summary="feat: Live plots implementation">
+      <option name="closed" value="true" />
+      <created>1764945027466</created>
+      <option name="number" value="00013" />
+      <option name="presentableId" value="LOCAL-00013" />
+      <option name="project" value="LOCAL" />
+      <updated>1764945027466</updated>
+    </task>
+    <task id="LOCAL-00014" summary="feat: add config examples">
+      <option name="closed" value="true" />
+      <created>1764945119063</created>
+      <option name="number" value="00014" />
+      <option name="presentableId" value="LOCAL-00014" />
+      <option name="project" value="LOCAL" />
+      <updated>1764945119064</updated>
+    </task>
+    <task id="LOCAL-00015" summary="feat: improve ux of the plots">
+      <option name="closed" value="true" />
+      <created>1764948397247</created>
+      <option name="number" value="00015" />
+      <option name="presentableId" value="LOCAL-00015" />
+      <option name="project" value="LOCAL" />
+      <updated>1764948397247</updated>
+    </task>
+    <task id="LOCAL-00016" summary="feat: improve ux of the plots">
+      <option name="closed" value="true" />
+      <created>1764948405321</created>
+      <option name="number" value="00016" />
+      <option name="presentableId" value="LOCAL-00016" />
+      <option name="project" value="LOCAL" />
+      <updated>1764948405321</updated>
+    </task>
+    <task id="LOCAL-00017" summary="feat: plotting improvements and testing">
+      <option name="closed" value="true" />
+      <created>1764948859479</created>
+      <option name="number" value="00017" />
+      <option name="presentableId" value="LOCAL-00017" />
+      <option name="project" value="LOCAL" />
+      <updated>1764948859479</updated>
+    </task>
+    <task id="LOCAL-00018" summary="feat: experimental plugin implementation">
+      <option name="closed" value="true" />
+      <created>1765191972108</created>
+      <option name="number" value="00018" />
+      <option name="presentableId" value="LOCAL-00018" />
+      <option name="project" value="LOCAL" />
+      <updated>1765191972108</updated>
+    </task>
+    <task id="LOCAL-00019" summary="feat: optimized piping and ui plots">
+      <option name="closed" value="true" />
+      <created>1765296396564</created>
+      <option name="number" value="00019" />
+      <option name="presentableId" value="LOCAL-00019" />
+      <option name="project" value="LOCAL" />
+      <updated>1765296396564</updated>
+    </task>
+    <task id="LOCAL-00020" summary="feat: optimizations for lab tests">
+      <option name="closed" value="true" />
+      <created>1765358247900</created>
+      <option name="number" value="00020" />
+      <option name="presentableId" value="LOCAL-00020" />
+      <option name="project" value="LOCAL" />
+      <updated>1765358247900</updated>
+    </task>
+    <task id="LOCAL-00021" summary="docs: update readme">
+      <option name="closed" value="true" />
+      <created>1765361685265</created>
+      <option name="number" value="00021" />
+      <option name="presentableId" value="LOCAL-00021" />
+      <option name="project" value="LOCAL" />
+      <updated>1765361685265</updated>
+    </task>
+    <task id="LOCAL-00022" summary="feat: add driver registration decorators">
+      <option name="closed" value="true" />
+      <created>1765361711904</created>
+      <option name="number" value="00022" />
+      <option name="presentableId" value="LOCAL-00022" />
+      <option name="project" value="LOCAL" />
+      <updated>1765361711904</updated>
+    </task>
+    <task id="LOCAL-00023" summary="feat: add driver registration decorators for mocks">
+      <option name="closed" value="true" />
+      <created>1765361730249</created>
+      <option name="number" value="00023" />
+      <option name="presentableId" value="LOCAL-00023" />
+      <option name="project" value="LOCAL" />
+      <updated>1765361730249</updated>
+    </task>
+    <task id="LOCAL-00024" summary="feat: upgrade data handling and discrepancies">
+      <option name="closed" value="true" />
+      <created>1765361761923</created>
+      <option name="number" value="00024" />
+      <option name="presentableId" value="LOCAL-00024" />
+      <option name="project" value="LOCAL" />
+      <updated>1765361761923</updated>
+    </task>
+    <task id="LOCAL-00025" summary="feat: axes">
+      <option name="closed" value="true" />
+      <created>1765794268970</created>
+      <option name="number" value="00025" />
+      <option name="presentableId" value="LOCAL-00025" />
+      <option name="project" value="LOCAL" />
+      <updated>1765794268970</updated>
+    </task>
+    <task id="LOCAL-00026" summary="feat: axes">
+      <option name="closed" value="true" />
+      <created>1765794274426</created>
+      <option name="number" value="00026" />
+      <option name="presentableId" value="LOCAL-00026" />
+      <option name="project" value="LOCAL" />
+      <updated>1765794274426</updated>
+    </task>
+    <task id="LOCAL-00027" summary="feat: improve error handling and logging">
+      <option name="closed" value="true" />
+      <created>1765804628431</created>
+      <option name="number" value="00027" />
+      <option name="presentableId" value="LOCAL-00027" />
+      <option name="project" value="LOCAL" />
+      <updated>1765804628431</updated>
+    </task>
+    <task id="LOCAL-00028" summary="feat: copy README.md to dist on build">
+      <option name="closed" value="true" />
+      <created>1765804650324</created>
+      <option name="number" value="00028" />
+      <option name="presentableId" value="LOCAL-00028" />
+      <option name="project" value="LOCAL" />
+      <updated>1765804650324</updated>
+    </task>
+    <task id="LOCAL-00029" summary="docs: update README.md">
+      <option name="closed" value="true" />
+      <created>1765804664649</created>
+      <option name="number" value="00029" />
+      <option name="presentableId" value="LOCAL-00029" />
+      <option name="project" value="LOCAL" />
+      <updated>1765804664649</updated>
+    </task>
+    <task id="LOCAL-00030" summary="feat: major changes, UI, plugins.">
+      <option name="closed" value="true" />
+      <created>1765874991311</created>
+      <option name="number" value="00030" />
+      <option name="presentableId" value="LOCAL-00030" />
+      <option name="project" value="LOCAL" />
+      <updated>1765874991311</updated>
+    </task>
+    <task id="LOCAL-00031" summary="feat: minor ux adjustments">
+      <option name="closed" value="true" />
+      <created>1765876155968</created>
+      <option name="number" value="00031" />
+      <option name="presentableId" value="LOCAL-00031" />
+      <option name="project" value="LOCAL" />
+      <updated>1765876155968</updated>
+    </task>
+    <task id="LOCAL-00032" summary="feat: PoC config for Weronika">
+      <option name="closed" value="true" />
+      <created>1765876165972</created>
+      <option name="number" value="00032" />
+      <option name="presentableId" value="LOCAL-00032" />
+      <option name="project" value="LOCAL" />
+      <updated>1765876165972</updated>
+    </task>
+    <task id="LOCAL-00033" summary="feat: PoC prep">
+      <option name="closed" value="true" />
+      <created>1765906510746</created>
+      <option name="number" value="00033" />
+      <option name="presentableId" value="LOCAL-00033" />
+      <option name="project" value="LOCAL" />
+      <updated>1765906510746</updated>
+    </task>
+    <task id="LOCAL-00034" summary="feat: update the looks of the UI and improve UX">
+      <option name="closed" value="true" />
+      <created>1767625389673</created>
+      <option name="number" value="00034" />
+      <option name="presentableId" value="LOCAL-00034" />
+      <option name="project" value="LOCAL" />
+      <updated>1767625389673</updated>
+    </task>
+    <task id="LOCAL-00035" summary="feat: UI UX improvements of the config UI: flush every removed, timestamps in csv files, device discovery speed improved">
+      <option name="closed" value="true" />
+      <created>1767704727965</created>
+      <option name="number" value="00035" />
+      <option name="presentableId" value="LOCAL-00035" />
+      <option name="project" value="LOCAL" />
+      <updated>1767704727965</updated>
+    </task>
+    <option name="localTasksCounter" value="36" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -243,19 +463,32 @@
     </option>
   </component>
   <component name="VcsManagerConfiguration">
-    <MESSAGE value="initial commit" />
-    <MESSAGE value="feat: initial implementation of partial core functionality" />
-    <MESSAGE value="feat: preparation for initial testing" />
-    <MESSAGE value="feat: add experimental dmm7510 device driver" />
-    <MESSAGE value="feat: fix DMM7150 driver; add csv sink" />
-    <MESSAGE value="feat: added improved exception handling for VISA session connectivity" />
-    <MESSAGE value="feat: adjusted DMM7510 driver for continuous measurements in buffered mode" />
-    <MESSAGE value="feat: add DMM6500 driver" />
     <MESSAGE value="feat: extended implementation changes, working roundtrip, holes between batches, dmm6500.py ok" />
     <MESSAGE value="feat: initial implementation of multiplexor daq6510" />
     <MESSAGE value="fix: rate limit in single mode" />
     <MESSAGE value="feat: add intervals, add config validation steps for channel ids" />
-    <option name="LAST_COMMIT_MESSAGE" value="feat: add intervals, add config validation steps for channel ids" />
+    <MESSAGE value="feat: Live plots implementation" />
+    <MESSAGE value="feat: add config examples" />
+    <MESSAGE value="feat: improve ux of the plots" />
+    <MESSAGE value="feat: plotting improvements and testing" />
+    <MESSAGE value="feat: experimental plugin implementation" />
+    <MESSAGE value="feat: optimized piping and ui plots" />
+    <MESSAGE value="feat: optimizations for lab tests" />
+    <MESSAGE value="docs: update readme" />
+    <MESSAGE value="feat: add driver registration decorators" />
+    <MESSAGE value="feat: add driver registration decorators for mocks" />
+    <MESSAGE value="feat: upgrade data handling and discrepancies" />
+    <MESSAGE value="feat: axes" />
+    <MESSAGE value="feat: improve error handling and logging" />
+    <MESSAGE value="feat: copy README.md to dist on build" />
+    <MESSAGE value="docs: update README.md" />
+    <MESSAGE value="feat: major changes, UI, plugins." />
+    <MESSAGE value="feat: minor ux adjustments" />
+    <MESSAGE value="feat: PoC config for Weronika" />
+    <MESSAGE value="feat: PoC prep" />
+    <MESSAGE value="feat: update the looks of the UI and improve UX" />
+    <MESSAGE value="feat: UI UX improvements of the config UI: flush every removed, timestamps in csv files, device discovery speed improved" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat: UI UX improvements of the config UI: flush every removed, timestamps in csv files, device discovery speed improved" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

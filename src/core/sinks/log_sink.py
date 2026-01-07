@@ -5,6 +5,7 @@ from typing import Optional
 
 from src.core.bus.base import AbstractBus, Subscription
 from src.core.models import SampleChunk
+
 from .base import BaseSink
 
 logger = logging.getLogger(__name__)

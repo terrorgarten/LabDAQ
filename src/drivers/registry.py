@@ -1,20 +1,74 @@
-from typing import List, Type, Optional
+import logging
+from typing import Callable, Dict, List, Optional, Type, Union
 
 from src.drivers.base import BaseReadDevice, InstrumentSession
 
 _DRIVER_REGISTRY: List[Type[BaseReadDevice]] = []
+_DRIVER_HINT_MAP: Dict[str, Type[BaseReadDevice]] = {}
+
+logger = logging.getLogger(__name__)
 
 
-def register_driver(cls: Type[BaseReadDevice]) -> Type[BaseReadDevice]:
-    """Decorator to register a driver class in the global registry."""
-    if cls not in _DRIVER_REGISTRY:
-        _DRIVER_REGISTRY.append(cls)
-    return cls
+def register_driver(
+    hint: Optional[Union[str, Type[BaseReadDevice]]] = None
+) -> Union[Type[BaseReadDevice], Callable[[Type[BaseReadDevice]], Type[BaseReadDevice]]]:
+    """Decorator to register a driver class in the global registry.
+
+    Args:
+        hint: Optional string identifier for driver_hint matching in config.
+              If provided, this exact string can be used as driver_hint.
+
+    Example:
+        @register_driver("dmm6500")
+        class Dmm6500Driver(BaseReadDevice):
+            ...
+
+        Or without hint:
+        @register_driver
+        class MyDriver(BaseReadDevice):
+            ...
+    """
+    def decorator(cls: Type[BaseReadDevice]) -> Type[BaseReadDevice]:
+        if cls not in _DRIVER_REGISTRY:
+            _DRIVER_REGISTRY.append(cls)
+        if isinstance(hint, str):
+            _DRIVER_HINT_MAP[hint.lower()] = cls
+        return cls
+
+    # Called as @register_driver without parentheses
+    if isinstance(hint, type) and issubclass(hint, BaseReadDevice):
+        cls = hint
+        if cls not in _DRIVER_REGISTRY:
+            _DRIVER_REGISTRY.append(cls)
+        return cls
+
+    # Called as @register_driver() or @register_driver("hint")
+    return decorator
 
 
 def iter_registered_drivers() -> List[Type[BaseReadDevice]]:
     """Return a copy of the list of registered driver classes."""
     return list(_DRIVER_REGISTRY)
+
+
+def list_registered_drivers() -> List[str]:
+    """Return a list of registered driver names (hints)."""
+    _ensure_default_drivers()
+    return list(_DRIVER_HINT_MAP.keys())
+
+
+def get_driver_class(name: str) -> Optional[Type[BaseReadDevice]]:
+    """Get driver class by name (hint)."""
+    _ensure_default_drivers()
+    return _DRIVER_HINT_MAP.get(name.lower())
+
+
+def get_driver_name(cls: Type[BaseReadDevice]) -> Optional[str]:
+    """Get the registered name (hint) for a driver class."""
+    for name, driver_cls in _DRIVER_HINT_MAP.items():
+        if driver_cls == cls:
+            return name
+    return None
 
 
 def discover_driver_cls(
@@ -24,12 +78,23 @@ def discover_driver_cls(
     """
     Discover a driver class for a given session.
 
-    - If driver_hint is provided, prefer drivers whose class name or module
-      contains the hint (case-insensitive).
-    - Otherwise, try all registered drivers in registration order.
+    - If driver_hint is provided and matches a registered hint exactly, use that driver.
+    - Otherwise, prefer drivers whose class name or module contains the hint (case-insensitive).
+    - Finally, try all registered drivers in registration order.
     - Each driver's detect(session) is called; the first that returns True is used.
     """
     _ensure_default_drivers()
+
+    # Check for exact hint match first
+    if driver_hint:
+        exact_match = _DRIVER_HINT_MAP.get(driver_hint.lower())
+        if exact_match:
+            try:
+                if exact_match.detect(session):
+                    return exact_match
+            except Exception as exc:
+                logger.debug("Driver detect failed for hinted driver %s: %s", exact_match.__name__, exc)
+
     candidates = iter_registered_drivers()
     if driver_hint:
         hint = driver_hint.lower()
@@ -46,8 +111,9 @@ def discover_driver_cls(
         try:
             if driver_cls.detect(session):
                 return driver_cls
-        except Exception:
-            # Robust: ignore drivers that blow up during detect
+        except Exception as exc:
+            # Robust: ignore drivers that blow up during detect, but make it diagnosable.
+            logger.debug("Driver detect raised for %s: %s", driver_cls.__name__, exc)
             continue
     return None
 

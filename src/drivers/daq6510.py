@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Set, Tuple
 import logging
 import math
-import numpy as np
 import time
+from typing import Any, Dict, List, Set, Tuple
+
+import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
+from .session.exceptions import SessionError
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +50,7 @@ _ALLOWED_GENERAL_FUNCS = {
 _ALLOWED_CURRENT_FUNCS = {"CURR:DC", "CURR:AC"}
 
 
-@register_driver
+@register_driver("daq6510")
 class Daq6510Driver(BaseReadDevice):
     """
     Production-ready driver for Keithley DAQ6510.
@@ -80,6 +83,19 @@ class Daq6510Driver(BaseReadDevice):
         except Exception:
             return False
 
+    @classmethod
+    def get_capabilities(cls) -> Dict[str, Any]:
+        return {
+            "channels": [str(i) for i in range(101, 123)],  # Default 7700 module
+            "nplc": _NPLC_OPTIONS,
+            "modes": _MEASUREMENT_MODES,
+            "ranges": {},  # TODO: Add ranges if needed
+            "defaults": {
+                "nplc": 1.0,
+                "mode": "DCV"
+            }
+        }
+
     def list_channels(self) -> List[str]:
         return [str(i) for i in range(101, 123)]
 
@@ -100,7 +116,7 @@ class Daq6510Driver(BaseReadDevice):
             try:
                 ch_id = int(ch_str)
             except ValueError:
-                raise ValueError(f"Invalid channel ID format '{ch_str}'.")
+                raise ValueError(f"Invalid channel ID format '{ch_str}'.") from None
 
             # Validate Hardware Capabilities (Model 7700)
             if ch_id not in _7700_GENERAL_CHANNELS and ch_id not in _7700_CURRENT_CHANNELS:
@@ -190,8 +206,8 @@ class Daq6510Driver(BaseReadDevice):
     def shutdown(self) -> None:
         try:
             self.stop_acquisition()
-        except Exception:
-            pass
+        except SessionError as exc:
+            logger.debug("%s Error stopping acquisition during shutdown: %s", self._log_prefix, exc)
         super().shutdown()
 
     # =========================================================================
@@ -297,8 +313,9 @@ class Daq6510Driver(BaseReadDevice):
 
         try:
             self._write(f":{func}:AZER {cfg['autozero']}, (@{ch_id})")
-        except:
-            pass
+        except SessionError as exc:
+            # Some function modes/devices may not support AZER; treat as best-effort.
+            logger.debug("%s AZER unsupported/failed for %s (@%s): %s", self._log_prefix, func, ch_id, exc)
 
         if func == "TEMP":
             t_type = cfg["raw_opts"].get("transducer", "TC")
@@ -327,8 +344,10 @@ class Daq6510Driver(BaseReadDevice):
                 )
             except Exception as e:
                 logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
-                try: self._write(f":ROUT:OPEN (@{ch_id})")
-                except: pass
+                try:
+                    self._write(f":ROUT:OPEN (@{ch_id})")
+                except SessionError as exc:
+                    logger.debug("%s Failed to open channel %s after read error: %s", self._log_prefix, ch_id, exc)
         return results
 
     # =========================================================================
@@ -372,8 +391,8 @@ class Daq6510Driver(BaseReadDevice):
         try:
             trig_stat = self._query(":TRIG:STAT?")
             logger.debug("%s Trigger model status after load: %s", self._log_prefix, trig_stat.strip())
-        except:
-            pass
+        except SessionError as exc:
+            logger.debug("%s Unable to query trigger model status after load: %s", self._log_prefix, exc)
 
         # 6. Initiate
         self._write("*WAI")
@@ -540,7 +559,7 @@ class Daq6510Driver(BaseReadDevice):
                 log_resp = log_resp[:100] + "..."
             logger.info(f"RSP: {log_resp}")
         except Exception as e:
-            logger.error(f"%s Query failed for '%s': %s", self._log_prefix, cmd, e)
+            logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
             self._check_error(cmd)
             raise
 
@@ -589,6 +608,12 @@ class Daq6510Driver(BaseReadDevice):
         """Parse SCPI comma-separated response into floats"""
         if not resp:
             return []
+        
+        # Check for error strings in bulk data
+        if "FAILURE" in resp or "error" in resp.lower():
+            logger.error("%s Device returned error string in list data: %s", self._log_prefix, resp)
+            raise RuntimeError(f"Device returned error: {resp}")
+            
         try:
             return [float(x) for x in resp.split(",")]
         except ValueError as e:

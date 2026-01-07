@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import csv
-from pathlib import Path
 import io
+from pathlib import Path
 from typing import Any
 
 import numpy as np
-
 from src.core.bus.local_bus import LocalBus
 from src.core.models import ReadMode, SampleChunk
 from src.core.sinks.csv_sink import CsvSink

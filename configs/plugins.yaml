@@ -1,0 +1,90 @@
+# Plugin demonstration configuration
+# Optimized for single DMM with multiple derived signals
+
+    driver_hint: dmm6500
+
+signals:
+  # Raw voltage measurement from DMM (will be used as shunt voltage for plugin demo)
+  - id: v_raw
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "1.0"
+      rate_hz: 10.0  # 10 Hz is optimal for UI responsiveness
+    plugins: []
+
+csv_sink:
+  enabled: true
+  directory: data
+  filename: multiplexor-plot.csv
+  flush_every: 100
+  topic_prefix: data.
+  filename: plugin-demo.csv
+ui:
+  enabled: true
+  topic_prefix: data.
+  refresh_hz: 20
+  window_seconds: 30
+  max_points: 800
+  refresh_hz: 20  # Optimized for smooth updates without overhead
+  decimation: minmax # "raw" or "minmax" binning
+  max_points: 600  # Balanced for performance and detail
+  queue_size: 10000  # Increased to handle plugin outputs without dropping frames
+  decimation: minmax  # Use minmax binning for efficient downsampling
+      label: "Raw Voltage (V)"
+      color: "#00d1b2"
+
+    # Plot 2: The scaled voltage from the 'scale' plugin
+    - signal_id: v_scaled
+      label: "Scaled Voltage (V)"
+      color: "#209cee"
+
+    # Plot 3: The derived current from the 'shunt_current' plugin
+    - signal_id: i_shunt
+      label: "Shunt Current (A)"
+      color: "#ffdd57"
+
+    # Plot 4: The IV scatter plot from the 'voltage_current_scatter' plugin
+    - signal_id: iv_scatter
+      label: "I-V Characteristic"
+      color: "#ff3860"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+    # Additional voltage rails
+plugins:
+  global_plugins:
+    # Plugin 1: Scale the raw voltage by a factor of 2 and add an offset
+    - id: voltage_scaler
+      type: scale
+      inputs: [v_raw]
+      outputs:
+        - id: v_scaled
+          kind: time_series
+      params:
+        scale: 2.0
+        offset: 0.1
+
+    # Plugin 2: Convert the raw voltage to current, assuming it's from a 1mΩ shunt
+    - id: shunt_converter
+      type: shunt_current
+      inputs: [v_raw]
+      outputs:
+        - id: i_shunt
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Plugin 3: Combine the scaled voltage and shunt current into a scatter plot
+    - id: iv_scatter_plot
+      type: voltage_current_scatter
+      inputs: [v_scaled, i_shunt]
+      outputs:
+        - id: iv_scatter
+          kind: scatter
+      params:
+        match_tolerance_s: 0.05

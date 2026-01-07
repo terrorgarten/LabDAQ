@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any, Dict, List
 
-import logging
 import numpy as np
-import time
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
@@ -33,7 +34,7 @@ _AUTZERO_OPTIONS = ["ON", "OFF", "ONCE"]
 # Conservative upper bound for standard trace buffer
 _MAX_TRACE_POINTS = 27000
 
-@register_driver
+@register_driver("dmm7510")
 class Dmm7510Driver(BaseReadDevice):
     """Driver for Keithley DMM7510 bench DMM (single channel)."""
 

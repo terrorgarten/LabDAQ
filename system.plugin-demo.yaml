@@ -1,0 +1,88 @@
+devices:
+  - id: daq1
+    resource: TCPIP0::169.254.214.234::inst0::INSTR
+    driver_hint: daq6510driver
+
+signals:
+  # Raw shunt voltage measurement
+  - id: v_shunt
+    device: daq1
+    channel: "101"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "0.1"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+  # Sample voltage tap
+  - id: v_sample
+    device: daq1
+    channel: "102"
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        measurement_type: DCV
+        range: "10.0"
+        nplc: 0.01
+        autozero: OFF
+    plugins: []
+
+plugins:
+  global_plugins:
+    # Convert shunt voltage to current
+    - id: shunt_converter
+      type: shunt_current
+      inputs: [v_shunt]
+      outputs:
+        - id: i_shunt
+          kind: time_series
+      params:
+        resistance_ohms: 0.001  # 1mΩ shunt
+
+    # Create IV scatter plot
+    - id: iv_curve
+      type: voltage_current_scatter
+      inputs: [v_sample, i_shunt]
+      outputs:
+        - id: iv_scatter
+          kind: scatter
+      params:
+        match_tolerance_s: 0.05
+
+csv_sink:
+  enabled: true
+  directory: data
+  filename: plugin-demo.csv
+
+ui:
+  enabled: true
+  refresh_hz: 30
+  window_seconds: 30
+  max_points: 1000
+  decimation: minmax
+  signals:
+    # Time series plots
+    - signal_id: v_shunt
+      label: "Shunt Voltage"
+      color: "#00d1b2"
+
+    - signal_id: i_shunt
+      label: "Load Current"
+      color: "#209cee"
+
+    - signal_id: v_sample
+      label: "Sample Voltage"
+      color: "#ffdd57"
+
+    # Scatter plot
+    - signal_id: iv_scatter
+      label: "IV Curve"
+      color: "#ff3860"
+

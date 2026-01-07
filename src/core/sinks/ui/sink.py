@@ -8,13 +8,19 @@ import threading
 import time
 from typing import Any, Iterable, Optional
 
+try:
+    # multiprocessing.Event is a factory; the concrete type lives in multiprocessing.synchronize
+    from multiprocessing.synchronize import Event as MpEvent
+except Exception:  # pragma: no cover - platform specific
+    MpEvent = Any  # type: ignore[assignment]
+
 from src.core.bus.base import AbstractBus, Subscription
 from src.core.config.models import UiConfig
 from src.core.models import SampleBatch
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
-from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, UiApp
+from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, CurveDescriptor, UiApp
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +31,9 @@ def _ui_process_entry(
     snapshot_queue: mp.Queue[Any],
     control_queue: mp.Queue[str],
     status_queue: mp.Queue[str],
-    ready: mp.Event,
-    stop_flag: mp.Event,
+    ready: MpEvent,
+    stop_flag: MpEvent,
+    window_title: str = "LabDAQ Live Plot",
 ) -> None:
     try:
         try:
@@ -35,6 +42,7 @@ def _ui_process_entry(
             pass
         app = UiApp([])
         window = LivePlotWindow(plots, refresh_ms, stop_flag)
+        window.setWindowTitle(window_title)
         window.bind_snapshot_queue(snapshot_queue)
         window.show()
         ready.set()
@@ -70,11 +78,19 @@ def _ui_process_entry(
 class PyQtGraphSink(BaseSink):
     """Live plotting sink that stays decoupled from acquisition workers."""
 
-    def __init__(self, config: UiConfig, signal_ids: Iterable[str]) -> None:
+    def __init__(
+        self,
+        config: UiConfig,
+        signal_ids: Iterable[str],
+        group_id: str = "default",
+        window_title: str = "LabDAQ Live Plot"
+    ) -> None:
         if not config.enabled:
             raise ValueError("UI sink initialized while disabled in config")
         self._config = config
         self._signal_ids = list(signal_ids)
+        self._group_id = group_id
+        self._window_title = window_title
         self._subscription: Optional[Subscription] = None
         self._bus: Optional[AbstractBus] = None
         decimator = create_decimator(config.decimation)
@@ -86,9 +102,9 @@ class PyQtGraphSink(BaseSink):
         )
         self._ready_event = mp.Event()
         self._stop_event = mp.Event()
-        self._snapshot_queue: mp.Queue[Any] = mp.Queue(maxsize=config.queue_size)
-        self._control_queue: mp.Queue[str] = mp.Queue(maxsize=8)
-        self._status_queue: mp.Queue[str] | None = None
+        self._snapshot_queue: Optional[mp.Queue[Any]] = None
+        self._control_queue: Optional[mp.Queue[str]] = None
+        self._status_queue: Optional[mp.Queue[str]] = None
         self._ui_service: SubprocessService | None = None
         self._backpressure_logger = logging.getLogger(f"{__name__}.queue")
         self._publisher_thread: Optional[threading.Thread] = None
@@ -99,6 +115,10 @@ class PyQtGraphSink(BaseSink):
 
     def attach(self, bus: AbstractBus) -> None:
         self._bus = bus
+        # Initialize queues here to ensure they are fresh on every attach
+        self._snapshot_queue = mp.Queue(maxsize=self._config.queue_size)
+        self._control_queue = mp.Queue(maxsize=8)
+        
         self._subscription = bus.subscribe(self._config.topic_prefix, self._handle_batch)
         logger.info("PyQtGraph sink subscribed to %s", self._config.topic_prefix)
         self._start_ui()
@@ -112,18 +132,42 @@ class PyQtGraphSink(BaseSink):
         if self._publisher_thread and self._publisher_thread.is_alive():
             self._publisher_thread.join(timeout=1.0)
         self._stop_event.set()
-        try:
-            self._control_queue.put_nowait("stop")
-        except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
-            pass
+        
+        if self._control_queue:
+            try:
+                self._control_queue.put_nowait("stop")
+            except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
+                pass
+        
         self._stop_monitor()
         if self._ui_service:
             self._ui_service.stop()
-        self._snapshot_queue.close()
-        self._control_queue.close()
+        
+        # Prevent hanging on exit if queues are full
+        if self._snapshot_queue:
+            try:
+                self._snapshot_queue.cancel_join_thread()
+                self._snapshot_queue.close()
+            except Exception:
+                pass
+            self._snapshot_queue = None
+        
+        if self._control_queue:
+            try:
+                self._control_queue.cancel_join_thread()
+                self._control_queue.close()
+            except Exception:
+                pass
+            self._control_queue = None
+        
         if self._status_queue:
-            self._status_queue.close()
+            try:
+                self._status_queue.cancel_join_thread()
+                self._status_queue.close()
+            except Exception:
+                pass
             self._status_queue = None
+            
         self._ui_service = None
         self._bus = None
 
@@ -136,7 +180,7 @@ class PyQtGraphSink(BaseSink):
         self._stop_event.clear()
         self._status_queue = mp.Queue(maxsize=32)
         self._ui_service = SubprocessService(
-            name="ui-sink",
+            name=f"ui-sink-{self._group_id}",
             target=_ui_process_entry,
             args=(
                 plots,
@@ -146,11 +190,12 @@ class PyQtGraphSink(BaseSink):
                 self._status_queue,
                 self._ready_event,
                 self._stop_event,
+                self._window_title,
             ),
         )
         self._ui_service.start()
         if not self._ready_event.wait(timeout=5.0):
-            raise RuntimeError("UI process failed to initialize")
+            raise RuntimeError(f"UI process for group '{self._group_id}' failed to initialize")
         self._start_monitor()
 
     def _start_publisher(self) -> None:
@@ -160,26 +205,77 @@ class PyQtGraphSink(BaseSink):
         def publish_loop() -> None:
             interval = 1.0 / max(1.0, self._config.refresh_hz)
             next_emit = time.time()
+            last_versions: dict[str, int] = {}
+            drop_count = 0
+            last_drop_log = 0.0
+
             while not self._publisher_stop.is_set():
                 now = time.time()
                 if now < next_emit:
                     time.sleep(min(0.01, next_emit - now))
                     continue
+
                 snapshot = self._aggregator.snapshot()
-                payload: dict[str, tuple[list[float], list[float]]] = {
-                    sid: (snap.timestamps.astype(float).tolist(), snap.values.astype(float).tolist())
-                    for sid, snap in snapshot.items()
-                }
-                if not payload and self._last_payload is not None:
-                    payload = self._last_payload
+                if not snapshot:
+                    next_emit = now + interval
+                    continue
+
+                # Only send if data has changed (check versions)
+                has_new_data = False
+                for sid, snap in snapshot.items():
+                    if sid not in last_versions or last_versions[sid] != snap.version:
+                        has_new_data = True
+                        last_versions[sid] = snap.version
+
+                if not has_new_data:
+                    next_emit = now + interval
+                    continue
+
+                # Build payload - convert numpy arrays to lists for IPC
+                payload: dict[str, tuple[list[float], list[Any]]] = {}
+                for sid, snap in snapshot.items():
+                    timestamps_list = snap.timestamps.tolist()
+                    # Handle both 1D and 2D arrays
+                    if snap.values.ndim == 2:
+                        values_list = snap.values.tolist()
+                    else:
+                        values_list = snap.values.tolist()
+                    payload[sid] = (timestamps_list, values_list)
+
                 try:
                     self._snapshot_queue.put_nowait(payload)
-                    self._last_payload = payload
+                    drop_count = 0
                 except queue.Full:
-                    self._backpressure_logger.warning("UI queue is full; dropping frame")
-                except (BrokenPipeError, EOFError, OSError, ValueError):
-                    self._backpressure_logger.info("UI queue closed; stopping publisher loop")
+                    # CRITICAL FIX: UI is behind real-time!
+                    # Flush old frames from queue to stay current
+                    discarded = 0
+                    while not self._snapshot_queue.empty():
+                        try:
+                            self._snapshot_queue.get_nowait()
+                            discarded += 1
+                        except queue.Empty:
+                            break
+                    
+                    # Now put the latest data
+                    try:
+                        self._snapshot_queue.put_nowait(payload)
+                        if now - last_drop_log > 2.0:
+                            self._backpressure_logger.warning(
+                                "UI behind real-time, flushed %d old frames to catch up", discarded
+                            )
+                            last_drop_log = now
+                    except queue.Full:
+                        # Still full after flush? Log and skip
+                        drop_count += 1
+                        if now - last_drop_log > 2.0:
+                            self._backpressure_logger.warning(
+                                "UI queue still full after flush; dropped %d frames", drop_count
+                            )
+                            drop_count = 0
+                            last_drop_log = now
+                except (EOFError, OSError, ValueError):
                     break
+
                 next_emit = now + interval
 
         self._publisher_stop.clear()
@@ -187,8 +283,6 @@ class PyQtGraphSink(BaseSink):
         self._publisher_thread.start()
 
     def _start_monitor(self) -> None:
-        if self._monitor_thread and self._monitor_thread.is_alive():
-            return
         if not self._status_queue:
             return
 
@@ -196,13 +290,13 @@ class PyQtGraphSink(BaseSink):
             while not self._monitor_stop.is_set():
                 try:
                     msg = self._status_queue.get(timeout=0.5)
+                    if msg == "closed":
+                        logger.info("UI process exited; continuing acquisition without plots")
+                        self._monitor_stop.set()
+                        break
                 except queue.Empty:
                     continue
-                except (EOFError, OSError, ValueError):
-                    break
-                if msg == "closed":
-                    logger.info("UI process exited; continuing acquisition without plots")
-                    self._stop_event.set()
+                except (EOFError, ValueError, OSError):
                     break
 
         self._monitor_stop.clear()
@@ -216,18 +310,31 @@ class PyQtGraphSink(BaseSink):
         self._monitor_thread = None
 
     def _build_plots(self) -> Iterable[PlotDescriptor]:
-        if self._config.signals:
-            return [
-                PlotDescriptor(
-                    signal_id=cfg.signal_id,
-                    label=cfg.label or cfg.signal_id,
-                    color=cfg.color,
-                    y_min=cfg.y_min,
-                    y_max=cfg.y_max,
+        if self._config.plots:
+            for idx, plot_cfg in enumerate(self._config.plots):
+                yield PlotDescriptor(
+                    id=f"plot_{idx}",
+                    title=plot_cfg.title,
+                    curves=[
+                        CurveDescriptor(
+                            signal_id=c.signal_id,
+                            label=c.label,
+                            color=c.color
+                        ) for c in plot_cfg.curves
+                    ],
+                    y_min=plot_cfg.y_min,
+                    y_max=plot_cfg.y_max,
+                    x_axis_label=plot_cfg.x_axis_label,
+                    y_axis_label=plot_cfg.y_axis_label,
                 )
-                for cfg in self._config.signals
-            ]
-        return [PlotDescriptor(signal_id=sid, label=sid) for sid in self._signal_ids]
+        else:
+            # Default: one plot per signal
+            for sid in self._signal_ids:
+                yield PlotDescriptor(
+                    id=f"plot_{sid}",
+                    title=sid,
+                    curves=[CurveDescriptor(signal_id=sid, label=sid)]
+                )
 
     @property
     def _refresh_interval_ms(self) -> int:

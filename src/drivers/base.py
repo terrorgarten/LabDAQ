@@ -53,6 +53,16 @@ class BaseReadDevice(ABC):
         """Disarm the device after acquisition (e.g. ABOR, clear buffers)."""
         ...
 
+    @classmethod
+    def get_capabilities(cls) -> Dict[str, Any]:
+        """Return a dictionary of device capabilities (channels, modes, ranges, etc.)."""
+        return {
+            "channels": [],
+            "nplc": [],
+            "modes": {},
+            "ranges": {}
+        }
+
     def shutdown(self) -> None:
         """Stop acquisition and close the session."""
         try:

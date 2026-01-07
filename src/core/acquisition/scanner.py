@@ -10,8 +10,8 @@ import yaml
 
 from src.core.config.models import DeviceConfig
 from src.drivers.registry import create_driver_for_session
-from src.drivers.session.visa_session import VisaSession
 from src.drivers.session.exceptions import SessionError
+from src.drivers.session.visa_session import VisaSession
 
 logger = logging.getLogger(__name__)
 
@@ -31,14 +31,14 @@ class DeviceScanner:
     def list_resources(self) -> List[str]:
         try:
             resources = list(self._rm.list_resources())
-        except Exception as exc:
+        except (pyvisa.errors.Error, OSError) as exc:
             logger.error("Failed to list VISA resources: %s", exc)
             return []
         return resources
 
     def identify(self, resource: str) -> Dict[str, Any]:
         try:
-            session = VisaSession(resource, rm=self._rm)
+            session = VisaSession(resource, rm=self._rm, timeout_ms=2000)
         except SessionError as exc:
             logger.error("Failed to connect to %s: %s", resource, exc)
             raise RuntimeError(f"Failed to connect to {resource}: {exc}") from exc
@@ -47,9 +47,6 @@ class DeviceScanner:
             idn = session.query("*IDN?")
         except SessionError as exc:
             logger.error("Failed to query %s: %s", resource, exc)
-            raise RuntimeError(f"Failed to query {resource}: {exc}") from exc
-        except Exception as exc:
-            logger.error("Unexpected error querying %s: %s", resource, exc)
             raise RuntimeError(f"Failed to query {resource}: {exc}") from exc
         finally:
             session.close()
@@ -60,12 +57,9 @@ class DeviceScanner:
         resources = self.list_resources()
         for resource in resources:
             try:
-                session = VisaSession(resource, rm=self._rm)
+                session = VisaSession(resource, rm=self._rm, timeout_ms=2000)
             except SessionError as exc:
                 logger.warning("Unable to open session for %s: %s", resource, exc)
-                continue
-            except Exception as exc:
-                logger.warning("Unexpected error opening session for %s: %s", resource, exc)
                 continue
 
             try:
@@ -74,8 +68,6 @@ class DeviceScanner:
                     try:
                         idn = session.query("*IDN?").strip()
                     except SessionError:
-                        idn = "unknown ID"
-                    except Exception:
                         idn = "unknown ID"
                     logger.error("No driver matched %s (%s)", resource, idn)
                     session.close()
@@ -89,8 +81,10 @@ class DeviceScanner:
                         channels=channels,
                     )
                 )
-            except Exception as exc:
+            except (SessionError, ValueError, TypeError, KeyError) as exc:
                 logger.warning("Failed to scan %s: %s", resource, exc)
+            except Exception:
+                logger.exception("Unexpected error scanning %s", resource)
             finally:
                 session.close()
         return devices

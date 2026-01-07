@@ -1,0 +1,189 @@
+devices:
+  - id: mock-daq
+    resource: "MOCK::DAQ6510"
+    driver_hint: "mock_daq6510"
+  - id: mock-dmm
+    resource: "MOCK::DMM6500"
+    driver_hint: "mock_dmm6500"
+
+signals:
+  - id: v_tap_1
+    device: mock-daq
+    channel: "101"
+    unit: "V"
+    read:
+      rate_hz: 10
+  - id: v_tap_2
+    device: mock-daq
+    channel: "102"
+    unit: "V"
+    read:
+      rate_hz: 10
+  - id: v_tap_3
+    device: mock-daq
+    channel: "103"
+    unit: "V"
+    read:
+      rate_hz: 10
+  - id: v_tap_4
+    device: mock-daq
+    channel: "104"
+    unit: "V"
+    read:
+      rate_hz: 10
+  - id: v_shunt_raw
+    device: mock-dmm
+    channel: "101"
+    unit: "V"
+    read:
+      rate_hz: 10
+
+plugins:
+  global_plugins:
+    # 1. Calculate Current from Shunt Voltage
+    - id: current_calc
+      type: shunt_current
+      inputs: [v_shunt_raw]
+      outputs:
+        - id: current_meas
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # 2. Create Scatter Plots (IV Curves) for each tap
+    - id: iv_curve_1_gen
+      type: voltage_current_scatter
+      inputs: [v_tap_1, current_meas]
+      outputs:
+        - id: iv_curve_1
+          kind: scatter
+      params:
+        match_tolerance_s: 0.05
+
+    - id: iv_curve_2_gen
+      type: voltage_current_scatter
+      inputs: [v_tap_2, current_meas]
+      outputs:
+        - id: iv_curve_2
+          kind: scatter
+      params:
+        match_tolerance_s: 0.05
+
+    - id: iv_curve_3_gen
+      type: voltage_current_scatter
+      inputs: [v_tap_3, current_meas]
+      outputs:
+        - id: iv_curve_3
+          kind: scatter
+      params:
+        match_tolerance_s: 0.05
+
+    - id: iv_curve_4_gen
+      type: voltage_current_scatter
+      inputs: [v_tap_4, current_meas]
+      outputs:
+        - id: iv_curve_4
+          kind: scatter
+      params:
+        match_tolerance_s: 0.05
+
+ui:
+  enabled: true
+  refresh_hz: 30
+  window_seconds: 60
+  plots:
+    # Individual Voltage Plots
+    - title: "Tap 1 Voltage"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: v_tap_1
+          color: "#00d1b2"
+
+    - title: "Tap 2 Voltage"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: v_tap_2
+          color: "#209cee"
+
+    - title: "Tap 3 Voltage"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: v_tap_3
+          color: "#ffdd57"
+
+    - title: "Tap 4 Voltage"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: v_tap_4
+          color: "#ff3860"
+
+    # Combined Voltage Plot
+    - title: "All Taps (Voltage vs Time)"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: v_tap_1
+          label: "Tap 1"
+          color: "#00d1b2"
+        - signal_id: v_tap_2
+          label: "Tap 2"
+          color: "#209cee"
+        - signal_id: v_tap_3
+          label: "Tap 3"
+          color: "#ffdd57"
+        - signal_id: v_tap_4
+          label: "Tap 4"
+          color: "#ff3860"
+
+    # Current Plot
+    - title: "Current (Shunt)"
+      y_axis_label: "Current (A)"
+      curves:
+        - signal_id: current_meas
+          color: "#b86bff"
+
+    # Individual IV Curves
+    - title: "IV Curve - Tap 1"
+      x_axis_label: "Current (A)"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: iv_curve_1
+          color: "#00d1b2"
+
+    - title: "IV Curve - Tap 2"
+      x_axis_label: "Current (A)"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: iv_curve_2
+          color: "#209cee"
+
+    - title: "IV Curve - Tap 3"
+      x_axis_label: "Current (A)"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: iv_curve_3
+          color: "#ffdd57"
+
+    - title: "IV Curve - Tap 4"
+      x_axis_label: "Current (A)"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: iv_curve_4
+          color: "#ff3860"
+
+    # Combined IV Curve
+    - title: "Combined IV Curves"
+      x_axis_label: "Current (A)"
+      y_axis_label: "Voltage (V)"
+      curves:
+        - signal_id: iv_curve_1
+          label: "Tap 1"
+          color: "#00d1b2"
+        - signal_id: iv_curve_2
+          label: "Tap 2"
+          color: "#209cee"
+        - signal_id: iv_curve_3
+          label: "Tap 3"
+          color: "#ffdd57"
+        - signal_id: iv_curve_4
+          label: "Tap 4"
+          color: "#ff3860"

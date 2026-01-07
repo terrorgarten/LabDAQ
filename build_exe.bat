@@ -1,0 +1,85 @@
+@echo off
+REM LabDAQ Build Script
+REM Builds a distributable executable package for Windows
+
+echo ====================================
+echo  LabDAQ Build Script
+echo ====================================
+echo.
+
+REM Check if virtual environment is activated
+if not defined VIRTUAL_ENV (
+    echo ERROR: Virtual environment not activated!
+    echo Please run: .venv\Scripts\activate
+    pause
+    exit /b 1
+)
+
+REM Install PyInstaller if not present
+echo Checking PyInstaller...
+pip show pyinstaller >nul 2>&1
+if %errorlevel% neq 0 (
+    echo Installing PyInstaller...
+    pip install pyinstaller
+)
+
+REM Clean previous builds
+echo.
+echo Cleaning previous builds...
+if exist build rmdir /s /q build
+if exist dist rmdir /s /q dist
+
+REM Build the executable
+echo.
+echo Building LabDAQ executable...
+echo This may take several minutes...
+echo.
+pyinstaller labdaq.spec --clean --noconfirm
+
+if %errorlevel% neq 0 (
+    echo.
+    echo ERROR: Build failed!
+    pause
+    exit /b 1
+)
+
+REM Create deployment package structure
+echo.
+echo Finalizing deployment package...
+
+REM Ensure configs directory exists
+if not exist dist\labdaq\configs mkdir dist\labdaq\configs
+
+REM Copy example configs
+echo Copying configuration files...
+for %%f in (system.*.yaml multiplexor*.yaml) do (
+    if not exist "dist\labdaq\configs\%%f" (
+        copy "%%f" "dist\labdaq\configs\" >nul
+    )
+)
+
+REM Create data directory
+if not exist dist\labdaq\data mkdir dist\labdaq\data
+
+REM Copy README
+if exist README.md (
+    copy README.md dist\labdaq\README.md >nul
+)
+
+echo.
+echo ====================================
+echo  Build Complete!
+echo ====================================
+echo.
+echo Executable location: dist\labdaq\
+echo Main executable: dist\labdaq\labdaq.exe
+echo.
+echo Usage:
+echo   1. Double-click labdaq.exe to launch the GUI.
+echo   2. Or run from command line: labdaq.exe run configs\system.example.yaml
+echo.
+echo To deploy:
+echo   Copy the entire 'dist\labdaq' folder to the target PC.
+echo   Ensure NI-VISA is installed on the target PC.
+echo.
+pause

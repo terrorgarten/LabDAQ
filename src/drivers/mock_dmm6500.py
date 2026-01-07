@@ -6,12 +6,14 @@ from typing import Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
+from .session.exceptions import SessionError
 
 
-@register_driver
+@register_driver("mock_dmm6500")
 class MockDmm6500(BaseReadDevice):
     """Mock Keithley DMM6500-like device.
 
@@ -43,7 +45,8 @@ class MockDmm6500(BaseReadDevice):
             idn = session.query("*IDN?").upper()
             if "MOCK" in idn and "DMM6500" in idn:
                 return True
-        except Exception:
+        except SessionError:
+            # Non-fatal: fall back to resource name heuristic.
             pass
         return "MOCK_DMM6500" in session.resource_name.upper()
 

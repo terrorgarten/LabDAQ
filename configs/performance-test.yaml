@@ -1,0 +1,169 @@
+# Performance test configuration with multiple DMMs and plugins
+# Tests UI performance with high data throughput
+
+devices:
+  - id: dmm1
+    resource: TCPIP0::169.254.110.117::inst0::INSTR
+    driver_hint: dmm6500
+  - id: dmm2
+    resource: TCPIP0::169.254.110.118::inst0::INSTR
+    driver_hint: dmm6500
+  - id: dmm3
+    resource: TCPIP0::169.254.110.119::inst0::INSTR
+    driver_hint: dmm6500
+  - id: dmm4
+    resource: TCPIP0::169.254.110.120::inst0::INSTR
+    driver_hint: dmm6500
+
+signals:
+  # DMM 1 - Shunt measurements
+  - id: shunt1_v
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "1.0"
+        nplc: 0.1
+    plugins: []
+
+  # DMM 2 - Voltage tap
+  - id: load1_v
+    device: dmm2
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "10.0"
+        nplc: 0.1
+    plugins: []
+
+  # DMM 3 - Shunt measurements
+  - id: shunt2_v
+    device: dmm3
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "1.0"
+        nplc: 0.1
+    plugins: []
+
+  # DMM 4 - Voltage tap
+  - id: load2_v
+    device: dmm4
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "10.0"
+        nplc: 0.1
+    plugins: []
+
+csv_sink:
+  enabled: true
+  directory: data
+  filename: performance-test.csv
+  flush_every: 100
+  topic_prefix: data.
+
+ui:
+  enabled: true
+  topic_prefix: data.
+  refresh_hz: 20  # Balanced for smooth updates without overhead
+  window_seconds: 30
+  max_points: 600  # Optimized for performance
+  queue_size: 12000  # Large enough for all plugin outputs
+  decimation: minmax  # Use minmax for efficient downsampling
+  signals:
+    # Original signals - Time series plots
+    - signal_id: shunt1_v
+      label: "Shunt 1 Raw Voltage"
+      color: "#00d1b2"
+
+    - signal_id: load1_v
+      label: "Load 1 Voltage"
+      color: "#209cee"
+
+    - signal_id: shunt2_v
+      label: "Shunt 2 Raw Voltage"
+      color: "#ffdd57"
+
+    - signal_id: load2_v
+      label: "Load 2 Voltage"
+      color: "#ff3860"
+
+    # Derived signals - Currents from plugins
+    - signal_id: shunt1_i
+      label: "Load 1 Current (A)"
+      color: "#48c774"
+
+    - signal_id: shunt2_i
+      label: "Load 2 Current (A)"
+      color: "#b86bff"
+
+    # Scatter plots - I-V characteristics
+    - signal_id: iv1_scatter
+      label: "Load 1 I-V Curve"
+      color: "#ff9f1c"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+    - signal_id: iv2_scatter
+      label: "Load 2 I-V Curve"
+      color: "#7f5af0"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+plugins:
+  global_plugins:
+    # Convert shunt 1 voltage to current (1mΩ shunt)
+    - id: shunt1_converter
+      type: shunt_current
+      inputs: [shunt1_v]
+      outputs:
+        - id: shunt1_i
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Convert shunt 2 voltage to current (1mΩ shunt)
+    - id: shunt2_converter
+      type: shunt_current
+      inputs: [shunt2_v]
+      outputs:
+        - id: shunt2_i
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Create I-V scatter plot for load 1
+    - id: iv1_combiner
+      type: voltage_current_scatter
+      inputs: [load1_v, shunt1_i]
+      outputs:
+        - id: iv1_scatter
+          kind: scatter
+      params:
+        match_tolerance_s: 0.1
+
+    # Create I-V scatter plot for load 2
+    - id: iv2_combiner
+      type: voltage_current_scatter
+      inputs: [load2_v, shunt2_i]
+      outputs:
+        - id: iv2_scatter
+          kind: scatter
+      params:
+        match_tolerance_s: 0.1
+
+  search_path: []
+

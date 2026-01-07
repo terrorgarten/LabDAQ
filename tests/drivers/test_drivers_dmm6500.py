@@ -4,7 +4,6 @@ from typing import Dict, List
 
 import numpy as np
 import pytest
-
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.dmm6500 import Dmm6500Driver
 from src.drivers.session.base import InstrumentSession
@@ -69,7 +68,8 @@ def test_configure_channels_validates_channel_and_normalizes_batch(driver: Dmm65
     driver.configure_channels({"ch1": single_settings})
     assert driver._channel_settings["ch1"].batch_size == 1
 
-    buffered = ReadSettings(mode=ReadMode.BUFFERED, rate_hz=100.0, batch_size=0, options={})
+    # Keep rate below max achievable for default NPLC=1.0
+    buffered = ReadSettings(mode=ReadMode.BUFFERED, rate_hz=50.0, batch_size=0, options={})
     driver.configure_channels({"ch1": buffered})
     assert driver._channel_settings["ch1"].batch_size == 1
 
@@ -83,17 +83,13 @@ def test_start_acquisition_single_mode_emits_expected_scpi(driver: Dmm6500Driver
     driver.start_acquisition()
 
     expected = [
+        ":ABOR",
         "*RST",
         "*CLS",
-        "SENS:FUNC 'VOLT:DC'",
-        "SENS:VOLT:DC:RANG:AUTO ON",
-        "SENS:VOLT:DC:NPLC 1.0",
-        "SENS:VOLT:DC:AZER ON",
-        "FORM:ELEM READ",
-        "TRAC:CLE 'defbuffer1'",
-        "TRIG:SOUR IMM",
-        "SAMP:COUN 1",
-        "INIT",
+        ":SENS:FUNC 'VOLT:DC'",
+        ":SENS:VOLT:DC:RANG:AUTO ON",
+        ":SENS:VOLT:DC:NPLC 1.0",
+        ":SENS:VOLT:DC:AZER OFF",
     ]
     assert session.writes == expected
 
@@ -103,13 +99,15 @@ def test_start_acquisition_buffered_mode(driver: Dmm6500Driver, session: MockSes
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
 
-    assert "TRAC:POIN 4, 'defbuffer1'" in session.writes
-    assert "TRIG:TIM 0.02" in session.writes
-    assert session.writes[-1] == "INIT"
+    # Buffered mode uses a trigger block program and a circular trace buffer.
+    assert ":TRAC:CLE \"defbuffer1\"" in session.writes
+    assert any(cmd.startswith(":TRAC:POIN ") for cmd in session.writes)
+    assert ":TRIG:BLOC:MEAS 2, \"defbuffer1\"" in session.writes
+    assert session.writes[-1] == ":INIT"
 
 
 def test_read_single_mode_returns_chunk(driver: Dmm6500Driver, session: MockSession) -> None:
-    session.prime_response("READ?", ["1.23"])
+    session.prime_response(":MEAS:VOLT:DC?", ["1.23"])
     settings = ReadSettings(mode=ReadMode.SINGLE, rate_hz=10.0, batch_size=1, options={})
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
@@ -121,7 +119,10 @@ def test_read_single_mode_returns_chunk(driver: Dmm6500Driver, session: MockSess
 
 
 def test_read_buffered_mode_returns_expected_dt(driver: Dmm6500Driver, session: MockSession) -> None:
-    session.prime_response("TRAC:DATA?", ["1,2,3,4"])
+    # Prime the specific buffer queries used by the implementation.
+    session.prime_response(':TRAC:ACT:END? "defbuffer1"', ["4"])
+    session.prime_response(':TRAC:ACT:STAR? "defbuffer1"', ["1", "1"])
+    session.prime_response(':TRAC:DATA? 1,4,"defbuffer1",READ', ["1,2,3,4"])
     settings = ReadSettings(mode=ReadMode.BUFFERED, rate_hz=20.0, batch_size=4, options={})
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()

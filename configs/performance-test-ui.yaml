@@ -1,0 +1,220 @@
+# High-Performance Multi-Device UI Test Configuration
+# Optimized for smooth UI operation with multiple DMMs and plugin processing
+# Target: 8 DMMs @ 10 Hz each with plugin-derived signals
+
+devices:
+  # DMM 1
+  - id: dmm1
+    resource: TCPIP0::192.168.1.11::inst0::INSTR
+    driver_hint: dmm6500
+
+  # DMM 2
+  - id: dmm2
+    resource: TCPIP0::192.168.1.12::inst0::INSTR
+    driver_hint: dmm6500
+
+  # DMM 3
+  - id: dmm3
+    resource: TCPIP0::192.168.1.13::inst0::INSTR
+    driver_hint: dmm6500
+
+  # DMM 4
+  - id: dmm4
+    resource: TCPIP0::192.168.1.14::inst0::INSTR
+    driver_hint: dmm6500
+
+  # DMM 5
+  - id: dmm5
+    resource: TCPIP0::192.168.1.15::inst0::INSTR
+    driver_hint: dmm6500
+
+signals:
+  # DMM 1: Voltage rail monitoring
+  - id: v_rail_1
+    device: dmm1
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "10.0"
+        nplc: 0.1  # Fast but accurate enough
+    plugins: []
+
+  # DMM 2: Shunt voltage for current measurement
+  - id: v_shunt_1
+    device: dmm2
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "1.0"
+        nplc: 0.1
+    plugins: []
+
+  # DMM 3: Another voltage rail
+  - id: v_rail_2
+    device: dmm3
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "10.0"
+        nplc: 0.1
+    plugins: []
+
+  # DMM 4: Second shunt voltage
+  - id: v_shunt_2
+    device: dmm4
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "1.0"
+        nplc: 0.1
+    plugins: []
+
+  # DMM 5: Third voltage rail
+  - id: v_rail_3
+    device: dmm5
+    channel: ch1
+    unit: V
+    read:
+      mode: single
+      rate_hz: 10.0
+      options:
+        range: "10.0"
+        nplc: 0.1
+    plugins: []
+
+csv_sink:
+  enabled: true
+  directory: data
+  filename: performance-test.csv
+  flush_every: 100
+  topic_prefix: data.
+
+ui:
+  enabled: true
+  topic_prefix: data.
+  refresh_hz: 15  # Reduced from 30 to lower CPU load
+  window_seconds: 60  # 60 seconds of history
+  max_points: 600  # 600 points = 10 points/sec avg for smooth plotting
+  queue_size: 5000  # Large enough to avoid drops but not excessive
+  decimation: minmax  # Use minmax binning for optimal performance
+  signals:
+    # Plot 1: Voltage Rail 1
+    - signal_id: v_rail_1
+      label: "Rail 1 Voltage"
+      color: "#00d1b2"
+      y_min: 0.0
+      y_max: 12.0
+
+    # Plot 2: Derived Current 1 from shunt
+    - signal_id: i_load_1
+      label: "Load Current 1"
+      color: "#209cee"
+      y_min: 0.0
+      y_max: 10.0
+
+    # Plot 3: Voltage Rail 2
+    - signal_id: v_rail_2
+      label: "Rail 2 Voltage"
+      color: "#ffdd57"
+      y_min: 0.0
+      y_max: 12.0
+
+    # Plot 4: Derived Current 2
+    - signal_id: i_load_2
+      label: "Load Current 2"
+      color: "#ff3860"
+      y_min: 0.0
+      y_max: 10.0
+
+    # Plot 5: Voltage Rail 3
+    - signal_id: v_rail_3
+      label: "Rail 3 Voltage"
+      color: "#b86bff"
+      y_min: 0.0
+      y_max: 12.0
+
+    # Plot 6: I-V Characteristic 1
+    - signal_id: iv_curve_1
+      label: "I-V Curve 1"
+      color: "#48c774"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+    # Plot 7: I-V Characteristic 2
+    - signal_id: iv_curve_2
+      label: "I-V Curve 2"
+      color: "#ff7f50"
+      x_axis_label: "Voltage (V)"
+      y_axis_label: "Current (A)"
+
+    # Plot 8: Power calculation (V * I)
+    - signal_id: power_1
+      label: "Power 1"
+      color: "#363636"
+      y_min: 0.0
+      y_max: 100.0
+
+plugins:
+  global_plugins:
+    # Convert shunt voltage to current (1 mΩ shunt resistance)
+    - id: shunt_to_current_1
+      type: shunt_current
+      inputs: [v_shunt_1]
+      outputs:
+        - id: i_load_1
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Convert second shunt voltage to current
+    - id: shunt_to_current_2
+      type: shunt_current
+      inputs: [v_shunt_2]
+      outputs:
+        - id: i_load_2
+          kind: time_series
+      params:
+        resistance_ohms: 0.001
+
+    # Create I-V scatter plot 1
+    - id: iv_scatter_1
+      type: voltage_current_scatter
+      inputs: [v_rail_1, i_load_1]
+      outputs:
+        - id: iv_curve_1
+          kind: scatter
+      params:
+        match_tolerance_s: 0.1
+
+    # Create I-V scatter plot 2
+    - id: iv_scatter_2
+      type: voltage_current_scatter
+      inputs: [v_rail_2, i_load_2]
+      outputs:
+        - id: iv_curve_2
+          kind: scatter
+      params:
+        match_tolerance_s: 0.1
+
+    # Calculate power (V * I) for first rail
+    - id: power_calc_1
+      type: multiply
+      inputs: [v_rail_1, i_load_1]
+      outputs:
+        - id: power_1
+          kind: time_series
+      params:
+        match_tolerance_s: 0.1
+

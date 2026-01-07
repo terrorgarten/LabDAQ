@@ -1,15 +1,18 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List
 import logging
 import math
-import numpy as np
 import time
+from typing import Any, Dict, List
+
+import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
+from .session.exceptions import SessionError
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,7 @@ _DEFAULT_BUFFER_MULTIPLIER = 5
 _POWER_LINE_FREQ = 60.0
 
 
-@register_driver
+@register_driver("dmm6500")
 class Dmm6500Driver(BaseReadDevice):
 
     def __init__(self, device_id: str, session: InstrumentSession):
@@ -74,6 +77,19 @@ class Dmm6500Driver(BaseReadDevice):
         except Exception:
             return False
         return "KEITHLEY" in idn and "DMM6500" in idn
+
+    @classmethod
+    def get_capabilities(cls) -> Dict[str, Any]:
+        return {
+            "channels": ["ch1"],
+            "nplc": _NPLC_OPTIONS,
+            "modes": _MEASUREMENT_MODES,
+            "ranges": _RANGES_BY_FUNCTION,
+            "defaults": {
+                "nplc": 1.0,
+                "mode": "DCV"
+            }
+        }
 
     def list_channels(self) -> List[str]:
         return ["ch1"]
@@ -209,8 +225,9 @@ class Dmm6500Driver(BaseReadDevice):
         try:
             self._write(":ABOR")
             time.sleep(0.05)
-        except Exception:
-            pass
+        except SessionError as exc:
+            # Best-effort: instrument may already be idle or abort may not be accepted yet.
+            logger.debug("%s ABOR failed during init: %s", self._log_prefix, exc)
         self._write("*RST")
         self._write("*CLS")
         time.sleep(0.2)
@@ -290,8 +307,8 @@ class Dmm6500Driver(BaseReadDevice):
             state = self._query(":TRIG:STAT?")
             if "IDLE" in state:
                 logger.warning("%s Trigger model is IDLE immediately after start. Check configuration.", self._log_prefix)
-        except Exception:
-            pass
+        except SessionError as exc:
+            logger.debug("%s Unable to query trigger state: %s", self._log_prefix, exc)
 
     def read(self) -> Dict[str, SampleChunk]:
         if self._mode == ReadMode.BUFFERED:
@@ -444,13 +461,22 @@ class Dmm6500Driver(BaseReadDevice):
 
     def _parse_value(self, resp: str) -> float:
         try:
+            # Check for common SCPI error strings that might be returned as data
+            if "FAILURE" in resp or "error" in resp.lower():
+                logger.error("%s Device returned error string instead of data: %s", self._log_prefix, resp)
+                raise RuntimeError(f"Device returned error: {resp}")
             return float(resp.strip().split(",")[0])
-        except Exception:
+        except ValueError:
             return float("nan")
 
     def _parse_list(self, resp: str) -> List[float]:
         if not resp:
             return []
+        # Check for error strings in bulk data
+        if "FAILURE" in resp or "error" in resp.lower():
+            logger.error("%s Device returned error string in list data: %s", self._log_prefix, resp)
+            raise RuntimeError(f"Device returned error: {resp}")
+            
         parts = resp.split(",")
         values: List[float] = []
         for part in parts:
