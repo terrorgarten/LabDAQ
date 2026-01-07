@@ -26,6 +26,15 @@ class CurveDescriptor:
 
 
 @dataclass
+class ConstantLine:
+    """Descriptor for a constant horizontal line on a plot."""
+    value: float
+    label: str | None = None
+    color: str | None = None
+    style: str = "solid"  # "solid", "dash", "dot"
+
+
+@dataclass
 class PlotDescriptor:
     id: str
     curves: list[CurveDescriptor]
@@ -34,6 +43,7 @@ class PlotDescriptor:
     y_max: float | None = None
     x_axis_label: str | None = None
     y_axis_label: str | None = None
+    constant_lines: list[ConstantLine] | None = None  # NEW: Support constant threshold lines
 
 
 class TimeAxisItem(pg.AxisItem):
@@ -97,6 +107,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._time_axes: Dict[str, TimeAxisItem] = {}  # Store time axis refs
         self._crosshairs: Dict[str, Dict[str, Any]] = {}  # plot_id -> {v: line, h: {signal_id: line}}
         self._markers: Dict[str, Dict[str, pg.ScatterPlotItem]] = {}  # plot_id -> {signal_id: scatter_item}
+        self._curve_visibility: Dict[str, bool] = {}  # signal_id -> is_visible (tracked via legend clicks)
+        self._constant_line_items: Dict[str, list[pg.InfiniteLine]] = {}  # plot_id -> list of constant lines
         self._data_queue: Any = None
         self._stop_event = stop_event
         self._t0: float | None = None  # Reference time for relative timestamps
@@ -150,9 +162,57 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         toolbar.addAction(fit_action)
 
     def _on_fit_all(self) -> None:
-        """Auto-range all plots once."""
-        for widget in self._widgets.values():
+        """Auto-range all plots once, including constant lines."""
+        for plot_id, widget in self._widgets.items():
+            # Enable auto-range to fit all data points
             widget.enableAutoRange()
+
+            # Also ensure constant lines are in view
+            const_lines = self._constant_line_items.get(plot_id, [])
+            if const_lines and self._latest_payload:
+                # Get current Y range from auto-range
+                view_box = widget.getPlotItem().getViewBox()
+                [[x_min, x_max], [y_min, y_max]] = view_box.viewRange()
+
+                # Expand range to include all constant lines
+                for const_line_item in const_lines:
+                    const_y = const_line_item.value()
+                    y_min = min(y_min, const_y)
+                    y_max = max(y_max, const_y)
+
+                # Add 5% padding
+                y_range = y_max - y_min
+                if y_range > 0:
+                    padding = y_range * 0.05
+                    widget.setYRange(y_min - padding, y_max + padding, padding=0)
+
+    def _on_legend_click(self, plot_id: str, evt: Any) -> None:
+        """Handle legend item clicks to track curve visibility."""
+        widget = self._widgets.get(plot_id)
+        if not widget:
+            return
+
+        legend = widget.plotItem.legend
+        if not legend:
+            return
+
+        # PyQtGraph legend toggles curve visibility automatically
+        # We just need to track the state for our hover logic
+        # Small delay to let PyQtGraph update first
+        QtCore.QTimer.singleShot(50, lambda: self._update_visibility_tracking(plot_id))
+
+    def _update_visibility_tracking(self, plot_id: str) -> None:
+        """Update internal visibility tracking based on actual curve visibility."""
+        plot_cfg = next((p for p in self._plots_config if p.id == plot_id), None)
+        if not plot_cfg:
+            return
+
+        for curve_desc in plot_cfg.curves:
+            curves = self._curves.get(curve_desc.signal_id, [])
+            if curves:
+                # Check if the curve is visible (PyQtGraph sets this when legend is clicked)
+                is_visible = curves[0].isVisible()
+                self._curve_visibility[curve_desc.signal_id] = is_visible
 
     def _format_number(self, value: float) -> str:
         """Format float with space separators and fixed decimals."""
@@ -215,8 +275,12 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             
             plot_cfg = next((p for p in self._plots_config if p.id == plot_id), None)
             if plot_cfg and self._latest_payload:
-                # First pass: find best X (snap to closest point)
+                # First pass: find best X (snap to closest point) - only consider VISIBLE curves
                 for curve_desc in plot_cfg.curves:
+                    # Skip if curve is hidden
+                    if not self._curve_visibility.get(curve_desc.signal_id, True):
+                        continue
+
                     data = self._latest_payload.get(curve_desc.signal_id)
                     if not data: continue
                     timestamps, values = data
@@ -245,7 +309,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                             min_dist = dist
                             best_x = relative_time[idx]
 
-                # Second pass: update markers and horizontal lines
+                # Second pass: update markers and horizontal lines - only for VISIBLE curves
                 markers = self._markers.get(plot_id, {})
                 h_lines = self._crosshairs.get(plot_id, {}).get('h', {})
                 
@@ -253,6 +317,14 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     marker = markers.get(curve_desc.signal_id)
                     h_line = h_lines.get(curve_desc.signal_id)
                     
+                    # Skip if curve is hidden
+                    if not self._curve_visibility.get(curve_desc.signal_id, True):
+                        if marker:
+                            marker.setVisible(False)
+                        if h_line:
+                            h_line.setVisible(False)
+                        continue
+
                     if not marker: continue
                     
                     data = self._latest_payload.get(curve_desc.signal_id)
@@ -331,6 +403,10 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         # If not hovering, we show the latest timestamp
         
         for curve_desc in plot_cfg.curves:
+            # Skip if curve is hidden
+            if not self._curve_visibility.get(curve_desc.signal_id, True):
+                continue
+
             data = self._latest_payload.get(curve_desc.signal_id)
             if not data:
                 continue
@@ -438,8 +514,49 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             )
             
             # Add Legend if multiple curves
+            legend = None
             if len(plot.curves) > 1:
-                widget.addLegend(offset=(10, 10))
+                legend = widget.addLegend(offset=(10, 10))
+
+            # Add constant lines BEFORE curves so they appear behind data
+            self._constant_line_items[plot.id] = []
+            if plot.constant_lines:
+                logger.info(f"Adding {len(plot.constant_lines)} constant line(s) to plot {plot.id}")
+                for const_line in plot.constant_lines:
+                    logger.info(f"  Constant line: value={const_line.value}, label={const_line.label}, color={const_line.color}, style={const_line.style}")
+
+                    # Determine line style
+                    if const_line.style == "dash":
+                        line_style = QtCore.Qt.DashLine
+                    elif const_line.style == "dot":
+                        line_style = QtCore.Qt.DotLine
+                    else:
+                        line_style = QtCore.Qt.SolidLine
+
+                    # Use provided color or default to gray
+                    line_color = const_line.color or "#888888"
+                    pen = pg.mkPen(line_color, width=2, style=line_style)
+
+                    # Create horizontal infinite line
+                    const_line_item = pg.InfiniteLine(
+                        pos=const_line.value,
+                        angle=0,  # Horizontal
+                        movable=False,
+                        pen=pen,
+                        label=const_line.label or f"Threshold: {const_line.value}",
+                        labelOpts={'position': 0.95, 'color': line_color}
+                    )
+                    widget.addItem(const_line_item)
+                    self._constant_line_items[plot.id].append(const_line_item)
+                    logger.info(f"  Added constant line at Y={const_line.value}")
+
+                    # Add to legend if label provided and legend exists
+                    if legend and const_line.label:
+                        # Create a dummy curve item for legend
+                        dummy_curve = widget.plot([0], [0], pen=pen, name=const_line.label)
+                        dummy_curve.hide()  # Hide the actual curve
+            else:
+                logger.info(f"No constant lines for plot {plot.id}")
 
             # Add value label using LabelItem which has fixed positioning
             value_label = pg.LabelItem(
@@ -489,6 +606,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 # Map signal to plot for fast lookup
                 self._signal_to_plot_id[curve_desc.signal_id] = plot.id
                 
+                # Initialize visibility tracking (all curves start visible)
+                self._curve_visibility[curve_desc.signal_id] = True
+
                 color = curve_desc.color or self._palette[(idx + curve_idx) % len(self._palette)]
                 
                 # PERFORMANCE CRITICAL: Optimize curve rendering (from old DAQ)
@@ -525,6 +645,12 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 h_line.setVisible(False)
                 widget.addItem(h_line)
                 self._crosshairs[plot.id]['h'][curve_desc.signal_id] = h_line
+
+            # Connect legend item clicks to track visibility
+            if legend:
+                legend.scene().sigMouseClicked.connect(
+                    lambda evt, pid=plot.id: self._on_legend_click(pid, evt)
+                )
 
             grid.addWidget(widget, row, col)
             col += 1

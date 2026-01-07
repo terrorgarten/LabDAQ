@@ -20,7 +20,7 @@ from src.core.models import SampleBatch
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
-from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, CurveDescriptor, UiApp
+from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, CurveDescriptor, ConstantLine, UiApp
 
 logger = logging.getLogger(__name__)
 
@@ -312,6 +312,18 @@ class PyQtGraphSink(BaseSink):
     def _build_plots(self) -> Iterable[PlotDescriptor]:
         if self._config.plots:
             for idx, plot_cfg in enumerate(self._config.plots):
+                # Convert constant_lines from config to ConstantLine objects
+                constant_lines = None
+                if hasattr(plot_cfg, 'constant_lines') and plot_cfg.constant_lines:
+                    constant_lines = [
+                        ConstantLine(
+                            value=cl.get('value') if isinstance(cl, dict) else getattr(cl, 'value', 0.0),
+                            label=cl.get('label') if isinstance(cl, dict) else getattr(cl, 'label', None),
+                            color=cl.get('color') if isinstance(cl, dict) else getattr(cl, 'color', None),
+                            style=cl.get('style', 'solid') if isinstance(cl, dict) else getattr(cl, 'style', 'solid')
+                        ) for cl in plot_cfg.constant_lines
+                    ]
+
                 yield PlotDescriptor(
                     id=f"plot_{idx}",
                     title=plot_cfg.title,
@@ -326,6 +338,7 @@ class PyQtGraphSink(BaseSink):
                     y_max=plot_cfg.y_max,
                     x_axis_label=plot_cfg.x_axis_label,
                     y_axis_label=plot_cfg.y_axis_label,
+                    constant_lines=constant_lines
                 )
         else:
             # Default: one plot per signal
