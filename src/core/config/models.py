@@ -78,6 +78,14 @@ class UiCurveConfig(BaseModel):
     color: str | None = None
 
 
+class ConstantLineConfig(BaseModel):
+    """Configuration for a constant threshold line on a plot."""
+    value: float
+    label: str | None = None
+    color: str | None = None
+    style: str = "solid"  # "solid", "dash", "dot"
+
+
 class UiPlotConfig(BaseModel):
     title: str | None = None
     curves: list[UiCurveConfig] = Field(default_factory=list)
@@ -85,6 +93,7 @@ class UiPlotConfig(BaseModel):
     y_max: float | None = None
     x_axis_label: str | None = None
     y_axis_label: str | None = None
+    constant_lines: list[ConstantLineConfig] | None = None  # NEW: Threshold lines
 
 
 class PlotGroupConfig(BaseModel):
