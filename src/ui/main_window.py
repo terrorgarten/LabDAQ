@@ -23,8 +23,8 @@ from src.ui.theme import apply_modern_theme, configure_table_modern
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.1"
-RELEASE_DATE = "12 December 2025"
+VERSION = "v0.2"
+RELEASE_DATE = "6 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
 DESCRIPTION = "Data acquisition system for EP Magnet R&D team at CERN"
