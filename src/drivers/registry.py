@@ -143,3 +143,5 @@ def _ensure_default_drivers() -> None:
         from . import dmm6500  # noqa: F401
     if "src.drivers.dmm7510" not in modules:
         from . import dmm7510  # noqa: F401
+    if "src.drivers.lakeshore218" not in modules:
+        from . import lakeshore218  # noqa: F401

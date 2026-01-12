@@ -290,13 +290,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _setup_logging(self):
         handler = LogHandler(self.log_signal)
-        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+        handler.setLevel(logging.INFO)
+        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s',
+                                     datefmt='%H:%M:%S')
         handler.setFormatter(formatter)
-        logging.getLogger().addHandler(handler)
+
+        root_logger = logging.getLogger()
+        if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+            root_logger.setLevel(logging.INFO)
+
+        root_logger.addHandler(handler)
         self.log_signal.connect(self.append_log)
 
     def append_log(self, msg):
         self.log_view.append(msg)
+        # Auto-scroll to bottom to show latest logs
+        scrollbar = self.log_view.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
 
     def scan_devices(self):
         self.status_bar.showMessage("Scanning devices...")

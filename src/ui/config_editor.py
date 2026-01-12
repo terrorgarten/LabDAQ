@@ -59,6 +59,16 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         layout.addRow("Mode:", self.mode_combo)
 
+        # Sensor Type (Lake Shore)
+        self.sensor_type_label = QtWidgets.QLabel("Sensor Type:")
+        self.sensor_type_combo = QtWidgets.QComboBox()
+        layout.addRow(self.sensor_type_label, self.sensor_type_combo)
+
+        # Units (Lake Shore)
+        self.units_label = QtWidgets.QLabel("Units:")
+        self.units_combo = QtWidgets.QComboBox()
+        layout.addRow(self.units_label, self.units_combo)
+
         # Range Selection
         self.range_combo = QtWidgets.QComboBox()
         layout.addRow("Range:", self.range_combo)
@@ -115,6 +125,24 @@ class SignalConfigDialog(QtWidgets.QDialog):
         for name, scpi in modes.items():
             self.mode_combo.addItem(name, scpi)
         
+        # Update Sensor Types (Lake Shore)
+        sensor_types = caps.get("sensor_types", [])
+        has_sensors = len(sensor_types) > 0
+        self.sensor_type_label.setVisible(has_sensors)
+        self.sensor_type_combo.setVisible(has_sensors)
+        self.sensor_type_combo.clear()
+        if has_sensors:
+            self.sensor_type_combo.addItems(sensor_types)
+
+        # Update Units (Lake Shore)
+        units = caps.get("units", [])
+        has_units = len(units) > 0
+        self.units_label.setVisible(has_units)
+        self.units_combo.setVisible(has_units)
+        self.units_combo.clear()
+        if has_units:
+            self.units_combo.addItems(units)
+
         # Update NPLC
         self.nplc_combo.clear()
         nplcs = caps.get("nplc", [])
@@ -129,6 +157,12 @@ class SignalConfigDialog(QtWidgets.QDialog):
         if "mode" in defaults:
             idx = self.mode_combo.findText(defaults["mode"])
             if idx >= 0: self.mode_combo.setCurrentIndex(idx)
+        if "sensor_type" in defaults:
+            idx = self.sensor_type_combo.findText(defaults["sensor_type"])
+            if idx >= 0: self.sensor_type_combo.setCurrentIndex(idx)
+        if "units" in defaults:
+            idx = self.units_combo.findText(defaults["units"])
+            if idx >= 0: self.units_combo.setCurrentIndex(idx)
 
         self._on_mode_changed()
 
@@ -173,20 +207,39 @@ class SignalConfigDialog(QtWidgets.QDialog):
             idx = self.nplc_combo.findText(str(opts["nplc"]))
             if idx >= 0: self.nplc_combo.setCurrentIndex(idx)
 
+        if "sensor_type" in opts:
+            idx = self.sensor_type_combo.findText(opts["sensor_type"])
+            if idx >= 0: self.sensor_type_combo.setCurrentIndex(idx)
+
+        if "units" in opts:
+            idx = self.units_combo.findText(opts["units"])
+            if idx >= 0: self.units_combo.setCurrentIndex(idx)
+
     def get_config(self) -> Dict[str, Any]:
+        options = {
+            "nplc": float(self.nplc_combo.currentText()) if self.nplc_combo.currentText() else 1.0,
+        }
+
+        # Add sensor/units if visible
+        if self.sensor_type_combo.isVisible() and self.sensor_type_combo.currentText():
+            options["sensor_type"] = self.sensor_type_combo.currentText()
+
+        if self.units_combo.isVisible() and self.units_combo.currentText():
+            options["units"] = self.units_combo.currentText()
+
+        if self.mode_combo.currentData():
+             options["mode"] = self.mode_combo.currentData()
+
         return {
             "id": self.id_edit.text(),
             "device": self.device_combo.currentData(),
             "channel": self.channel_combo.currentText(),
-            "unit": "", # TODO: Infer unit from mode
+            "unit": self.units_combo.currentText() if self.units_combo.isVisible() else "",
             "read": {
                 "mode": "single", # Simplified for now
                 "rate_hz": self.rate_spin.value(),
                 "batch_size": 1,
-                "options": {
-                    "nplc": float(self.nplc_combo.currentText()) if self.nplc_combo.currentText() else 1.0,
-                    # "range": ... 
-                }
+                "options": options
             },
             "plugins": []
         }
@@ -1025,16 +1078,9 @@ class CsvConfigWidget(QtWidgets.QWidget):
 
     def _setup_ui(self):
         layout = QtWidgets.QFormLayout(self)
-        
-        # Add help text at the top
-        help_label = create_help_label(
-            "Configure CSV data logging. All signals are saved to a single wide-format CSV file. "
-            "Enable auto-timestamp to automatically add acquisition start time to filenames."
-        )
-        layout.addRow(help_label)
 
         self.enabled_cb = QtWidgets.QCheckBox("Enable CSV Logging")
-        self.enabled_cb.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
+        self.enabled_cb.setStyleSheet("QCheckBox { background: transparent; }")
         self.enabled_cb.setChecked(self.config.get("enabled", True))
         layout.addRow("", self.enabled_cb)
         
@@ -1055,15 +1101,20 @@ class CsvConfigWidget(QtWidgets.QWidget):
         # Auto-timestamp checkbox
         self.auto_timestamp_cb = QtWidgets.QCheckBox("Auto-add timestamp prefix at acquisition start")
         self.auto_timestamp_cb.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
-        self.auto_timestamp_cb.setChecked(self.config.get("auto_timestamp", False))
+        self.auto_timestamp_cb.setChecked(self.config.get("auto_timestamp", True))
         self.auto_timestamp_cb.setToolTip(
             "When enabled, timestamp (YYYY-MM-DD_HH-MM-SS) will be automatically\n"
             "added as prefix to the filename when starting acquisition"
         )
         layout.addRow("", self.auto_timestamp_cb)
 
-        # Note: flush_every is now automatically optimized based on signal count and rate
-        # No user configuration needed!
+        # Help label on the bottom
+        help_label = create_help_label(
+            "Configure CSV data logging. All signals are saved to a single wide-format CSV file. "
+            "Enable auto-timestamp to automatically add acquisition start time to filenames."
+        )
+        layout.addRow(help_label)
+
 
     def _open_data_folder(self):
         """Open the data folder in file explorer."""
@@ -1145,12 +1196,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         dev_layout.setSpacing(12)
         dev_layout.setContentsMargins(12, 12, 12, 12)
 
-        dev_help = create_help_label(
-            "Configure your measurement devices (DMMs, DAQs, etc.). "
-            "Use 'Scan for Devices' to automatically detect VISA resources, or add manually."
-        )
-        dev_layout.addWidget(dev_help)
-
         self.device_table = QtWidgets.QTableWidget()
         self.device_table.setColumnCount(3)
         self.device_table.setHorizontalHeaderLabels(["ID", "Resource", "Driver"])
@@ -1184,6 +1229,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         
         dev_layout.addLayout(dev_btns)
         
+        # Help text at bottom
+        dev_help = create_help_label(
+            "Configure your measurement devices (DMMs, DAQs, etc.). "
+            "Use 'Scan for Devices' to automatically detect VISA resources, or add manually."
+        )
+        dev_layout.addWidget(dev_help)
+
         self.tabs.addTab(dev_tab, "Devices")
 
         # --- Signals Tab ---
@@ -1192,11 +1244,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         sig_layout.setSpacing(12)
         sig_layout.setContentsMargins(12, 12, 12, 12)
 
-        sig_help = create_help_label(
-            "Define measurement signals by selecting device channels and configuring measurement parameters. "
-            "Use 'Add All Channels' to quickly add all available channels from your devices."
-        )
-        sig_layout.addWidget(sig_help)
+        # --- Signals Tab ---
+        sig_tab = QtWidgets.QWidget()
+        sig_layout = QtWidgets.QVBoxLayout(sig_tab)
+        sig_layout.setSpacing(12)
+        sig_layout.setContentsMargins(12, 12, 12, 12)
 
         self.signal_table = QtWidgets.QTableWidget()
         self.signal_table.setColumnCount(5)
@@ -1231,6 +1283,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         
         sig_layout.addLayout(sig_btns)
         
+        # Help text at bottom
+        sig_help = create_help_label(
+            "Define measurement signals by selecting device channels and configuring measurement parameters. "
+            "Use 'Add All Channels' to quickly add all available channels from your devices."
+        )
+        sig_layout.addWidget(sig_help)
+
         self.tabs.addTab(sig_tab, "Signals")
 
         # --- Plugins Tab ---
@@ -1238,12 +1297,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plugin_layout = QtWidgets.QVBoxLayout(plugin_tab)
         plugin_layout.setSpacing(12)
         plugin_layout.setContentsMargins(12, 12, 12, 12)
-
-        plugin_help = create_help_label(
-            "Add data processing plugins to create derived signals (e.g., multiply voltage × current to get power). "
-            "Plugin outputs can be used in plots just like regular signals."
-        )
-        plugin_layout.addWidget(plugin_help)
 
         self.plugin_table = QtWidgets.QTableWidget()
         self.plugin_table.setColumnCount(3)
@@ -1272,6 +1325,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plugin_btns.addWidget(self.btn_remove_plugin)
         plugin_layout.addLayout(plugin_btns)
         
+        # Help text at bottom
+        plugin_help = create_help_label(
+            "Add data processing plugins to create derived signals (e.g., multiply voltage × current to get power). "
+            "Plugin outputs can be used in plots just like regular signals."
+        )
+        plugin_layout.addWidget(plugin_help)
+
         self.tabs.addTab(plugin_tab, "Plugins")
 
         # --- Plots Tab ---
@@ -1279,30 +1339,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plot_layout = QtWidgets.QVBoxLayout(plot_tab)
         plot_layout.setSpacing(12)
         plot_layout.setContentsMargins(12, 12, 12, 12)
-
-        plot_help = create_help_label(
-            "Configure plots for real-time data visualization. Each plot can display multiple signals as curves. "
-            "Use 'Auto-Generate Plots' to create a plot for each signal automatically."
-        )
-        plot_layout.addWidget(plot_help)
-
-        # Global UI Settings
-        ui_settings_group = QtWidgets.QGroupBox("Global UI Settings")
-        ui_settings_layout = QtWidgets.QFormLayout(ui_settings_group)
-        
-        self.window_seconds_spin = QtWidgets.QSpinBox()
-        self.window_seconds_spin.setRange(10, 3600)
-        self.window_seconds_spin.setValue(60)
-        self.window_seconds_spin.setSuffix(" s")
-        ui_settings_layout.addRow("Window Size:", self.window_seconds_spin)
-        
-        self.refresh_hz_spin = QtWidgets.QSpinBox()
-        self.refresh_hz_spin.setRange(1, 60)
-        self.refresh_hz_spin.setValue(30)
-        self.refresh_hz_spin.setSuffix(" Hz")
-        ui_settings_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
-        
-        plot_layout.addWidget(ui_settings_group)
         
         self.plot_table = QtWidgets.QTableWidget()
         self.plot_table.setColumnCount(3)
@@ -1335,7 +1371,32 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plot_btns.addWidget(self.btn_auto_plot)
         
         plot_layout.addLayout(plot_btns)
+
+        # Global UI Settings
+        ui_settings_group = QtWidgets.QGroupBox("Global UI Settings")
+        ui_settings_layout = QtWidgets.QFormLayout(ui_settings_group)
+
+        self.window_seconds_spin = QtWidgets.QSpinBox()
+        self.window_seconds_spin.setRange(10, 3600)
+        self.window_seconds_spin.setValue(60)
+        self.window_seconds_spin.setSuffix(" s")
+        ui_settings_layout.addRow("Window Size:", self.window_seconds_spin)
+
+        self.refresh_hz_spin = QtWidgets.QSpinBox()
+        self.refresh_hz_spin.setRange(1, 60)
+        self.refresh_hz_spin.setValue(30)
+        self.refresh_hz_spin.setSuffix(" Hz")
+        ui_settings_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
+
+        plot_layout.addWidget(ui_settings_group)
         
+        # Help text at bottom
+        plot_help = create_help_label(
+            "Configure plots for real-time data visualization. Each plot can display multiple signals as curves. "
+            "Use 'Auto-Generate Plots' to create a plot for each signal automatically."
+        )
+        plot_layout.addWidget(plot_help)
+
         self.tabs.addTab(plot_tab, "Plots")
 
         # --- Plot Groups Tab ---
@@ -1343,12 +1404,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         groups_layout = QtWidgets.QVBoxLayout(groups_tab)
         groups_layout.setSpacing(12)
         groups_layout.setContentsMargins(12, 12, 12, 12)
-
-        info_label = create_help_label(
-            "Plot Groups allow you to organize plots into separate UI windows, "
-            "each running in its own process for better performance."
-        )
-        groups_layout.addWidget(info_label)
 
         self.groups_table = QtWidgets.QTableWidget()
         self.groups_table.setColumnCount(4)
@@ -1387,6 +1442,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         groups_btns.addWidget(self.btn_single_group)
 
         groups_layout.addLayout(groups_btns)
+
+        # Help text at bottom
+        info_label = create_help_label(
+            "Plot Groups allow you to organize plots into separate UI windows, "
+            "each running in its own process for better performance."
+        )
+        groups_layout.addWidget(info_label)
 
         self.tabs.addTab(groups_tab, "Groups")
 
