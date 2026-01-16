@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import logging
 import time
+import re
+import webbrowser
 from typing import Any, Dict, List
 
 import numpy as np
@@ -19,12 +21,99 @@ from src.ui.theme import configure_table_modern
 logger = logging.getLogger(__name__)
 
 
+def format_number_with_spaces(value: Any) -> str:
+    """
+    Format a number with space separation for thousands and decimals.
+    e.g. 1000.0005 -> 1 000.000 5
+    """
+    if isinstance(value, str):
+        if not value.replace(".", "").replace("-", "").isdigit():
+            return value
+        try:
+            value = float(value)
+        except ValueError:
+            return value
+
+    if isinstance(value, (int, float)):
+        # Split into integer and decimal parts
+        s = f"{value:.10f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
+        if "." in s:
+            parts = s.split(".")
+            int_part = parts[0]
+            dec_part = parts[1]
+
+            # Format integer part
+            int_fmt = f"{int(int_part):,}".replace(",", " ")
+
+            # Format decimal part (groups of 3)
+            dec_fmt = ""
+            for i in range(0, len(dec_part), 3):
+                chunk = dec_part[i:i+3]
+                dec_fmt += chunk + " "
+            dec_fmt = dec_fmt.strip()
+
+            return f"{int_fmt}.{dec_fmt}"
+        else:
+            return f"{int(value):,}".replace(",", " ")
+
+    return str(value)
+
+
+class FormattedSpinBox(QtWidgets.QSpinBox):
+    """SpinBox with space-separated thousands."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setGroupSeparatorShown(True)
+
+    def textFromValue(self, value):
+        return format_number_with_spaces(value)
+
+    def valueFromText(self, text):
+        clean = text.replace(" ", "").replace(",", "")
+        try:
+            return int(clean)
+        except ValueError:
+            return 0
+
+
+class FormattedDoubleSpinBox(QtWidgets.QDoubleSpinBox):
+    """DoubleSpinBox with space-separated thousands."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setGroupSeparatorShown(True)
+
+    def textFromValue(self, value):
+        return format_number_with_spaces(value)
+
+    def valueFromText(self, text):
+        clean = text.replace(" ", "").replace(",", "")
+        try:
+            return float(clean)
+        except ValueError:
+            return 0.0
+
+
 class SignalConfigDialog(QtWidgets.QDialog):
+    """
+    Dialog for configuring measurement signals.
+
+    Automatically shows/hides fields based on device capabilities:
+    - DMM devices: Shows Mode, Range, NPLC
+    - LakeShore devices: Shows Readout, Sensor Type, Units
+    - All devices: Shows Channel, Rate
+
+    This ensures clean UX where only relevant options appear for each device type.
+    """
     def __init__(self, devices: List[Dict[str, Any]], parent=None, signal_data=None):
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.devices = devices
         self.signal_data = signal_data or {}
+
+        logger.debug(f"SignalConfigDialog __init__ with {len(devices)} devices")
+        for dev in devices:
+            logger.debug(f"  Device: id={dev.get('id')}, driver={dev.get('driver')}")
+
         self.setWindowTitle("Configure Signal")
         self.resize(500, 400)
         self._setup_ui()
@@ -40,47 +129,66 @@ class SignalConfigDialog(QtWidgets.QDialog):
         # Signal ID
         self.id_edit = QtWidgets.QLineEdit()
         self.id_edit.setPlaceholderText("e.g. voltage_monitor")
+        self.id_edit.setToolTip("Unique identifier for this signal (alphanumeric, no spaces). Used in plots/data.")
         layout.addRow("Signal ID:", self.id_edit)
 
         # Device Selection
         self.device_combo = QtWidgets.QComboBox()
+        self.device_combo.setToolTip("Select the physical instrument for this measurement.")
         for dev in self.devices:
             driver = dev.get('driver', 'unknown')
             self.device_combo.addItem(f"{dev['id']} ({driver})", dev['id'])
+        # Use currentIndexChanged instead of currentTextChanged for more reliable triggering
         self.device_combo.currentIndexChanged.connect(self._on_device_changed)
         layout.addRow("Device:", self.device_combo)
 
         # Channel Selection
         self.channel_combo = QtWidgets.QComboBox()
+        self.channel_combo.setToolTip("Physical input channel on the selected device.")
         layout.addRow("Channel:", self.channel_combo)
 
         # Mode Selection
+        self.mode_label = QtWidgets.QLabel("Mode:")
         self.mode_combo = QtWidgets.QComboBox()
+        self.mode_combo.setToolTip("Measurement function/mode (e.g. DC Voltage, Resistance).")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        layout.addRow("Mode:", self.mode_combo)
+        layout.addRow(self.mode_label, self.mode_combo)
+
+        # Readout (New)
+        self.readout_label = QtWidgets.QLabel("Readout:")
+        self.readout_combo = QtWidgets.QComboBox()
+        self.readout_combo.setToolTip("Semantic readout type (e.g. Temperature (K), Sensor Units).")
+        layout.addRow(self.readout_label, self.readout_combo)
 
         # Sensor Type (Lake Shore)
         self.sensor_type_label = QtWidgets.QLabel("Sensor Type:")
         self.sensor_type_combo = QtWidgets.QComboBox()
+        self.sensor_type_combo.setToolTip("Type of sensor connected (e.g. Diode, RTD). Important for accurate conversion.")
         layout.addRow(self.sensor_type_label, self.sensor_type_combo)
 
         # Units (Lake Shore)
         self.units_label = QtWidgets.QLabel("Units:")
         self.units_combo = QtWidgets.QComboBox()
+        self.units_combo.setToolTip("Engineering units for the readout (e.g. Kelvin, Celsius).")
         layout.addRow(self.units_label, self.units_combo)
 
         # Range Selection
+        self.range_label = QtWidgets.QLabel("Range:")
         self.range_combo = QtWidgets.QComboBox()
-        layout.addRow("Range:", self.range_combo)
+        self.range_combo.setToolTip("Measurement range. 'AUTO' selects valid range dynamically but is slower.")
+        layout.addRow(self.range_label, self.range_combo)
 
         # NPLC Selection
+        self.nplc_label = QtWidgets.QLabel("NPLC:")
         self.nplc_combo = QtWidgets.QComboBox()
-        layout.addRow("NPLC:", self.nplc_combo)
+        self.nplc_combo.setToolTip("Integration time in Power Line Cycles. Higher values (1-10) reduce noise; lower values (<1) are faster.")
+        layout.addRow(self.nplc_label, self.nplc_combo)
 
         # Rate
-        self.rate_spin = QtWidgets.QDoubleSpinBox()
+        self.rate_spin = FormattedDoubleSpinBox()
         self.rate_spin.setRange(0.001, 100000.0)
         self.rate_spin.setValue(1.0)
+        self.rate_spin.setToolTip("Desired sampling rate in Hz. Actual rate depends on hardware limits.")
         layout.addRow("Rate (Hz):", self.rate_spin)
 
         # Buttons
@@ -97,140 +205,397 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
     def _get_current_driver_caps(self) -> Dict[str, Any]:
         dev_id = self.device_combo.currentData()
+        logger.debug(f"_get_current_driver_caps: current device ID = {dev_id}")
+        logger.debug(f"_get_current_driver_caps: available devices = {[d.get('id') for d in self.devices]}")
+
         for dev in self.devices:
             if dev['id'] == dev_id:
                 driver_name = dev['driver']
+                logger.debug(f"Found device {dev_id}, driver = {driver_name}")
                 try:
                     cls = get_driver_class(driver_name)
                     if cls is None:
                         logger.error(f"Driver class not found for '{driver_name}'")
                         return {}
-                    return cls.get_capabilities()
+                    caps = cls.get_capabilities()
+                    logger.debug(f"Driver capabilities: {list(caps.keys())}")
+                    return caps
                 except Exception as e:
                     logger.error(f"Error getting capabilities for {driver_name}: {e}", exc_info=True)
                     return {}
+
+        logger.error(f"Device {dev_id} not found in devices list!")
         return {}
 
     def _on_device_changed(self):
         caps = self._get_current_driver_caps()
-        
+        logger.debug(f"Device changed, capabilities: modes={len(caps.get('modes', {}))}, nplc={len(caps.get('nplc', []))}, ranges={len(caps.get('ranges', {}))}")
+
         # Update Channels
         self.channel_combo.clear()
         channels = caps.get("channels", [])
         self.channel_combo.addItems(channels)
 
         # Update Modes
+        self.mode_combo.blockSignals(True)
         self.mode_combo.clear()
         modes = caps.get("modes", {})
-        for name, scpi in modes.items():
-            self.mode_combo.addItem(name, scpi)
-        
-        # Update Sensor Types (Lake Shore)
-        sensor_types = caps.get("sensor_types", [])
-        has_sensors = len(sensor_types) > 0
-        self.sensor_type_label.setVisible(has_sensors)
-        self.sensor_type_combo.setVisible(has_sensors)
-        self.sensor_type_combo.clear()
-        if has_sensors:
-            self.sensor_type_combo.addItems(sensor_types)
+        has_modes = len(modes) > 0
+        logger.debug(f"Setting mode visibility to: {has_modes}")
+        self.mode_label.setVisible(has_modes)
+        self.mode_combo.setVisible(has_modes)
 
-        # Update Units (Lake Shore)
+        if has_modes:
+            self.mode_combo.setEnabled(True)
+            for name, scpi in modes.items():
+                self.mode_combo.addItem(name, scpi)
+        else:
+            self.mode_combo.addItem("Default")
+            self.mode_combo.setEnabled(False)
+        self.mode_combo.blockSignals(False)
+
+        # Update Sensor Types (Lake Shore)
+        # Update Readouts (New) and Units (Legacy)
+
+        # Populate Readout Combo
+        readouts = caps.get("readouts", [])
+        readout_map = caps.get("readout_map", {})
+
+        has_readouts = len(readouts) > 0
+        self.readout_label.setVisible(has_readouts)
+        self.readout_combo.setVisible(has_readouts)
+        self.readout_combo.clear()
+
+        if has_readouts:
+            for r in readouts:
+                display_name = readout_map.get(r, r)
+                self.readout_combo.addItem(display_name, r)
+
+        # Legacy Units Combo
         units = caps.get("units", [])
-        has_units = len(units) > 0
+        # Only show units if readouts are missing OR if driver relies on 'units' but not 'readouts'
+        # (Latter case covered by readouts above if driver is updated)
+        # We assume if 'readouts' is present, we prefer it.
+        # However, for backward compat with drivers that only have 'units', show units.
+
+        has_units = len(units) > 0 and not has_readouts
         self.units_label.setVisible(has_units)
         self.units_combo.setVisible(has_units)
         self.units_combo.clear()
         if has_units:
-            self.units_combo.addItems(units)
+            for u in units:
+                display_name = readout_map.get(u, u)
+                self.units_combo.addItem(display_name, u)
+
+        # Determine if we should show sensor type based on device options
+        # If device has 'group_a_sensor' etc, we might want to check
+        # But for now, let's just use caps. 'Lakeshore' usually has sensor_types
+        sensor_types = caps.get("sensor_types", [])
+        has_sensors = len(sensor_types) > 0
+
+        # Check if this device has constrained sensor types via device options
+        # We need access to the current device config to know if options are set
+        current_dev_conf = next((d for d in self.devices if d['id'] == self.device_combo.currentData()), None)
+        is_constrained = False
+        constrained_type = None
+
+        if current_dev_conf and "lakeshore218" in current_dev_conf.get("driver", ""):
+            # Simple check for now. Ideally we map channels to groups
+            # Group A: 1-4, Group B: 5-8
+            try:
+                txt = self.channel_combo.currentText()
+                if txt and (txt.startswith("A") or txt.startswith("B")):
+                    ch_num = int(txt[1:])
+                else:
+                    ch_num = int(txt)
+
+                opts = current_dev_conf.get("options", {})
+                if 1 <= ch_num <= 4 and "group_a_sensor" in opts:
+                    constrained_type = opts["group_a_sensor"]
+                    is_constrained = True
+                elif 5 <= ch_num <= 8 and "group_b_sensor" in opts:
+                    constrained_type = opts["group_b_sensor"]
+                    is_constrained = True
+            except ValueError:
+                pass
+
+        if is_constrained and constrained_type:
+             self.sensor_type_label.setVisible(True)
+             self.sensor_type_combo.setVisible(True)
+             self.sensor_type_combo.clear()
+             self.sensor_type_combo.addItem(f"{constrained_type} (Device Configured)")
+             self.sensor_type_combo.setEnabled(False)
+        else:
+            self.sensor_type_label.setVisible(has_sensors)
+            self.sensor_type_combo.setVisible(has_sensors)
+            self.sensor_type_combo.setEnabled(True)
+            self.sensor_type_combo.clear()
+            if has_sensors:
+                self.sensor_type_combo.addItems(sensor_types)
 
         # Update NPLC
         self.nplc_combo.clear()
         nplcs = caps.get("nplc", [])
-        for n in nplcs:
-            self.nplc_combo.addItem(str(n), n)
-            
-        # Set defaults
+        has_nplc = len(nplcs) > 0
+        self.nplc_label.setVisible(has_nplc)
+        self.nplc_combo.setVisible(has_nplc)
+
+        if has_nplc:
+            self.nplc_combo.setEnabled(True)
+            for n in nplcs:
+                # Format display text with spaces
+                display_text = format_number_with_spaces(n)
+                self.nplc_combo.addItem(display_text, n)
+        else:
+            self.nplc_combo.addItem("N/A")
+            self.nplc_combo.setEnabled(False)
+
+        # Update Range - note that ranges are mode-dependent for DMMs
+        ranges_map = caps.get("ranges", {})
+        has_ranges = len(ranges_map) > 0
+        self.range_label.setVisible(has_ranges)
+        self.range_combo.setVisible(has_ranges)
+
+        # Set defaults BEFORE calling _on_mode_changed
         defaults = caps.get("defaults", {})
-        if "nplc" in defaults:
-            idx = self.nplc_combo.findText(str(defaults["nplc"]))
-            if idx >= 0: self.nplc_combo.setCurrentIndex(idx)
-        if "mode" in defaults:
+        if "nplc" in defaults and has_nplc:
+            # Find by data first (the actual value)
+            idx = self.nplc_combo.findData(defaults["nplc"])
+            if idx >= 0:
+                self.nplc_combo.setCurrentIndex(idx)
+            else:
+                # Fallback to text match
+                formatted = format_number_with_spaces(defaults["nplc"])
+                idx = self.nplc_combo.findText(formatted)
+                if idx >= 0: self.nplc_combo.setCurrentIndex(idx)
+
+        if "mode" in defaults and has_modes:
             idx = self.mode_combo.findText(defaults["mode"])
             if idx >= 0: self.mode_combo.setCurrentIndex(idx)
-        if "sensor_type" in defaults:
+        if "sensor_type" in defaults and has_sensors:
             idx = self.sensor_type_combo.findText(defaults["sensor_type"])
             if idx >= 0: self.sensor_type_combo.setCurrentIndex(idx)
-        if "units" in defaults:
+        if "units" in defaults and has_units:
             idx = self.units_combo.findText(defaults["units"])
             if idx >= 0: self.units_combo.setCurrentIndex(idx)
 
+        # NOW call _on_mode_changed to populate ranges based on selected mode
         self._on_mode_changed()
 
     def _on_mode_changed(self):
         caps = self._get_current_driver_caps()
-        mode = self.mode_combo.currentText()
-        
+        # Use currentData (SCPI) if available, otherwise Text
+        mode_key = self.mode_combo.currentData() or self.mode_combo.currentText()
+
+        # Only update ranges if this device supports ranges
+        # Use not isHidden() because isVisible() returns False during init
+        if self.range_combo.isHidden():
+            return
+
         self.range_combo.clear()
         self.range_combo.addItem("AUTO")
         
         ranges_map = caps.get("ranges", {})
-        if mode in ranges_map:
-            self.range_combo.addItems(ranges_map[mode])
+        selected_ranges = []
+
+        if mode_key in ranges_map:
+            selected_ranges = ranges_map[mode_key]
+        # Also try friendly name just in case mapping differs
+        elif self.mode_combo.currentText() in ranges_map:
+             selected_ranges = ranges_map[self.mode_combo.currentText()]
+
+        for r in selected_ranges:
+            display_text = format_number_with_spaces(r)
+            self.range_combo.addItem(display_text, r)
+
+        # If driver has no ranges at all (e.g. LakeShore)
+        if not ranges_map:
+             self.range_combo.addItem("N/A")
+             self.range_combo.setEnabled(False)
+             return
+
+        self.range_combo.setEnabled(True)
 
     def _load_data(self):
         if not self.signal_data:
-            self._on_device_changed()
+            # For new signals, trigger device changed with first device
+            if self.device_combo.count() > 0:
+                self._on_device_changed()
             return
 
+        logger.debug(f"Loading signal data: {self.signal_data}")
+
         self.id_edit.setText(self.signal_data.get("id", ""))
-        
+
+        # Get saved options early so we can use them during device change
+        read_opts = self.signal_data.get("read", {})
+        opts = read_opts.get("options", {})
+        logger.debug(f"Signal options to restore: {opts}")
+
         dev_idx = self.device_combo.findData(self.signal_data.get("device"))
         if dev_idx >= 0:
+            # Block signals temporarily to avoid double-triggering
+            self.device_combo.blockSignals(True)
             self.device_combo.setCurrentIndex(dev_idx)
-            # Force update of dependent combos immediately
+            self.device_combo.blockSignals(False)
+            # Manually trigger the change to update UI
             self._on_device_changed()
-            
+        else:
+            # Device not found, trigger with current selection
+            logger.warning(f"Device {self.signal_data.get('device')} not found")
+            self._on_device_changed()
+
         ch_idx = self.channel_combo.findText(str(self.signal_data.get("channel")))
-        if ch_idx >= 0: self.channel_combo.setCurrentIndex(ch_idx)
-        
-        read_opts = self.signal_data.get("read", {})
-        
-        # Mode might be stored as SCPI or friendly name, we try to match friendly name first
-        # But here we just select by text if possible
-        # In a real app we'd map back and forth more carefully
-        
+        if ch_idx >= 0:
+            self.channel_combo.setCurrentIndex(ch_idx)
+
         if "rate_hz" in read_opts:
             self.rate_spin.setValue(float(read_opts["rate_hz"]))
-            
-        opts = read_opts.get("options", {})
-        if "nplc" in opts:
-            idx = self.nplc_combo.findText(str(opts["nplc"]))
-            if idx >= 0: self.nplc_combo.setCurrentIndex(idx)
 
-        if "sensor_type" in opts:
+        # Restore Measurement Mode (Function) - Block signals to avoid premature range update
+        # Use not isHidden() instead of isVisible() to work during initialization
+        if "mode" in opts and not self.mode_combo.isHidden():
+            saved_mode = opts["mode"]
+            self.mode_combo.blockSignals(True)
+            idx = self.mode_combo.findData(saved_mode)
+            if idx < 0:
+                idx = self.mode_combo.findText(saved_mode)
+            if idx >= 0:
+                self.mode_combo.setCurrentIndex(idx)
+                logger.debug(f"Restored mode to index {idx}: {saved_mode}")
+            else:
+                logger.warning(f"Could not find mode: {saved_mode}")
+            self.mode_combo.blockSignals(False)
+
+        # NOW trigger range update with correct mode selected
+        if not self.mode_combo.isHidden():
+            logger.debug(f"Triggering _on_mode_changed, current mode: {self.mode_combo.currentText()}")
+            self._on_mode_changed()
+            logger.debug(f"Range combo now has {self.range_combo.count()} items")
+
+        if "nplc" in opts and not self.nplc_combo.isHidden():
+            val = opts["nplc"]
+            idx = self.nplc_combo.findData(val)
+            if idx >= 0:
+                self.nplc_combo.setCurrentIndex(idx)
+            else:
+                text = format_number_with_spaces(val)
+                idx = self.nplc_combo.findText(text)
+                if idx >= 0: self.nplc_combo.setCurrentIndex(idx)
+
+        # Restore Range AFTER mode change populated the options
+        if "range" in opts and not self.range_combo.isHidden():
+            val = opts["range"]
+            idx = self.range_combo.findData(val)
+            if idx < 0:
+                # Try formatted text match
+                text = format_number_with_spaces(val) if val != "AUTO" else "AUTO"
+                idx = self.range_combo.findText(text)
+            if idx >= 0:
+                self.range_combo.setCurrentIndex(idx)
+                logger.debug(f"Restored range to index {idx}: {val}")
+            else:
+                logger.warning(f"Could not find range: {val}")
+
+        if "sensor_type" in opts and not self.sensor_type_combo.isHidden():
             idx = self.sensor_type_combo.findText(opts["sensor_type"])
             if idx >= 0: self.sensor_type_combo.setCurrentIndex(idx)
 
-        if "units" in opts:
+        if "units" in opts and not self.units_combo.isHidden():
             idx = self.units_combo.findText(opts["units"])
             if idx >= 0: self.units_combo.setCurrentIndex(idx)
 
+        if "readout" in opts and not self.readout_combo.isHidden():
+            # Try to match by data first (key), then by display text
+            idx = self.readout_combo.findData(opts["readout"])
+            if idx < 0:
+                idx = self.readout_combo.findText(opts["readout"])
+            if idx >= 0:
+                self.readout_combo.setCurrentIndex(idx)
+
     def get_config(self) -> Dict[str, Any]:
-        options = {
-            "nplc": float(self.nplc_combo.currentText()) if self.nplc_combo.currentText() else 1.0,
-        }
+        # Helper to get numeric value from combo data or fall back to text
+        def get_numeric_from_combo(combo: QtWidgets.QComboBox):
+            val = combo.currentData()
+            if val is not None:
+                return val
+            text = combo.currentText().replace(" ", "").replace(",", "")
+            try:
+                if "." in text:
+                    return float(text)
+                return int(text)
+            except ValueError:
+                return 1.0 # Default fallback
 
-        # Add sensor/units if visible
-        if self.sensor_type_combo.isVisible() and self.sensor_type_combo.currentText():
-            options["sensor_type"] = self.sensor_type_combo.currentText()
+        options = {}
 
-        if self.units_combo.isVisible() and self.units_combo.currentText():
-            options["units"] = self.units_combo.currentText()
+        # Log visibility status for debugging
+        # Use not isHidden() instead of isVisible() because exec_() returns after dialog is hidden
+        logger.debug(f"Combo NOT HIDDEN state - Mode: {not self.mode_combo.isHidden()}, Range: {not self.range_combo.isHidden()}, NPLC: {not self.nplc_combo.isHidden()}")
+        logger.debug(f"Combo enabled - Mode: {self.mode_combo.isEnabled()}, Range: {self.range_combo.isEnabled()}, NPLC: {self.nplc_combo.isEnabled()}")
 
-        if self.mode_combo.currentData():
-             options["mode"] = self.mode_combo.currentData()
+        # Only include NPLC if visible and enabled (DMM devices)
+        if not self.nplc_combo.isHidden() and self.nplc_combo.isEnabled():
+            nplc_val = get_numeric_from_combo(self.nplc_combo)
+            options["nplc"] = nplc_val
+            logger.debug(f"Saving NPLC: {nplc_val}")
+        else:
+            logger.debug(f"NOT saving NPLC - not hidden={not self.nplc_combo.isHidden()}, enabled={self.nplc_combo.isEnabled()}")
 
-        return {
+        # Only include Mode if visible and has actual data or text (DMM devices)
+        if not self.mode_combo.isHidden():
+            mode_data = self.mode_combo.currentData()
+            mode_text = self.mode_combo.currentText()
+            logger.debug(f"Mode combo - data={mode_data}, text={mode_text}")
+            if mode_data:
+                options["mode"] = mode_data
+                logger.debug(f"Saving mode (from data): {mode_data}")
+            elif mode_text and mode_text != "Default":
+                options["mode"] = mode_text
+                logger.debug(f"Saving mode (from text): {mode_text}")
+            else:
+                logger.debug(f"NOT saving mode - data is None and text is '{mode_text}'")
+        else:
+            logger.debug(f"Mode combo HIDDEN")
+
+        # Only include Range if visible and enabled (including AUTO)
+        if not self.range_combo.isHidden() and self.range_combo.isEnabled():
+            range_data = self.range_combo.currentData()
+            range_text = self.range_combo.currentText()
+            logger.debug(f"Range combo: data={range_data}, text={range_text}")
+
+            if range_text and range_text != "N/A":
+                if range_text == "AUTO":
+                    # Don't save AUTO as it's the default
+                    logger.debug("Range is AUTO, not saving")
+                    pass
+                elif range_data is not None:
+                    options["range"] = range_data
+                    logger.debug(f"Saving range: {range_data}")
+                else:
+                    # Try to parse text back to raw number
+                    clean = range_text.replace(" ", "").replace(",", "")
+                    try:
+                        parsed = float(clean) if "." in clean else int(clean)
+                        options["range"] = parsed
+                        logger.debug(f"Saving range (parsed from text): {parsed}")
+                    except ValueError:
+                        options["range"] = range_text
+                        logger.debug(f"Saving range (as string): {range_text}")
+
+        # Add readout if visible (LakeShore devices)
+        if not self.readout_combo.isHidden() and self.readout_combo.currentText():
+            options["readout"] = self.readout_combo.currentData() or self.readout_combo.currentText()
+
+        # Add sensor type if visible (LakeShore devices)
+        if not self.sensor_type_combo.isHidden() and self.sensor_type_combo.isEnabled() and self.sensor_type_combo.currentText():
+            options["sensor_type"] = self.sensor_type_combo.currentData() or self.sensor_type_combo.currentText()
+
+        # Add units if visible (legacy support)
+        if not self.units_combo.isHidden() and self.units_combo.currentText():
+            options["units"] = self.units_combo.currentData() or self.units_combo.currentText()
+
+        config = {
             "id": self.id_edit.text(),
             "device": self.device_combo.currentData(),
             "channel": self.channel_combo.currentText(),
@@ -243,6 +608,9 @@ class SignalConfigDialog(QtWidgets.QDialog):
             },
             "plugins": []
         }
+
+        logger.debug(f"get_config returning: {config}")
+        return config
 
 
 class DeviceConfigDialog(QtWidgets.QDialog):
@@ -261,27 +629,224 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         layout.setSpacing(10)
         
         self.id_edit = QtWidgets.QLineEdit()
+        self.id_edit.setPlaceholderText("e.g. my_multimeter")
+        self.id_edit.setToolTip("Unique name for this device used in configuration.")
         layout.addRow("Device ID:", self.id_edit)
         
         self.resource_edit = QtWidgets.QLineEdit()
+        self.resource_edit.setPlaceholderText("e.g. GPIB0::22::INSTR")
+        self.resource_edit.setToolTip("VISA resource address for connection (e.g. GPIB0::12::INSTR, TCPIP::...)")
         layout.addRow("VISA Resource:", self.resource_edit)
         
         self.driver_combo = QtWidgets.QComboBox()
+        self.driver_combo.setToolTip("Python driver that manages communication with this device.")
         # Populate with registered drivers
-        # We need to import list_registered_drivers but it might not be exposed directly
-        # Let's assume we can get it or hardcode for now, but better to use registry
         try:
             drivers = list_registered_drivers()
             self.driver_combo.addItems(sorted(drivers))
         except Exception:
             self.driver_combo.addItems(["daq6510", "dmm6500", "dmm7510", "mock_daq6510"])
-            
+
+        self.driver_combo.currentTextChanged.connect(self._on_driver_changed)
         layout.addRow("Driver:", self.driver_combo)
-        
+
+        # Container for dynamic options
+        self.options_group = QtWidgets.QGroupBox("Driver Options")
+        self.options_layout = QtWidgets.QFormLayout(self.options_group)
+        self.options_group.setVisible(False) # Hidden by default
+        layout.addRow(self.options_group)
+
+        # Store dynamic widgets to read values later
+        self._dynamic_widgets = {}
+
         btn_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        btn_box.accepted.connect(self.accept)
+        # Use custom validation slot
+        btn_box.accepted.connect(self.validate_and_accept)
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
+
+    def _on_driver_changed(self, driver_name: str):
+        self._clear_options_ui()
+        try:
+            cls = get_driver_class(driver_name)
+            if not cls:
+                self.options_group.setVisible(False)
+                return
+
+            caps = cls.get_capabilities()
+            schema = caps.get("device_schema")
+
+            if not schema:
+                schema = self._synthesize_schema_from_caps(caps)
+
+            if schema:
+                self._build_options_ui(schema)
+                self.options_group.setVisible(True)
+            else:
+                self.options_group.setVisible(False)
+
+        except Exception as e:
+            logger.error(f"Error loading driver options: {e}", exc_info=True)
+            self.options_group.setVisible(False)
+
+    def _synthesize_schema_from_caps(self, caps: Dict[str, Any]) -> Dict[str, Any]:
+        """Create a minimal schema from capabilities if explicit schema is missing."""
+        props = {}
+
+        # LS218 / Generic logic
+        if "read_strategies" in caps:
+            props["read_strategy"] = {
+                "title": "Read Strategy",
+                "type": "string",
+                "enum": caps["read_strategies"],
+                "default": caps.get("defaults", {}).get("read_strategy"),
+                "description": "Controls how readings are fetched: Auto chooses bulk reads when beneficial; Bulk reads all 8 inputs at once; Individual queries each channel separately."
+            }
+            props["bulk_threshold"] = {
+                "title": "Bulk Threshold",
+                "type": "integer",
+                "default": 10
+            }
+
+        if "curve_policies" in caps:
+            props["curve_policy"] = {
+                "title": "Curve Policy",
+                "type": "string",
+                "enum": caps["curve_policies"],
+                "description": "Controls device curve handling for temperature readouts (KRDG/CRDG): Ignore leaves curves unchanged; Verify warns on mismatch; Set writes configured curve numbers at start."
+            }
+
+        if "filter_policies" in caps:
+            props["filter_policy"] = {
+                "title": "Filter Policy",
+                "type": "string",
+                "enum": caps["filter_policies"],
+                "description": "Controls input digital filtering: Leave keeps instrument settings; Force Off disables filtering; Set applies configured filter parameters for active channels."
+            }
+
+        # Status polling - add if looks like LS218 or we have sensor types
+        if "sensor_types" in caps:
+             props["status_enabled"] = {
+                "title": "Enable Status Polling",
+                "type": "boolean",
+                "default": False,
+                "description": "When enabled, periodically queries input status (RDGST) and attaches flags (range/alarms) to each sample’s metadata."
+             }
+
+        # Group Sensor Types (LS218 specific heuristics based on driver name or caps)
+        if "sensor_types" in caps:
+            props["group_a_sensor"] = {
+                "title": "Group A Sensor (1-4)",
+                "type": "string",
+                "enum": caps["sensor_types"],
+                "description": "Select the sensor type for inputs 1–4. All channels in Group A must use the same type (hardware constraint)."
+            }
+            props["group_b_sensor"] = {
+                "title": "Group B Sensor (5-8)",
+                "type": "string",
+                "enum": caps["sensor_types"],
+                "description": "Select the sensor type for inputs 5–8. All channels in Group B must use the same type (hardware constraint)."
+            }
+
+        if not props:
+            return {}
+
+        return {
+            "type": "object",
+            "properties": props
+        }
+
+    def _clear_options_ui(self):
+        while self.options_layout.count():
+            item = self.options_layout.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+        self._dynamic_widgets = {}
+
+    def _build_options_ui(self, schema: Dict[str, Any]):
+        props = schema.get("properties", {})
+
+        for key, prop_def in props.items():
+            label_text = prop_def.get("title", key)
+            widget = None
+
+            prop_type = prop_def.get("type", "string")
+
+            if "enum" in prop_def:
+                widget = QtWidgets.QComboBox()
+                widget.addItems(prop_def["enum"])
+                default_val = prop_def.get("default")
+                if default_val:
+                    idx = widget.findText(str(default_val))
+                    if idx >= 0:
+                        widget.setCurrentIndex(idx)
+
+            elif prop_type == "boolean":
+                widget = QtWidgets.QCheckBox()
+                if prop_def.get("default") is True:
+                    widget.setChecked(True)
+
+            elif prop_type == "integer":
+                widget = QtWidgets.QSpinBox()
+                widget.setRange(-999999, 999999)
+                if "default" in prop_def:
+                    widget.setValue(prop_def["default"])
+
+            elif prop_type == "array":
+                 # Simple array of booleans (checkbox list)
+                 # Expects: items: { type: boolean, enum: [...] }
+                 items_def = prop_def.get("items", {})
+                 if items_def.get("type") == "boolean" and "enum" in items_def:
+                     # Create a container for checkboxes
+                     container = QtWidgets.QWidget()
+                     vlayout = QtWidgets.QVBoxLayout(container)
+                     vlayout.setContentsMargins(0,0,0,0)
+
+                     checks_group = []
+
+                     # 4 columns grid for checkboxes ? Or just wrapping flow?
+                     # Let's use FlowLayout or Grid
+                     grid = QtWidgets.QGridLayout()
+                     vlayout.addLayout(grid)
+
+                     enum_vals = items_def["enum"]
+                     cols = 4
+                     for i, val in enumerate(enum_vals):
+                         cb = QtWidgets.QCheckBox(str(val))
+                         grid.addWidget(cb, i // cols, i % cols)
+                         checks_group.append((val, cb))
+
+                     # We need to store this custom structure to read it back
+                     self._dynamic_widgets[key] = {"type": "checkbox_group", "widgets": checks_group}
+
+                     self.options_layout.addRow(label_text + ":", container)
+                     continue # Skip standard widget add
+
+            else:
+                # Default string
+                widget = QtWidgets.QLineEdit()
+                if "default" in prop_def:
+                    widget.setText(str(prop_def["default"]))
+
+            if widget:
+                # Create a label widget so we can set tooltip on it too
+                label_widget = QtWidgets.QLabel(label_text + ":")
+
+                if prop_def.get("description"):
+                    desc = prop_def["description"]
+                    widget.setToolTip(desc)
+                    label_widget.setToolTip(desc)
+
+                self.options_layout.addRow(label_widget, widget)
+                self._dynamic_widgets[key] = {"type": "standard", "widget": widget}
+
+    def validate_and_accept(self):
+        if not self.id_edit.text().strip():
+            QtWidgets.QMessageBox.warning(self, "Validation Error", "Device ID cannot be empty.")
+            return
+        self.accept()
+
 
     def _load_data(self):
         self.id_edit.setText(self.device_data.get("id", ""))
@@ -291,11 +856,54 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         if idx >= 0:
             self.driver_combo.setCurrentIndex(idx)
 
+        # After setting index, options should generate.
+        # Now fill them with saved data
+        options = self.device_data.get("options", {})
+        for key, value in options.items():
+            if key in self._dynamic_widgets:
+                entry = self._dynamic_widgets[key]
+                if entry["type"] == "standard":
+                    widget = entry["widget"]
+                    if isinstance(widget, QtWidgets.QComboBox):
+                        idx = widget.findText(str(value))
+                        if idx >= 0: widget.setCurrentIndex(idx)
+                    elif isinstance(widget, QtWidgets.QCheckBox):
+                        widget.setChecked(bool(value))
+                    elif isinstance(widget, QtWidgets.QLineEdit):
+                        widget.setText(str(value))
+                    elif isinstance(widget, QtWidgets.QSpinBox):
+                        widget.setValue(int(value))
+                elif entry["type"] == "checkbox_group":
+                    # value should be a list of selected items
+                    if isinstance(value, list):
+                        for val_name, cb in entry["widgets"]:
+                            cb.setChecked(val_name in value)
+
     def get_config(self) -> Dict[str, Any]:
+        options = {}
+        for key, entry in self._dynamic_widgets.items():
+            if entry["type"] == "standard":
+                widget = entry["widget"]
+                if isinstance(widget, QtWidgets.QComboBox):
+                    options[key] = widget.currentText()
+                elif isinstance(widget, QtWidgets.QCheckBox):
+                    options[key] = widget.isChecked()
+                elif isinstance(widget, QtWidgets.QLineEdit):
+                    options[key] = widget.text()
+                elif isinstance(widget, QtWidgets.QSpinBox):
+                    options[key] = widget.value()
+            elif entry["type"] == "checkbox_group":
+                selected = []
+                for val_name, cb in entry["widgets"]:
+                    if cb.isChecked():
+                        selected.append(val_name)
+                options[key] = selected
+
         return {
             "id": self.id_edit.text(),
             "resource": self.resource_edit.text(),
-            "driver": self.driver_combo.currentText()
+            "driver": self.driver_combo.currentText(),
+            "options": options
         }
 
 
@@ -315,34 +923,39 @@ class PlotConfigDialog(QtWidgets.QDialog):
         layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
 
         self.title_edit = QtWidgets.QLineEdit()
+        self.title_edit.setToolTip("Chart title displayed at the top.")
         layout.addRow("Plot Title:", self.title_edit)
 
         self.x_label_edit = QtWidgets.QLineEdit()
+        self.x_label_edit.setToolTip("Label for the horizontal axis.")
         layout.addRow("X Axis Label:", self.x_label_edit)
 
         self.y_label_edit = QtWidgets.QLineEdit()
+        self.y_label_edit.setToolTip("Label for the vertical axis.")
         layout.addRow("Y Axis Label:", self.y_label_edit)
 
-        self.y_min_spin = QtWidgets.QDoubleSpinBox()
+        self.y_min_spin = FormattedDoubleSpinBox()
         self.y_min_spin.setRange(-1e9, 1e9)
         self.y_min_spin.setValue(0)
         self.y_min_check = QtWidgets.QCheckBox("Enable Y Min")
         self.y_min_check.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
         self.y_min_check.toggled.connect(self.y_min_spin.setEnabled)
         self.y_min_spin.setEnabled(False)
-        
+        self.y_min_spin.setToolTip("Fixed minimum value for vertical axis. Uncheck to auto-scale.")
+
         y_min_layout = QtWidgets.QHBoxLayout()
         y_min_layout.addWidget(self.y_min_check)
         y_min_layout.addWidget(self.y_min_spin)
         layout.addRow("Y Min:", y_min_layout)
 
-        self.y_max_spin = QtWidgets.QDoubleSpinBox()
+        self.y_max_spin = FormattedDoubleSpinBox()
         self.y_max_spin.setRange(-1e9, 1e9)
         self.y_max_spin.setValue(10)
         self.y_max_check = QtWidgets.QCheckBox("Enable Y Max")
         self.y_max_check.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
         self.y_max_check.toggled.connect(self.y_max_spin.setEnabled)
         self.y_max_spin.setEnabled(False)
+        self.y_max_spin.setToolTip("Fixed maximum value for vertical axis. Uncheck to auto-scale.")
 
         y_max_layout = QtWidgets.QHBoxLayout()
         y_max_layout.addWidget(self.y_max_check)
@@ -766,13 +1379,13 @@ class PluginConfigDialog(QtWidgets.QDialog):
 
                 widget = None
                 if ptype == "float":
-                    widget = QtWidgets.QDoubleSpinBox()
+                    widget = FormattedDoubleSpinBox()
                     widget.setRange(-1e9, 1e9)
                     widget.setDecimals(9)
                     if default is not None:
                         widget.setValue(float(default))
                 elif ptype == "int":
-                    widget = QtWidgets.QSpinBox()
+                    widget = FormattedSpinBox()
                     widget.setRange(-1000000, 1000000)
                     if default is not None:
                         widget.setValue(int(default))
@@ -835,13 +1448,6 @@ class PluginConfigDialog(QtWidgets.QDialog):
 
         return {
             "id": self.id_edit.text() or f"plugin_{int(time.time())}",
-            "type": self.type_combo.currentText(),
-            "inputs": inputs,
-            "outputs": outputs,
-            "params": params
-        }
-
-        return {
             "type": self.type_combo.currentText(),
             "inputs": inputs,
             "outputs": outputs,
@@ -915,13 +1521,13 @@ class PlotGroupDialog(QtWidgets.QDialog):
         advanced_group = QtWidgets.QGroupBox("Advanced Settings (Optional Overrides)")
         advanced_layout = QtWidgets.QFormLayout(advanced_group)
 
-        self.refresh_hz_spin = QtWidgets.QDoubleSpinBox()
+        self.refresh_hz_spin = FormattedDoubleSpinBox()
         self.refresh_hz_spin.setRange(1, 120)
         self.refresh_hz_spin.setValue(30)
         self.refresh_hz_spin.setSuffix(" Hz")
         advanced_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
 
-        self.window_seconds_spin = QtWidgets.QSpinBox()
+        self.window_seconds_spin = FormattedSpinBox()
         self.window_seconds_spin.setRange(10, 3600)
         self.window_seconds_spin.setValue(60)
         self.window_seconds_spin.setSuffix(" s")
@@ -929,7 +1535,7 @@ class PlotGroupDialog(QtWidgets.QDialog):
 
         # Max Points with Auto option
         max_points_layout = QtWidgets.QHBoxLayout()
-        self.max_points_spin = QtWidgets.QSpinBox()
+        self.max_points_spin = FormattedSpinBox()
         self.max_points_spin.setRange(100, 100000)
         self.max_points_spin.setValue(2000)
         self.max_points_spin.setSpecialValueText("Auto")  # Show "Auto" when at minimum
@@ -945,7 +1551,7 @@ class PlotGroupDialog(QtWidgets.QDialog):
 
         # Queue Size with Auto option
         queue_size_layout = QtWidgets.QHBoxLayout()
-        self.queue_size_spin = QtWidgets.QSpinBox()
+        self.queue_size_spin = FormattedSpinBox()
         self.queue_size_spin.setRange(200, 50000)
         self.queue_size_spin.setValue(2000)
         self.queue_size_spin.setSpecialValueText("Auto")  # Show "Auto" when at minimum
@@ -1197,13 +1803,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         dev_layout.setContentsMargins(12, 12, 12, 12)
 
         self.device_table = QtWidgets.QTableWidget()
-        self.device_table.setColumnCount(3)
-        self.device_table.setHorizontalHeaderLabels(["ID", "Resource", "Driver"])
-        self.device_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.device_table.setColumnCount(4)
+        self.device_table.setHorizontalHeaderLabels(["ID", "Resource", "Driver", "Web IO"])
         self.device_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.device_table.doubleClicked.connect(self._edit_device)
         configure_table_modern(self.device_table)
+        self.device_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.device_table.horizontalHeader().setStretchLastSection(True)
         dev_layout.addWidget(self.device_table)
         
         dev_btns = QtWidgets.QHBoxLayout()
@@ -1244,20 +1851,15 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         sig_layout.setSpacing(12)
         sig_layout.setContentsMargins(12, 12, 12, 12)
 
-        # --- Signals Tab ---
-        sig_tab = QtWidgets.QWidget()
-        sig_layout = QtWidgets.QVBoxLayout(sig_tab)
-        sig_layout.setSpacing(12)
-        sig_layout.setContentsMargins(12, 12, 12, 12)
-
         self.signal_table = QtWidgets.QTableWidget()
-        self.signal_table.setColumnCount(5)
-        self.signal_table.setHorizontalHeaderLabels(["ID", "Device", "Channel", "Rate", "NPLC"])
-        self.signal_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.signal_table.setColumnCount(8)
+        self.signal_table.setHorizontalHeaderLabels(["ID", "Device", "Driver", "Channel", "Mode/Readout", "Range", "NPLC", "Rate (Hz)"])
         self.signal_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.signal_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.signal_table.doubleClicked.connect(self._edit_signal)
         configure_table_modern(self.signal_table)
+        self.signal_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.signal_table.horizontalHeader().setStretchLastSection(True)
         sig_layout.addWidget(self.signal_table)
         
         sig_btns = QtWidgets.QHBoxLayout()
@@ -1301,11 +1903,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plugin_table = QtWidgets.QTableWidget()
         self.plugin_table.setColumnCount(3)
         self.plugin_table.setHorizontalHeaderLabels(["Type", "Inputs", "Outputs"])
-        self.plugin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.plugin_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.plugin_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.plugin_table.doubleClicked.connect(self._edit_plugin)
         configure_table_modern(self.plugin_table)
+        self.plugin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.plugin_table.horizontalHeader().setStretchLastSection(True)
         plugin_layout.addWidget(self.plugin_table)
         
         plugin_btns = QtWidgets.QHBoxLayout()
@@ -1343,11 +1946,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plot_table = QtWidgets.QTableWidget()
         self.plot_table.setColumnCount(3)
         self.plot_table.setHorizontalHeaderLabels(["Title", "X Label", "Y Label"])
-        self.plot_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.plot_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.plot_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.plot_table.doubleClicked.connect(self._edit_plot)
         configure_table_modern(self.plot_table)
+        self.plot_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.plot_table.horizontalHeader().setStretchLastSection(True)
         plot_layout.addWidget(self.plot_table)
         
         plot_btns = QtWidgets.QHBoxLayout()
@@ -1376,13 +1980,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         ui_settings_group = QtWidgets.QGroupBox("Global UI Settings")
         ui_settings_layout = QtWidgets.QFormLayout(ui_settings_group)
 
-        self.window_seconds_spin = QtWidgets.QSpinBox()
+        self.window_seconds_spin = FormattedSpinBox()
         self.window_seconds_spin.setRange(10, 3600)
         self.window_seconds_spin.setValue(60)
         self.window_seconds_spin.setSuffix(" s")
         ui_settings_layout.addRow("Window Size:", self.window_seconds_spin)
 
-        self.refresh_hz_spin = QtWidgets.QSpinBox()
+        self.refresh_hz_spin = FormattedSpinBox()
         self.refresh_hz_spin.setRange(1, 60)
         self.refresh_hz_spin.setValue(30)
         self.refresh_hz_spin.setSuffix(" Hz")
@@ -1408,11 +2012,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.groups_table = QtWidgets.QTableWidget()
         self.groups_table.setColumnCount(4)
         self.groups_table.setHorizontalHeaderLabels(["ID", "Name", "Plots", "Enabled"])
-        self.groups_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.groups_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.groups_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.groups_table.doubleClicked.connect(self._edit_group)
         configure_table_modern(self.groups_table)
+        self.groups_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.groups_table.horizontalHeader().setStretchLastSection(True)
         groups_layout.addWidget(self.groups_table)
 
         groups_btns = QtWidgets.QHBoxLayout()
@@ -1482,8 +2087,31 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.device_table.setRowCount(len(self.devices))
         for i, dev in enumerate(self.devices):
             self.device_table.setItem(i, 0, QtWidgets.QTableWidgetItem(dev.get("id", "")))
-            self.device_table.setItem(i, 1, QtWidgets.QTableWidgetItem(dev.get("resource", "")))
+            resource = dev.get("resource", "")
+            self.device_table.setItem(i, 1, QtWidgets.QTableWidgetItem(resource))
             self.device_table.setItem(i, 2, QtWidgets.QTableWidgetItem(dev.get("driver", "")))
+
+            # Web IO Button
+            match = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", resource)
+            if match:
+                ip = match.group(1)
+                btn = QtWidgets.QPushButton("Open Web")
+                # Lambda capture for url
+                url = f"http://{ip}"
+                btn.clicked.connect(lambda checked, u=url: webbrowser.open(u))
+
+                # Center the button in cell
+                widget = QtWidgets.QWidget()
+                layout = QtWidgets.QHBoxLayout(widget)
+                layout.addWidget(btn)
+                layout.setAlignment(QtCore.Qt.AlignCenter)
+                layout.setContentsMargins(2, 2, 2, 2)
+                self.device_table.setCellWidget(i, 3, widget)
+            else:
+                # Clear previous widget if any, when reusing rows (though we setRowCount)
+                if self.device_table.cellWidget(i, 3):
+                    self.device_table.removeCellWidget(i, 3)
+                self.device_table.setItem(i, 3, QtWidgets.QTableWidgetItem(""))
 
     def _test_all_devices(self):
         if not self.devices:
@@ -1553,15 +2181,57 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _refresh_signal_table(self):
         self.signal_table.setRowCount(len(self.signals))
         for i, sig in enumerate(self.signals):
+            # Column 0: Signal ID
             self.signal_table.setItem(i, 0, QtWidgets.QTableWidgetItem(sig.get("id", "")))
-            self.signal_table.setItem(i, 1, QtWidgets.QTableWidgetItem(sig.get("device", "")))
-            self.signal_table.setItem(i, 2, QtWidgets.QTableWidgetItem(str(sig.get("channel", ""))))
-            
+
+            # Column 1: Device ID
+            device_id = sig.get("device", "")
+            self.signal_table.setItem(i, 1, QtWidgets.QTableWidgetItem(device_id))
+
+            # Column 2: Driver name
+            driver_name = ""
+            device = next((d for d in self.devices if d.get("id") == device_id), None)
+            if device:
+                driver_name = device.get("driver", "")
+            self.signal_table.setItem(i, 2, QtWidgets.QTableWidgetItem(driver_name))
+
+            # Column 3: Channel
+            self.signal_table.setItem(i, 3, QtWidgets.QTableWidgetItem(str(sig.get("channel", ""))))
+
             read = sig.get("read", {})
-            self.signal_table.setItem(i, 3, QtWidgets.QTableWidgetItem(str(read.get("rate_hz", ""))))
-            
             opts = read.get("options", {})
-            self.signal_table.setItem(i, 4, QtWidgets.QTableWidgetItem(str(opts.get("nplc", ""))))
+
+            # Column 4: Mode/Readout - show mode for DMM, readout for LakeShore, etc.
+            mode_or_readout = ""
+            if "mode" in opts:
+                mode_or_readout = str(opts.get("mode", ""))
+            elif "readout" in opts:
+                mode_or_readout = str(opts.get("readout", ""))
+            self.signal_table.setItem(i, 4, QtWidgets.QTableWidgetItem(mode_or_readout))
+
+            # Column 5: Range (only for devices that support it)
+            range_val = opts.get("range")
+            if range_val is not None and range_val != "":
+                range_text = format_number_with_spaces(range_val)
+            else:
+                range_text = ""
+            self.signal_table.setItem(i, 5, QtWidgets.QTableWidgetItem(range_text))
+
+            # Column 6: NPLC (only for devices that support it)
+            nplc = opts.get("nplc")
+            if nplc is not None and nplc != "":
+                nplc_text = format_number_with_spaces(nplc)
+            else:
+                nplc_text = ""
+            self.signal_table.setItem(i, 6, QtWidgets.QTableWidgetItem(nplc_text))
+
+            # Column 7: Rate
+            rate = read.get("rate_hz")
+            if rate is not None and rate != "":
+                rate_text = format_number_with_spaces(rate)
+            else:
+                rate_text = ""
+            self.signal_table.setItem(i, 7, QtWidgets.QTableWidgetItem(rate_text))
 
     def _refresh_plot_table(self):
         self.plot_table.setRowCount(len(self.plots))
@@ -1702,8 +2372,15 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                     for s in signals:
                         # Reconstruct ReadSettings
                         read_conf = s.get("read", {})
-                        opts = read_conf.get("options", {})
-                        settings[s["channel"]] = ReadSettings(
+                        # Fix: Deep copy and inject channel
+                        opts = copy.deepcopy(read_conf.get("options", {}))
+                        opts["channel"] = s["channel"]
+
+                        # Fix: Key by signal ID to avoid collision
+                        # But drivers expect channel ID as key!
+                        # We use channel ID, if multiple signals share channel, last one wins for test
+                        chan_id = str(s["channel"])
+                        settings[chan_id] = ReadSettings(
                             mode=ReadMode(read_conf.get("mode", "single")),
                             rate_hz=read_conf.get("rate_hz", 1.0),
                             batch_size=read_conf.get("batch_size", 1),
@@ -1764,16 +2441,35 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if row < 0: return
         
         sig = self.signals[row]
+        logger.debug(f"Editing signal: {sig.get('id')}, current config: {sig}")
         dlg = SignalConfigDialog(self.devices, self, sig)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.signals[row] = dlg.get_config()
+            new_config = dlg.get_config()
+            logger.debug(f"New config from dialog: {new_config}")
+            self.signals[row] = new_config
             self._refresh_signal_table()
             self.config_changed.emit()
+        else:
+            logger.debug("Signal edit cancelled")
+
+    def _cleanup_signal_references(self, signal_id: str):
+        """Remove references to a signal from plots and plugins."""
+        # Remove from plots curves
+        for plot in self.plots:
+            if "curves" in plot:
+                plot["curves"] = [c for c in plot["curves"] if c.get("signal_id") != signal_id]
+
+        # Remove from plugins inputs
+        for plugin in self.plugins:
+            if "inputs" in plugin:
+                plugin["inputs"] = [sid for sid in plugin.get("inputs", []) if sid != signal_id]
 
     def _remove_signal(self):
         row = self.signal_table.currentRow()
         if row >= 0:
+            sig_id = self.signals[row]['id']
             self.signals.pop(row)
+            self._cleanup_signal_references(sig_id)
             self._refresh_signal_table()
             self.config_changed.emit()
 
@@ -1809,6 +2505,46 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                         # Sanitize ID
                         sig_id = sig_id.replace(" ", "_").replace("-", "_").lower()
                         
+                        # Determine default options from capabilities - START EMPTY
+                        options = {}
+                        defaults = caps.get("defaults", {})
+                        modes = caps.get("modes", {})
+
+                        # Only add mode if device supports modes (DMMs)
+                        mode_val = None
+                        if "mode" in defaults:
+                            mode_val = defaults["mode"]
+                        elif modes:
+                            # Try to find voltage
+                            for name, code in modes.items():
+                                if "volt" in name.lower() or "volt" in str(code).lower():
+                                    mode_val = code
+                                    break
+                            if not mode_val:
+                                mode_val = next(iter(modes.values()))
+                        elif "dmm" in driver_name.lower() or "daq" in driver_name.lower():
+                            # Fallback for DMM-like instruments
+                            mode_val = "VOLT:DC"
+
+                        if mode_val:
+                            options["mode"] = mode_val
+
+                        # Only add range/nplc if device supports them (DMMs)
+                        if "range" in defaults:
+                            options["range"] = defaults["range"]
+                        if "nplc" in defaults:
+                            options["nplc"] = defaults["nplc"]
+                        elif len(caps.get("nplc", [])) > 0:
+                            # Device has NPLC capability but no default - use first value
+                            options["nplc"] = caps["nplc"][0]
+
+                        # Add readout if device supports it (LakeShore)
+                        if "readout" in defaults:
+                            options["readout"] = defaults["readout"]
+                        elif len(caps.get("readouts", [])) > 0:
+                            # Device has readouts but no default - use first value
+                            options["readout"] = caps["readouts"][0]
+
                         new_sig = {
                             "id": sig_id,
                             "device": dev["id"],
@@ -1818,10 +2554,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                                 "mode": "single",
                                 "rate_hz": 1.0,
                                 "batch_size": 1,
-                                "options": {
-                                    "nplc": 1.0,
-                                    "mode": "VOLT:DC" # Default to Voltage
-                                }
+                                "options": options
                             },
                             "plugins": []
                         }
@@ -1847,8 +2580,20 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         row = self.device_table.currentRow()
         if row >= 0:
             dev_id = self.devices[row]['id']
+
+            # Find signals to remove
+            removed_signal_ids = [s['id'] for s in self.signals if s['device'] == dev_id]
+
             # Remove associated signals
             self.signals = [s for s in self.signals if s['device'] != dev_id]
+
+            # Cleanup references
+            for sig_id in removed_signal_ids:
+                self._cleanup_signal_references(sig_id)
+
+            # Refresh plots table just in case (though visible columns don't show curves)
+            self._refresh_plot_table()
+
             self.devices.pop(row)
             self._refresh_device_table()
             self._refresh_signal_table()
@@ -2044,7 +2789,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 continue
 
             # Find device name
-            device = next((d for d in self.devices if d.get("id") == device_id), None)
+            device = next((d for d in self.devices if d["id"] == device_id), None)
             device_name = device_id.upper() if device else device_id
 
             # Create auto-plots for this group
@@ -2148,7 +2893,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             plot_devices = set()
             for sig_id in plot_signal_ids:
                 # Find signal configuration
-                signal_cfg = next((s for s in self.signals if s.get("id") == sig_id), None)
+                signal_cfg = next((s for s in self.devices if s.get("id") == sig_id), None)
                 if signal_cfg:
                     device_id = signal_cfg.get("device")
                     if device_id:
@@ -2208,9 +2953,27 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             )
 
     def get_full_config(self) -> Dict[str, Any]:
+        # Merge device-level options into signals for drivers like Lakeshore218
+        # that expect consistent options in channel_settings
+        processed_signals = []
+        for sig in self.signals:
+            sig_copy = copy.deepcopy(sig)
+            device_id = sig_copy.get("device")
+            if device_id:
+                # Find device config
+                dev = next((d for d in self.devices if d["id"] == device_id), None)
+                if dev and "options" in dev:
+                    # Merge device options into signal read options
+                    # Signal options take precedence if key collision (though ideally shouldn't happen)
+                    read_opts = sig_copy.setdefault("read", {}).setdefault("options", {})
+                    for k, v in dev["options"].items():
+                        if k not in read_opts:
+                            read_opts[k] = v
+            processed_signals.append(sig_copy)
+
         return {
             "devices": self.devices,
-            "signals": self.signals,
+            "signals": processed_signals,
             "csv_sink": self.csv_widget.get_config(),
             "ui": {
                 "enabled": True,

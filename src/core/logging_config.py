@@ -41,7 +41,7 @@ class ColoredFormatter(logging.Formatter):
         return result
 
 
-def setup_colored_logging(level: int = logging.INFO) -> None:
+def setup_colored_logging(level: int = logging.DEBUG) -> None:
     """
     Configure colored logging for the application.
 

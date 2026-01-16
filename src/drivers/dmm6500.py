@@ -139,19 +139,38 @@ class Dmm6500Driver(BaseReadDevice):
     def _normalize_options(self, settings: ReadSettings) -> Dict[str, Any]:
         opts = dict(settings.options)
 
-        measurement_type = str(opts.get("measurement_type", "DCV")).upper()
-        if measurement_type not in _MEASUREMENT_MODES:
-            measurement_type = "DCV"
-        func = _MEASUREMENT_MODES[measurement_type]
+        # Logic adapted to match DAQ6510 robust detection
+        m_type_input = opts.get("mode") or opts.get("measurement_type", "DCV")
+
+        friendly_mode = "DCV"
+        func = "VOLT:DC"
+
+        if str(m_type_input).upper() in _MEASUREMENT_MODES:
+            friendly_mode = str(m_type_input).upper()
+            func = _MEASUREMENT_MODES[friendly_mode]
+        else:
+            # Reverse lookup for SCPI
+            found = False
+            for k, v in _MEASUREMENT_MODES.items():
+                if v == m_type_input:
+                    friendly_mode = k
+                    func = v
+                    found = True
+                    break
+
+        measurement_type = friendly_mode
 
         ranges = _RANGES_BY_FUNCTION.get(measurement_type, ["AUTO"])
         rng = str(opts.get("range", "AUTO")).upper()
         if rng not in ranges:
             rng = "AUTO"
 
-        nplc = float(opts.get("nplc", 1.0))
-        if nplc not in _NPLC_OPTIONS:
-            nplc = min(_NPLC_OPTIONS, key=lambda x: abs(x - nplc))
+        try:
+            nplc = float(opts.get("nplc", 1.0))
+            if nplc not in _NPLC_OPTIONS:
+                nplc = min(_NPLC_OPTIONS, key=lambda x: abs(x - nplc))
+        except Exception:
+            nplc = 1.0
 
         autozero = str(opts.get("autozero", "OFF")).upper()
         if autozero not in _AUTZERO_OPTIONS:

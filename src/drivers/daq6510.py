@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # CONSTANTS & SCPI MAPPINGS
 # =============================================================================
 
+# Map human‑friendly measurement types to SCPI function names.
 _MEASUREMENT_MODES: Dict[str, str] = {
     "DCV": "VOLT:DC",
     "ACV": "VOLT:AC",
@@ -32,6 +33,21 @@ _MEASUREMENT_MODES: Dict[str, str] = {
     "TEMP": "TEMP",
     "CONT": "CONT",
     "DIOD": "DIOD",
+}
+
+# Range lists for each function.
+_RANGES_BY_FUNCTION: Dict[str, List[str]] = {
+    "DCV": ["AUTO", "0.1", "1.0", "10.0", "100.0", "1000.0"],
+    "ACV": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "DCI": ["AUTO", "0.00001", "0.0001", "0.001", "0.01", "0.1", "1.0", "3.0"],
+    "ACI": ["AUTO", "0.0001", "0.001", "0.01", "0.1", "1.0", "3.0"],
+    "2WRES": ["AUTO", "100", "1000", "10000", "100000", "1000000", "10000000", "100000000"],
+    "4WRES": ["AUTO", "100", "1000", "10000", "100000", "1000000", "10000000", "100000000"],
+    "FREQ": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "PER": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "TEMP": ["AUTO"],
+    "CONT": ["AUTO"],
+    "DIOD": ["AUTO"],
 }
 
 _NPLC_OPTIONS = [0.0005, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
@@ -89,7 +105,7 @@ class Daq6510Driver(BaseReadDevice):
             "channels": [str(i) for i in range(101, 123)],  # Default 7700 module
             "nplc": _NPLC_OPTIONS,
             "modes": _MEASUREMENT_MODES,
-            "ranges": {},  # TODO: Add ranges if needed
+            "ranges": _RANGES_BY_FUNCTION,
             "defaults": {
                 "nplc": 1.0,
                 "mode": "DCV"
@@ -223,17 +239,65 @@ class Daq6510Driver(BaseReadDevice):
 
     def _normalize_channel_options(self, settings: ReadSettings, ch_id: str) -> Dict[str, Any]:
         opts = dict(settings.options)
-        m_type = str(opts.get("measurement_type", "DCV")).upper()
-        if m_type not in _MEASUREMENT_MODES:
-            raise ValueError(f"Unknown measurement_type '{m_type}' for Ch {ch_id}")
-        func = _MEASUREMENT_MODES[m_type]
 
+        # Get measurement type (Friendly Name)
+        # Note: config_editor.py sends 'mode' as SCPI string if selected from combo,
+        # but 'measurement_type' might be legacy.
+        # SignalConfigDialog sends: options["mode"] = SCPI string (e.g. VOLT:DC)
+        # BUT 'ReadSettings' in code might have 'options' with keys.
+
+        # Check if 'mode' option exists (from UI) or 'measurement_type'
+        # The UI sets options["mode"] = "VOLT:DC" (SCPI)
+        # But _MEASUREMENT_MODES maps "DCV" -> "VOLT:DC".
+        # We need to reverse lookup or standardize.
+
+        m_type_input = opts.get("mode") or opts.get("measurement_type", "DCV")
+
+        # Determine Function and Friendly Name
+        func = None
+        friendly_mode = "DCV" # Default
+
+        # Check if input is a known Friendly Name
+        if str(m_type_input).upper() in _MEASUREMENT_MODES:
+            friendly_mode = str(m_type_input).upper()
+            func = _MEASUREMENT_MODES[friendly_mode]
+        # Check if input is a known SCPI string (Reverse lookup)
+        else:
+            found = False
+            for k, v in _MEASUREMENT_MODES.items():
+                if v == m_type_input:
+                    friendly_mode = k
+                    func = v
+                    found = True
+                    break
+            if not found:
+                 # Fallback / Error
+                 # Maybe it's a raw SCPI string not in our map (unlikely for UI)
+                 # Assume DCV default if invalid
+                 friendly_mode = "DCV"
+                 func = "VOLT:DC"
+                 # raise ValueError(f"Unknown mode '{m_type_input}' for Ch {ch_id}")
+
+        # Range Validation
         rng = str(opts.get("range", "AUTO")).upper()
-        if rng != "AUTO":
-            try:
-                float(rng)
-            except ValueError:
-                rng = "AUTO"
+        allowed_ranges = _RANGES_BY_FUNCTION.get(friendly_mode, ["AUTO"])
+
+        if rng not in allowed_ranges:
+             # Try to match numerically (e.g. "10" vs "10.0")
+             try:
+                 val = float(rng)
+                 matched = False
+                 for ar in allowed_ranges:
+                     if ar == "AUTO": continue
+                     if math.isclose(val, float(ar), rel_tol=1e-5):
+                         rng = ar
+                         matched = True
+                         break
+                 if not matched:
+                     # Fallback to AUTO if invalid range requested
+                     rng = "AUTO"
+             except ValueError:
+                 rng = "AUTO"
 
         try:
             nplc = float(opts.get("nplc", 1.0))
@@ -246,13 +310,16 @@ class Daq6510Driver(BaseReadDevice):
         if autozero not in _AUTOZERO_OPTIONS:
             autozero = "OFF"
 
+        # Extract other params
+        raw_opts = dict(opts)
+
         return {
             "channel": ch_id,
             "func": func,
             "range": rng,
             "nplc": nplc,
             "autozero": autozero,
-            "raw_opts": opts
+            "raw_opts": raw_opts
         }
 
     def _validate_scan_timing(self, rate_hz: float, max_nplc: float, num_channels: int) -> None:

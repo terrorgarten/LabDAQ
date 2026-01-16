@@ -309,6 +309,10 @@ class MainWindow(QtWidgets.QMainWindow):
         scrollbar.setValue(scrollbar.maximum())
 
     def scan_devices(self):
+        if self.acquisition_thread and self.acquisition_thread.isRunning():
+            QtWidgets.QMessageBox.warning(self, "Busy", "Please stop acquisition before scanning for devices.")
+            return
+
         self.status_bar.showMessage("Scanning devices...")
         self.config_editor.btn_scan.setEnabled(False)
         
@@ -355,7 +359,28 @@ class MainWindow(QtWidgets.QMainWindow):
         title += " (unsaved configuration changes)"
         self.setWindowTitle(title)
 
+        # Check runnable state and update Start button
+        has_devices = bool(self.config_editor.devices)
+        has_signals = bool(self.config_editor.signals)
+        can_run = has_devices and has_signals
+
+        self.btn_start.setEnabled(can_run)
+        if not can_run:
+            reasons = []
+            if not has_devices: reasons.append("No devices")
+            if not has_signals: reasons.append("No signals")
+            self.btn_start.setToolTip(f"Cannot start: {', '.join(reasons)}")
+        else:
+            self.btn_start.setToolTip("Start data acquisition")
+
     def closeEvent(self, event):
+        # Ensure acquisition is stopped to release resources
+        if self.acquisition_thread and self.acquisition_thread.isRunning():
+            logger.info("Stopping acquisition on exit...")
+            self.stop_acquisition()
+            if not self.acquisition_thread.wait(3000): # Wait up to 3s
+                 logger.warning("Acquisition thread did not stop in time, forcing exit")
+
         if self.config_dirty:
             reply = QtWidgets.QMessageBox.question(
                 self, 
@@ -566,6 +591,14 @@ class MainWindow(QtWidgets.QMainWindow):
             # Always get fresh config from editor
             config_dict = self.config_editor.get_full_config()
             
+            # Validation: Ensure devices and signals exist
+            if not config_dict.get("devices"):
+                QtWidgets.QMessageBox.warning(self, "Config Error", "No devices configured. Please add a device.")
+                return
+            if not config_dict.get("signals"):
+                QtWidgets.QMessageBox.warning(self, "Config Error", "No signals configured. Please add a signal.")
+                return
+
             if "ui" not in config_dict:
                 config_dict["ui"] = {}
             config_dict["ui"]["enabled"] = True
@@ -666,14 +699,21 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def main():
+
+    logging.basicConfig(
+        level=logging.DEBUG,
+        format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
+        datefmt='%H:%M:%S'
+    )
+
     multiprocessing.freeze_support()
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("LabDAQ")
     
-    # Apply modern theme
+    # Apply theme
     apply_modern_theme(app)
 
-    # Set application icon (handle PyInstaller path)
+    # Set application icon - PyInstaller image path)
     if hasattr(sys, '_MEIPASS'):
         icon_path = Path(sys._MEIPASS) / "labdaq.ico"
     else:
