@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "labdaq"
-version = "0.2.0"
+version = "0.3.0"
 description = "Laboratory data acquisition framework"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [
-    {name = "LabDAQ Contributors"}
+    {name = "Matej Konopik", email = "matej.konopik@cern.ch"}
 ]
 dependencies = [
     "numpy>=1.26",
