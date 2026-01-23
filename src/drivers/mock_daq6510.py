@@ -7,6 +7,7 @@ from typing import Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+from src.drivers.schema import DeviceSignalConfigDefinition, DeviceGlobalConfigDefinition
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -32,6 +33,19 @@ class MockDaq6510(BaseReadDevice):
         except Exception:
             return False
         return "MOCK" in idn and "DAQ6510" in idn
+
+    @classmethod
+    def supports_web_ui(cls) -> bool:
+        """Mock DAQ6510 supports web interface via HTTP."""
+        return True
+
+    @classmethod
+    def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
+        return DeviceGlobalConfigDefinition(parameters=[])
+
+    @classmethod
+    def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
+        return DeviceSignalConfigDefinition(channels=list(_FAKE_CHANNELS), parameters=[])
 
     def list_channels(self) -> List[str]:
         return list(_FAKE_CHANNELS)

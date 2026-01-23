@@ -6,6 +6,7 @@ from typing import Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+from src.drivers.schema import DeviceSignalConfigDefinition, DeviceGlobalConfigDefinition
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -49,6 +50,19 @@ class MockDmm6500(BaseReadDevice):
             # Non-fatal: fall back to resource name heuristic.
             pass
         return "MOCK_DMM6500" in session.resource_name.upper()
+
+    @classmethod
+    def supports_web_ui(cls) -> bool:
+        """Mock DMM6500 supports web interface via HTTP."""
+        return True
+
+    @classmethod
+    def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
+        return DeviceGlobalConfigDefinition(parameters=[])
+
+    @classmethod
+    def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
+        return DeviceSignalConfigDefinition(channels=["ch1"], parameters=[])
 
     # ---- Channels & plan construction ------------------------------------
 

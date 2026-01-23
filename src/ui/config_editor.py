@@ -12,7 +12,7 @@ import pyvisa
 from PyQt5 import QtCore, QtWidgets, QtGui
 
 from src.core.models import ReadSettings, ReadMode
-from src.drivers.registry import get_driver_class, list_registered_drivers
+from src.drivers.registry import get_driver_class, list_registered_drivers, discover_driver_cls, get_driver_name
 from src.drivers.session.visa_session import VisaSession
 from src.plugins.registry import list_registered_plugins, get_plugin_class
 from src.ui.theme import configure_table_modern
@@ -145,6 +145,7 @@ class SignalConfigDialog(QtWidgets.QDialog):
         # Channel Selection
         self.channel_combo = QtWidgets.QComboBox()
         self.channel_combo.setToolTip("Physical input channel on the selected device.")
+        self.channel_combo.currentIndexChanged.connect(self._on_channel_changed)
         layout.addRow("Channel:", self.channel_combo)
 
         # Mode Selection
@@ -158,13 +159,60 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.readout_label = QtWidgets.QLabel("Readout:")
         self.readout_combo = QtWidgets.QComboBox()
         self.readout_combo.setToolTip("Semantic readout type (e.g. Temperature (K), Sensor Units).")
+        self.readout_combo.currentIndexChanged.connect(self._on_readout_changed)
         layout.addRow(self.readout_label, self.readout_combo)
 
-        # Sensor Type (Lake Shore)
-        self.sensor_type_label = QtWidgets.QLabel("Sensor Type:")
+        # Curve Mode (LakeShore Temperature only)
+        self.curve_mode_label = QtWidgets.QLabel("Curve Mode:")
+        self.curve_mode_combo = QtWidgets.QComboBox()
+        self.curve_mode_combo.setToolTip("How to configure the temperature curve for this input.")
+        self.curve_mode_combo.addItem("Use Existing (Don't Change)", "existing")
+        self.curve_mode_combo.addItem("Standard Curve", "standard")
+        self.curve_mode_combo.addItem("User Curve (This Input)", "user")
+        self.curve_mode_combo.currentIndexChanged.connect(self._on_curve_mode_changed)
+        layout.addRow(self.curve_mode_label, self.curve_mode_combo)
+
+        # Standard Curve Selection (LakeShore Temperature, standard mode only)
+        self.standard_curve_label = QtWidgets.QLabel("Standard Curve:")
+        self.standard_curve_combo = QtWidgets.QComboBox()
+        self.standard_curve_combo.setToolTip("Factory-installed calibration curve for common sensors.")
+
+        # Standard curve names from LakeShore 218 manual
+        standard_curves = [
+            (1, "DT-470"),
+            (2, "DT-500"),
+            (3, "CTI"),
+            (4, "DT-670"),
+            (6, "PT-100"),
+            (7, "PT-1000"),
+        ]
+        for curve_num, name in standard_curves:
+            self.standard_curve_combo.addItem(f"{name} (curve {curve_num})", curve_num)
+
+        layout.addRow(self.standard_curve_label, self.standard_curve_combo)
+
+        # User Curve Info Label (shown when user curve mode selected)
+        self.user_curve_info_label = QtWidgets.QLabel()
+        self.user_curve_info_label.setWordWrap(True)
+        self.user_curve_info_label.setStyleSheet("color: #666; font-style: italic; padding: 5px;")
+        layout.addRow("", self.user_curve_info_label)
+
+        # Sensor Type Info (LakeShore - READ ONLY, from device config)
+        # "Sensor type is group-based: inputs 1-4 share one type, 5-8 share another"
+        self.sensor_type_label = QtWidgets.QLabel("Effective Sensor Type:")
+        self.sensor_type_info = QtWidgets.QLabel()
+        self.sensor_type_info.setStyleSheet("font-weight: bold;")
+        self.sensor_type_info.setToolTip(
+            "Sensor type is configured at the device level.\n"
+            "Inputs 1-4 (Group A) share one sensor type.\n"
+            "Inputs 5-8 (Group B) share another.\n"
+            "Edit device settings to change sensor type."
+        )
+        layout.addRow(self.sensor_type_label, self.sensor_type_info)
+
+        # Hidden combo for backward compatibility (not shown to user)
         self.sensor_type_combo = QtWidgets.QComboBox()
-        self.sensor_type_combo.setToolTip("Type of sensor connected (e.g. Diode, RTD). Important for accurate conversion.")
-        layout.addRow(self.sensor_type_label, self.sensor_type_combo)
+        self.sensor_type_combo.setVisible(False)
 
         # Units (Lake Shore)
         self.units_label = QtWidgets.QLabel("Units:")
@@ -198,9 +246,48 @@ class SignalConfigDialog(QtWidgets.QDialog):
         layout.addRow(btn_box)
 
     def validate_and_accept(self):
+        """Validate the signal configuration before accepting."""
         if not self.id_edit.text().strip():
             QtWidgets.QMessageBox.warning(self, "Validation Error", "Signal ID cannot be empty.")
             return
+
+        # Validate using driver's validate_signal_configuration method
+        dev_id = self.device_combo.currentData()
+        channel = self.channel_combo.currentText()
+
+        # Find driver class
+        dev_conf = next((d for d in self.devices if d['id'] == dev_id), None)
+        if dev_conf:
+            driver_name = dev_conf.get('driver', '')
+            try:
+                cls = get_driver_class(driver_name)
+                if cls:
+                    # Build a temporary config to validate
+                    temp_config = self.get_config()
+                    read_opts = temp_config.get("read", {})
+
+                    # Create ReadSettings from config
+                    settings = ReadSettings(
+                        mode=ReadMode(read_opts.get("mode", "single")),
+                        rate_hz=read_opts.get("rate_hz", 1.0),
+                        batch_size=read_opts.get("batch_size", 1),
+                        options=read_opts.get("options", {})
+                    )
+
+                    # Validate using driver
+                    cls.validate_signal_configuration(settings, channel)
+
+            except ValueError as e:
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Validation Error",
+                    f"Invalid signal configuration:\n\n{str(e)}"
+                )
+                return
+            except Exception as e:
+                # Log but don't block on unexpected errors during validation
+                logger.warning(f"Could not validate signal config: {e}")
+
         self.accept()
 
     def _get_current_driver_caps(self) -> Dict[str, Any]:
@@ -248,7 +335,9 @@ class SignalConfigDialog(QtWidgets.QDialog):
         if has_modes:
             self.mode_combo.setEnabled(True)
             for name, scpi in modes.items():
-                self.mode_combo.addItem(name, scpi)
+                # Store friendly name as data, not SCPI command
+                # This ensures consistency with schema validation
+                self.mode_combo.addItem(name, name)
         else:
             self.mode_combo.addItem("Default")
             self.mode_combo.setEnabled(False)
@@ -287,51 +376,19 @@ class SignalConfigDialog(QtWidgets.QDialog):
                 display_name = readout_map.get(u, u)
                 self.units_combo.addItem(display_name, u)
 
-        # Determine if we should show sensor type based on device options
-        # If device has 'group_a_sensor' etc, we might want to check
-        # But for now, let's just use caps. 'Lakeshore' usually has sensor_types
+        # Determine if we should show sensor type info (LakeShore devices)
+        # Sensor type is READ-ONLY here - configured at device level per group
         sensor_types = caps.get("sensor_types", [])
         has_sensors = len(sensor_types) > 0
+        is_lakeshore = has_sensors and has_readouts
 
-        # Check if this device has constrained sensor types via device options
-        # We need access to the current device config to know if options are set
-        current_dev_conf = next((d for d in self.devices if d['id'] == self.device_combo.currentData()), None)
-        is_constrained = False
-        constrained_type = None
+        # Show sensor type info for LakeShore devices (read-only)
+        self.sensor_type_label.setVisible(is_lakeshore)
+        self.sensor_type_info.setVisible(is_lakeshore)
 
-        if current_dev_conf and "lakeshore218" in current_dev_conf.get("driver", ""):
-            # Simple check for now. Ideally we map channels to groups
-            # Group A: 1-4, Group B: 5-8
-            try:
-                txt = self.channel_combo.currentText()
-                if txt and (txt.startswith("A") or txt.startswith("B")):
-                    ch_num = int(txt[1:])
-                else:
-                    ch_num = int(txt)
-
-                opts = current_dev_conf.get("options", {})
-                if 1 <= ch_num <= 4 and "group_a_sensor" in opts:
-                    constrained_type = opts["group_a_sensor"]
-                    is_constrained = True
-                elif 5 <= ch_num <= 8 and "group_b_sensor" in opts:
-                    constrained_type = opts["group_b_sensor"]
-                    is_constrained = True
-            except ValueError:
-                pass
-
-        if is_constrained and constrained_type:
-             self.sensor_type_label.setVisible(True)
-             self.sensor_type_combo.setVisible(True)
-             self.sensor_type_combo.clear()
-             self.sensor_type_combo.addItem(f"{constrained_type} (Device Configured)")
-             self.sensor_type_combo.setEnabled(False)
-        else:
-            self.sensor_type_label.setVisible(has_sensors)
-            self.sensor_type_combo.setVisible(has_sensors)
-            self.sensor_type_combo.setEnabled(True)
-            self.sensor_type_combo.clear()
-            if has_sensors:
-                self.sensor_type_combo.addItems(sensor_types)
+        if is_lakeshore:
+            # Get effective sensor type for current channel from device config
+            self._update_effective_sensor_type()
 
         # Update NPLC
         self.nplc_combo.clear()
@@ -379,8 +436,169 @@ class SignalConfigDialog(QtWidgets.QDialog):
             idx = self.units_combo.findText(defaults["units"])
             if idx >= 0: self.units_combo.setCurrentIndex(idx)
 
+        # Set default curve mode
+        if "curve_mode" in defaults:
+            idx = self.curve_mode_combo.findData(defaults["curve_mode"])
+            if idx >= 0: self.curve_mode_combo.setCurrentIndex(idx)
+
         # NOW call _on_mode_changed to populate ranges based on selected mode
         self._on_mode_changed()
+
+        # Update curve visibility based on readout
+        self._on_readout_changed()
+
+    def _on_readout_changed(self):
+        """Show/hide curve fields based on whether temperature readout is selected."""
+        # Check if current readout is temperature
+        readout = self.readout_combo.currentData() or self.readout_combo.currentText()
+        is_temperature = readout in {"temperature_K", "temperature_C"}
+
+        # Only show curve fields if readout combo is visible (LakeShore) AND temperature selected
+        show_curve = not self.readout_combo.isHidden() and is_temperature
+
+        self.curve_mode_label.setVisible(show_curve)
+        self.curve_mode_combo.setVisible(show_curve)
+
+        # Call curve mode changed to update standard curve visibility
+        if show_curve:
+            self._on_curve_mode_changed()
+        else:
+            self.standard_curve_label.setVisible(False)
+            self.standard_curve_combo.setVisible(False)
+            self.user_curve_info_label.setVisible(False)
+
+    def _on_channel_changed(self):
+        """Update sensor type, user curve info, and curve filtering when channel selection changes."""
+        # Update effective sensor type display and filter curves
+        if not self.sensor_type_info.isHidden():
+            self._update_effective_sensor_type()
+
+        # Update the user curve info label if it's currently visible
+        if not self.user_curve_info_label.isHidden():
+            self._on_curve_mode_changed()
+
+    def _on_curve_mode_changed(self):
+        """Show/hide standard curve field based on curve mode selection."""
+        curve_mode = self.curve_mode_combo.currentData()
+        show_standard = (curve_mode == "standard" and
+                        not self.curve_mode_combo.isHidden())
+
+        self.standard_curve_label.setVisible(show_standard)
+        self.standard_curve_combo.setVisible(show_standard)
+
+        # Show info label for user curve mode
+        show_user_info = (curve_mode == "user" and
+                         not self.curve_mode_combo.isHidden())
+
+        if show_user_info:
+            # Calculate which user curve this channel will use
+            channel_text = self.channel_combo.currentText()
+            try:
+                # Parse channel number (e.g., "A1" -> 1, "B5" -> 5)
+                if channel_text and (channel_text.startswith("A") or channel_text.startswith("B")):
+                    ch_num = int(channel_text[1:])
+                else:
+                    ch_num = int(channel_text)
+
+                # User curves are 21-28 for inputs 1-8
+                user_curve_num = 20 + ch_num
+                self.user_curve_info_label.setText(
+                    f"ℹ This will use User Curve {user_curve_num} (stored for Input {ch_num}). "
+                    f"User curves are input-specific and cannot be shared."
+                )
+            except (ValueError, IndexError):
+                self.user_curve_info_label.setText(
+                    "ℹ User curves are stored per input (curves 21-28 for inputs 1-8) and cannot be shared."
+                )
+
+        self.user_curve_info_label.setVisible(show_user_info)
+
+    def _get_effective_sensor_type(self) -> tuple:
+        """Get the effective sensor type for the current channel based on device group config.
+
+        Returns:
+            (sensor_type_name, group_letter) or (None, None) if not applicable
+        """
+        current_dev_conf = next((d for d in self.devices if d['id'] == self.device_combo.currentData()), None)
+        if not current_dev_conf:
+            return None, None
+
+        if "lakeshore218" not in current_dev_conf.get("driver", ""):
+            return None, None
+
+        channel_text = self.channel_combo.currentText()
+        if not channel_text:
+            return None, None
+
+        try:
+            # Parse channel number (e.g., "A1" -> 1, "B5" -> 5)
+            if channel_text.startswith("A") or channel_text.startswith("B"):
+                ch_num = int(channel_text[1:])
+            else:
+                ch_num = int(channel_text)
+        except (ValueError, IndexError):
+            return None, None
+
+        opts = current_dev_conf.get("options", {})
+
+        # Group A: channels 1-4, Group B: channels 5-8
+        if 1 <= ch_num <= 4:
+            sensor_type = opts.get("group_a_sensor_type", "2.5V Diode")
+            return sensor_type, "A"
+        elif 5 <= ch_num <= 8:
+            sensor_type = opts.get("group_b_sensor_type", "2.5V Diode")
+            return sensor_type, "B"
+
+        return None, None
+
+    def _update_effective_sensor_type(self):
+        """Update the sensor type info label and filter standard curves based on effective sensor type."""
+        sensor_type, group = self._get_effective_sensor_type()
+
+        if sensor_type and group:
+            self.sensor_type_info.setText(f"{sensor_type} (Group {group})")
+            self._filter_standard_curves_by_sensor_type(sensor_type)
+        else:
+            self.sensor_type_info.setText("(Select a channel)")
+
+    def _filter_standard_curves_by_sensor_type(self, sensor_type: str):
+        """Filter the standard curve combo to show only curves compatible with the sensor type."""
+        caps = self._get_current_driver_caps()
+        curves_by_sensor = caps.get("curves_by_sensor_type", {})
+
+        # Get compatible curves for this sensor type
+        compatible_curves = curves_by_sensor.get(sensor_type, [])
+
+        # Remember current selection if any
+        current_curve = self.standard_curve_combo.currentData()
+
+        # Clear and repopulate
+        self.standard_curve_combo.clear()
+
+        if compatible_curves:
+            for curve_info in compatible_curves:
+                self.standard_curve_combo.addItem(curve_info["display"], curve_info["number"])
+
+            # Restore selection if it's still valid
+            if current_curve is not None:
+                idx = self.standard_curve_combo.findData(current_curve)
+                if idx >= 0:
+                    self.standard_curve_combo.setCurrentIndex(idx)
+        else:
+            # No compatible standard curves - user must use user curve or existing
+            self.standard_curve_combo.addItem("(No standard curves for this sensor type)", None)
+            self.standard_curve_combo.setEnabled(False)
+
+            # If "standard" mode was selected, switch to "existing" with a warning
+            if self.curve_mode_combo.currentData() == "standard":
+                logger.warning(f"No standard curves available for sensor type '{sensor_type}'. Switching to 'existing' mode.")
+                idx = self.curve_mode_combo.findData("existing")
+                if idx >= 0:
+                    self.curve_mode_combo.setCurrentIndex(idx)
+
+        # Re-enable if we have curves
+        if compatible_curves:
+            self.standard_curve_combo.setEnabled(True)
 
     def _on_mode_changed(self):
         caps = self._get_current_driver_caps()
@@ -457,9 +675,25 @@ class SignalConfigDialog(QtWidgets.QDialog):
         if "mode" in opts and not self.mode_combo.isHidden():
             saved_mode = opts["mode"]
             self.mode_combo.blockSignals(True)
+
+            # Try to find by data (friendly name)
             idx = self.mode_combo.findData(saved_mode)
             if idx < 0:
+                # Try by text (friendly name)
                 idx = self.mode_combo.findText(saved_mode)
+
+            # Backward compatibility: if saved_mode is SCPI command, convert to friendly name
+            if idx < 0:
+                # Try to map SCPI command to friendly name
+                caps = self._get_current_driver_caps()
+                modes = caps.get("modes", {})
+                for friendly_name, scpi_cmd in modes.items():
+                    if scpi_cmd == saved_mode:
+                        idx = self.mode_combo.findData(friendly_name)
+                        if idx >= 0:
+                            logger.debug(f"Converted SCPI mode '{saved_mode}' to friendly name '{friendly_name}'")
+                            break
+
             if idx >= 0:
                 self.mode_combo.setCurrentIndex(idx)
                 logger.debug(f"Restored mode to index {idx}: {saved_mode}")
@@ -512,6 +746,20 @@ class SignalConfigDialog(QtWidgets.QDialog):
                 idx = self.readout_combo.findText(opts["readout"])
             if idx >= 0:
                 self.readout_combo.setCurrentIndex(idx)
+
+        # Restore curve settings (after readout is set)
+        if "curve_mode" in opts and not self.curve_mode_combo.isHidden():
+            idx = self.curve_mode_combo.findData(opts["curve_mode"])
+            if idx >= 0:
+                self.curve_mode_combo.setCurrentIndex(idx)
+
+        if "standard_curve" in opts and not self.standard_curve_combo.isHidden():
+            idx = self.standard_curve_combo.findData(opts["standard_curve"])
+            if idx >= 0:
+                self.standard_curve_combo.setCurrentIndex(idx)
+
+        # Update curve field visibility based on loaded readout
+        self._on_readout_changed()
 
     def get_config(self) -> Dict[str, Any]:
         # Helper to get numeric value from combo data or fall back to text
@@ -587,9 +835,20 @@ class SignalConfigDialog(QtWidgets.QDialog):
         if not self.readout_combo.isHidden() and self.readout_combo.currentText():
             options["readout"] = self.readout_combo.currentData() or self.readout_combo.currentText()
 
-        # Add sensor type if visible (LakeShore devices)
-        if not self.sensor_type_combo.isHidden() and self.sensor_type_combo.isEnabled() and self.sensor_type_combo.currentText():
-            options["sensor_type"] = self.sensor_type_combo.currentData() or self.sensor_type_combo.currentText()
+        # Add curve settings if visible (LakeShore temperature readouts)
+        if not self.curve_mode_combo.isHidden():
+            curve_mode = self.curve_mode_combo.currentData()
+            if curve_mode:
+                options["curve_mode"] = curve_mode
+
+                # Only save standard_curve if mode is "standard" and field is visible
+                if curve_mode == "standard" and not self.standard_curve_combo.isHidden():
+                    standard_curve = self.standard_curve_combo.currentData()
+                    if standard_curve is not None:
+                        options["standard_curve"] = standard_curve
+
+        # NOTE: sensor_type is NOT saved at signal level - it's configured at device level
+        # per group (Group A for channels 1-4, Group B for channels 5-8)
 
         # Add units if visible (legacy support)
         if not self.units_combo.isHidden() and self.units_combo.currentText():
@@ -614,12 +873,19 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
 
 class DeviceConfigDialog(QtWidgets.QDialog):
+    """
+    Dialog for configuring device settings.
+
+    Dynamically generates form fields based on the driver's get_global_config_definition().
+    Supports both the new schema-based approach and legacy capabilities for backward compatibility.
+    """
     def __init__(self, parent=None, device_data=None):
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.device_data = device_data or {}
         self.setWindowTitle("Configure Device")
-        self.resize(400, 250)
+        self.resize(450, 350)
+        self._dynamic_form = None
         self._setup_ui()
         self._load_data()
 
@@ -650,62 +916,73 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         self.driver_combo.currentTextChanged.connect(self._on_driver_changed)
         layout.addRow("Driver:", self.driver_combo)
 
-        # Container for dynamic options
+        # Container for dynamic options - uses new DynamicFormWidget
         self.options_group = QtWidgets.QGroupBox("Driver Options")
-        self.options_layout = QtWidgets.QFormLayout(self.options_group)
-        self.options_group.setVisible(False) # Hidden by default
+        self.options_layout = QtWidgets.QVBoxLayout(self.options_group)
+        self.options_layout.setContentsMargins(5, 10, 5, 5)
+        self.options_group.setVisible(False)  # Hidden by default
         layout.addRow(self.options_group)
 
-        # Store dynamic widgets to read values later
+        # Legacy dynamic widgets storage (for backward compatibility with old schema)
         self._dynamic_widgets = {}
 
         btn_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
-        # Use custom validation slot
         btn_box.accepted.connect(self.validate_and_accept)
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
 
     def _on_driver_changed(self, driver_name: str):
+        """Handle driver selection change - rebuild the options form."""
         self._clear_options_ui()
+
         try:
             cls = get_driver_class(driver_name)
             if not cls:
                 self.options_group.setVisible(False)
                 return
 
-            caps = cls.get_capabilities()
-            schema = caps.get("device_schema")
+            # Try new schema-based approach first
+            global_def = cls.get_global_config_definition()
 
-            if not schema:
-                schema = self._synthesize_schema_from_caps(caps)
+            if global_def and global_def.parameters:
+                # Use new DynamicFormWidget approach
+                from src.ui.dynamic_form import DynamicFormWidget
 
-            if schema:
-                self._build_options_ui(schema)
+                self._dynamic_form = DynamicFormWidget()
+                initial_values = self.device_data.get("options", {}) if self.device_data.get("driver") == driver_name else {}
+                self._dynamic_form.set_parameters(global_def.parameters, initial_values)
+                self.options_layout.addWidget(self._dynamic_form)
                 self.options_group.setVisible(True)
+                logger.debug(f"Built dynamic form for {driver_name} with {len(global_def.parameters)} parameters")
             else:
-                self.options_group.setVisible(False)
+                # Fallback to legacy capabilities approach
+                caps = cls.get_capabilities()
+                schema = caps.get("device_schema")
+
+                if not schema:
+                    schema = self._synthesize_schema_from_caps(caps)
+
+                if schema:
+                    self._build_legacy_options_ui(schema)
+                    self.options_group.setVisible(True)
+                else:
+                    self.options_group.setVisible(False)
 
         except Exception as e:
             logger.error(f"Error loading driver options: {e}", exc_info=True)
             self.options_group.setVisible(False)
 
     def _synthesize_schema_from_caps(self, caps: Dict[str, Any]) -> Dict[str, Any]:
-        """Create a minimal schema from capabilities if explicit schema is missing."""
+        """Create a minimal schema from capabilities if explicit schema is missing (legacy support)."""
         props = {}
 
-        # LS218 / Generic logic
         if "read_strategies" in caps:
             props["read_strategy"] = {
                 "title": "Read Strategy",
                 "type": "string",
                 "enum": caps["read_strategies"],
                 "default": caps.get("defaults", {}).get("read_strategy"),
-                "description": "Controls how readings are fetched: Auto chooses bulk reads when beneficial; Bulk reads all 8 inputs at once; Individual queries each channel separately."
-            }
-            props["bulk_threshold"] = {
-                "title": "Bulk Threshold",
-                "type": "integer",
-                "default": 10
+                "description": "Controls how readings are fetched."
             }
 
         if "curve_policies" in caps:
@@ -713,7 +990,7 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                 "title": "Curve Policy",
                 "type": "string",
                 "enum": caps["curve_policies"],
-                "description": "Controls device curve handling for temperature readouts (KRDG/CRDG): Ignore leaves curves unchanged; Verify warns on mismatch; Set writes configured curve numbers at start."
+                "description": "Controls device curve handling."
             }
 
         if "filter_policies" in caps:
@@ -721,56 +998,55 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                 "title": "Filter Policy",
                 "type": "string",
                 "enum": caps["filter_policies"],
-                "description": "Controls input digital filtering: Leave keeps instrument settings; Force Off disables filtering; Set applies configured filter parameters for active channels."
+                "description": "Controls input digital filtering."
             }
 
-        # Status polling - add if looks like LS218 or we have sensor types
         if "sensor_types" in caps:
-             props["status_enabled"] = {
+            props["status_enabled"] = {
                 "title": "Enable Status Polling",
                 "type": "boolean",
                 "default": False,
-                "description": "When enabled, periodically queries input status (RDGST) and attaches flags (range/alarms) to each sample’s metadata."
-             }
-
-        # Group Sensor Types (LS218 specific heuristics based on driver name or caps)
-        if "sensor_types" in caps:
+            }
             props["group_a_sensor"] = {
                 "title": "Group A Sensor (1-4)",
                 "type": "string",
                 "enum": caps["sensor_types"],
-                "description": "Select the sensor type for inputs 1–4. All channels in Group A must use the same type (hardware constraint)."
             }
             props["group_b_sensor"] = {
                 "title": "Group B Sensor (5-8)",
                 "type": "string",
                 "enum": caps["sensor_types"],
-                "description": "Select the sensor type for inputs 5–8. All channels in Group B must use the same type (hardware constraint)."
             }
 
         if not props:
             return {}
 
-        return {
-            "type": "object",
-            "properties": props
-        }
+        return {"type": "object", "properties": props}
 
     def _clear_options_ui(self):
+        """Clear all dynamic options widgets."""
+        # Clear new dynamic form
+        if self._dynamic_form:
+            self._dynamic_form.deleteLater()
+            self._dynamic_form = None
+
+        # Clear any remaining widgets in layout
         while self.options_layout.count():
             item = self.options_layout.takeAt(0)
             widget = item.widget()
             if widget:
                 widget.deleteLater()
+
         self._dynamic_widgets = {}
 
-    def _build_options_ui(self, schema: Dict[str, Any]):
+    def _build_legacy_options_ui(self, schema: Dict[str, Any]):
+        """Build options UI from legacy JSON schema format (backward compatibility)."""
         props = schema.get("properties", {})
+        form_layout = QtWidgets.QFormLayout()
 
         for key, prop_def in props.items():
             label_text = prop_def.get("title", key)
             widget = None
-
             prop_type = prop_def.get("type", "string")
 
             if "enum" in prop_def:
@@ -793,62 +1069,52 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                 if "default" in prop_def:
                     widget.setValue(prop_def["default"])
 
-            elif prop_type == "array":
-                 # Simple array of booleans (checkbox list)
-                 # Expects: items: { type: boolean, enum: [...] }
-                 items_def = prop_def.get("items", {})
-                 if items_def.get("type") == "boolean" and "enum" in items_def:
-                     # Create a container for checkboxes
-                     container = QtWidgets.QWidget()
-                     vlayout = QtWidgets.QVBoxLayout(container)
-                     vlayout.setContentsMargins(0,0,0,0)
-
-                     checks_group = []
-
-                     # 4 columns grid for checkboxes ? Or just wrapping flow?
-                     # Let's use FlowLayout or Grid
-                     grid = QtWidgets.QGridLayout()
-                     vlayout.addLayout(grid)
-
-                     enum_vals = items_def["enum"]
-                     cols = 4
-                     for i, val in enumerate(enum_vals):
-                         cb = QtWidgets.QCheckBox(str(val))
-                         grid.addWidget(cb, i // cols, i % cols)
-                         checks_group.append((val, cb))
-
-                     # We need to store this custom structure to read it back
-                     self._dynamic_widgets[key] = {"type": "checkbox_group", "widgets": checks_group}
-
-                     self.options_layout.addRow(label_text + ":", container)
-                     continue # Skip standard widget add
-
             else:
-                # Default string
                 widget = QtWidgets.QLineEdit()
                 if "default" in prop_def:
                     widget.setText(str(prop_def["default"]))
 
             if widget:
-                # Create a label widget so we can set tooltip on it too
                 label_widget = QtWidgets.QLabel(label_text + ":")
-
                 if prop_def.get("description"):
                     desc = prop_def["description"]
                     widget.setToolTip(desc)
                     label_widget.setToolTip(desc)
 
-                self.options_layout.addRow(label_widget, widget)
+                form_layout.addRow(label_widget, widget)
                 self._dynamic_widgets[key] = {"type": "standard", "widget": widget}
 
+        container = QtWidgets.QWidget()
+        container.setLayout(form_layout)
+        self.options_layout.addWidget(container)
+
     def validate_and_accept(self):
+        """Validate the configuration before accepting."""
         if not self.id_edit.text().strip():
             QtWidgets.QMessageBox.warning(self, "Validation Error", "Device ID cannot be empty.")
             return
+
+        if not self.resource_edit.text().strip():
+            QtWidgets.QMessageBox.warning(self, "Validation Error", "VISA Resource cannot be empty.")
+            return
+
+        # Validate global configuration using driver's validation method
+        driver_name = self.driver_combo.currentText()
+        try:
+            cls = get_driver_class(driver_name)
+            if cls:
+                options = self._get_options()
+                cls.validate_global_configuration(options)
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, "Validation Error", str(e))
+            return
+        except Exception as e:
+            logger.warning(f"Could not validate device config: {e}")
+
         self.accept()
 
-
     def _load_data(self):
+        """Load existing device data into the form."""
         self.id_edit.setText(self.device_data.get("id", ""))
         self.resource_edit.setText(self.device_data.get("resource", ""))
         driver = self.device_data.get("driver", "")
@@ -856,9 +1122,14 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         if idx >= 0:
             self.driver_combo.setCurrentIndex(idx)
 
-        # After setting index, options should generate.
-        # Now fill them with saved data
+        # Options are loaded via _on_driver_changed when driver is set
+        # For new dynamic form, values are passed during set_parameters
+        # For legacy widgets, we need to load them here
         options = self.device_data.get("options", {})
+        self._load_legacy_options(options)
+
+    def _load_legacy_options(self, options: Dict[str, Any]):
+        """Load options into legacy widgets."""
         for key, value in options.items():
             if key in self._dynamic_widgets:
                 entry = self._dynamic_widgets[key]
@@ -866,20 +1137,22 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                     widget = entry["widget"]
                     if isinstance(widget, QtWidgets.QComboBox):
                         idx = widget.findText(str(value))
-                        if idx >= 0: widget.setCurrentIndex(idx)
+                        if idx >= 0:
+                            widget.setCurrentIndex(idx)
                     elif isinstance(widget, QtWidgets.QCheckBox):
                         widget.setChecked(bool(value))
                     elif isinstance(widget, QtWidgets.QLineEdit):
                         widget.setText(str(value))
                     elif isinstance(widget, QtWidgets.QSpinBox):
                         widget.setValue(int(value))
-                elif entry["type"] == "checkbox_group":
-                    # value should be a list of selected items
-                    if isinstance(value, list):
-                        for val_name, cb in entry["widgets"]:
-                            cb.setChecked(val_name in value)
 
-    def get_config(self) -> Dict[str, Any]:
+    def _get_options(self) -> Dict[str, Any]:
+        """Get options from either new dynamic form or legacy widgets."""
+        # Prefer new dynamic form
+        if self._dynamic_form:
+            return self._dynamic_form.get_visible_values()
+
+        # Fallback to legacy widgets
         options = {}
         for key, entry in self._dynamic_widgets.items():
             if entry["type"] == "standard":
@@ -892,18 +1165,15 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                     options[key] = widget.text()
                 elif isinstance(widget, QtWidgets.QSpinBox):
                     options[key] = widget.value()
-            elif entry["type"] == "checkbox_group":
-                selected = []
-                for val_name, cb in entry["widgets"]:
-                    if cb.isChecked():
-                        selected.append(val_name)
-                options[key] = selected
+        return options
 
+    def get_config(self) -> Dict[str, Any]:
+        """Get the complete device configuration."""
         return {
             "id": self.id_edit.text(),
             "resource": self.resource_edit.text(),
             "driver": self.driver_combo.currentText(),
-            "options": options
+            "options": self._get_options()
         }
 
 
@@ -1809,8 +2079,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
         self.device_table.doubleClicked.connect(self._edit_device)
         configure_table_modern(self.device_table)
-        self.device_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
-        self.device_table.horizontalHeader().setStretchLastSection(True)
+        # Set resize modes per column for better UX
+        self.device_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)  # ID
+        self.device_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)  # Resource
+        self.device_table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)  # Driver
+        self.device_table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)  # Web IO - fixed width
+        self.device_table.setColumnWidth(3, 120)  # Set adequate width for "Open Web" button
+        # Set uniform row height to accommodate buttons properly
+        self.device_table.verticalHeader().setDefaultSectionSize(44)
         dev_layout.addWidget(self.device_table)
         
         dev_btns = QtWidgets.QHBoxLayout()
@@ -2091,26 +2367,39 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.device_table.setItem(i, 1, QtWidgets.QTableWidgetItem(resource))
             self.device_table.setItem(i, 2, QtWidgets.QTableWidgetItem(dev.get("driver", "")))
 
-            # Web IO Button
+            # Web IO Button - only show if device is TCP/IP connected and driver supports web UI
             match = re.search(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", resource)
-            if match:
-                ip = match.group(1)
-                btn = QtWidgets.QPushButton("Open Web")
-                # Lambda capture for url
-                url = f"http://{ip}"
-                btn.clicked.connect(lambda checked, u=url: webbrowser.open(u))
+            driver_name = dev.get("driver", "")
+            driver_cls = get_driver_class(driver_name) if driver_name else None
 
-                # Center the button in cell
-                widget = QtWidgets.QWidget()
-                layout = QtWidgets.QHBoxLayout(widget)
-                layout.addWidget(btn)
-                layout.setAlignment(QtCore.Qt.AlignCenter)
-                layout.setContentsMargins(2, 2, 2, 2)
-                self.device_table.setCellWidget(i, 3, widget)
+            # Check if driver supports web UI
+            supports_web = False
+            if driver_cls:
+                try:
+                    supports_web = driver_cls.supports_web_ui()
+                except Exception:
+                    # If driver doesn't have the method, assume False
+                    supports_web = False
+
+            if match and supports_web:
+                ip = match.group(1)
+                url = f"http://{ip}"
+                btn = QtWidgets.QPushButton("Open Web UI")
+                btn.setToolTip(f"Open web interface at {url}")
+                btn.clicked.connect(lambda checked, u=url: webbrowser.open(u))
+                btn.setVisible(True)  # Explicitly ensure button is visible
+                btn.setMaximumHeight(28)  # Limit height to fit within row
+                btn.setStyleSheet("QPushButton { padding: 4px 8px; min-height: 0px; }")  # Reduce padding significantly
+
+                # Simple container with no padding
+                container = QtWidgets.QWidget()
+                container_layout = QtWidgets.QHBoxLayout(container)
+                container_layout.addWidget(btn)
+                container_layout.setContentsMargins(2, 0, 2, 0)  # Zero vertical margins
+                container_layout.setAlignment(QtCore.Qt.AlignVCenter)  # Center button vertically
+                container.setVisible(True)  # Explicitly ensure container is visible
+                self.device_table.setCellWidget(i, 3, container)
             else:
-                # Clear previous widget if any, when reusing rows (though we setRowCount)
-                if self.device_table.cellWidget(i, 3):
-                    self.device_table.removeCellWidget(i, 3)
                 self.device_table.setItem(i, 3, QtWidgets.QTableWidgetItem(""))
 
     def _test_all_devices(self):
@@ -2119,6 +2408,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
 
         results = []
+        suggestions = []  # Track devices with wrong driver
         rm = pyvisa.ResourceManager()
         
         progress = QtWidgets.QProgressDialog("Testing devices...", "Cancel", 0, len(self.devices), self)
@@ -2140,39 +2430,111 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 driver_name = dev_config.get("driver")
                 
                 if not resource or not driver_name:
-                    results.append(f"{dev_id}: Missing resource or driver")
+                    results.append(f"{dev_id}: FAILED - Missing resource or driver")
                     continue
                     
                 try:
-                    # Open raw resource first to check connectivity
-                    inst = rm.open_resource(resource)
-                    inst.timeout = 2000  # 2 second timeout for faster testing
-                    inst.close()
-                    
-                    # Now try to instantiate driver
-                    cls = get_driver_class(driver_name)
-                    if not cls:
-                        results.append(f"{dev_id}: Driver {driver_name} not found")
-                        continue
-                        
+                    # Create session for testing
                     session = VisaSession(resource, rm, timeout_ms=2000)
-                    driver = cls(dev_id, session)
-                    
-                    # Basic query
-                    idn = driver.session.query("*IDN?")
-                    driver.shutdown()
-                    
-                    results.append(f"{dev_id}: OK ({idn.strip()})")
-                    
+
+                    # Get IDN
+                    try:
+                        idn = session.query("*IDN?").strip()
+                    except Exception as e:
+                        session.close()
+                        results.append(f"{dev_id}: FAILED - Cannot query *IDN?")
+                        results.append(f"  Error: {e}")
+                        continue
+
+                    # Check if configured driver is correct
+                    configured_cls = get_driver_class(driver_name)
+                    if not configured_cls:
+                        session.close()
+                        results.append(f"{dev_id}: FAILED - Driver '{driver_name}' not found")
+                        continue
+
+                    # Test if configured driver detects the device
+                    driver_matches = False
+                    try:
+                        driver_matches = configured_cls.detect(session)
+                    except Exception as e:
+                        logger.debug(f"Driver detect failed for {driver_name}: {e}")
+
+                    if driver_matches:
+                        # Driver is correct
+                        session.close()
+                        results.append(f"{dev_id}: OK")
+                        results.append(f"  IDN: {idn}")
+                    else:
+                        # Driver doesn't match - try to discover correct one
+                        correct_cls = discover_driver_cls(session, driver_hint=None)
+                        session.close()
+
+                        if correct_cls:
+                            correct_name = get_driver_name(correct_cls)
+                            if correct_name:
+                                results.append(f"{dev_id}: WRONG DRIVER")
+                                results.append(f"  Configured: {driver_name}")
+                                results.append(f"  Detected: {correct_name}")
+                                results.append(f"  IDN: {idn}")
+                                suggestions.append((i, dev_id, driver_name, correct_name, idn))
+                            else:
+                                results.append(f"{dev_id}: WRONG DRIVER")
+                                results.append(f"  Driver '{driver_name}' doesn't match device")
+                                results.append(f"  IDN: {idn}")
+                        else:
+                            results.append(f"{dev_id}: WRONG DRIVER")
+                            results.append(f"  Driver '{driver_name}' doesn't match device")
+                            results.append(f"  IDN: {idn}")
+                            results.append(f"  No compatible driver found")
+
                 except Exception as e:
-                    results.append(f"{dev_id}: Failed - {e}")
-                
+                    results.append(f"{dev_id}: FAILED - {e}")
+
                 progress.setValue(i + 1)
         finally:
             progress.close()
             rm.close()
 
-        QtWidgets.QMessageBox.information(self, "Test Results", "\n".join(results))
+        # Build message text
+        result_text = "\n".join(results)
+
+        # If there are suggestions, offer to fix them
+        if suggestions:
+            result_text += "\n\n" + "="*50 + "\n"
+            result_text += f"Found {len(suggestions)} device(s) with incorrect driver.\n"
+            result_text += "Would you like to automatically update these drivers?\n"
+            result_text += "="*50
+
+            msg_box = QtWidgets.QMessageBox(self)
+            msg_box.setWindowTitle("Device Test Results")
+            msg_box.setText(result_text)
+            msg_box.setIcon(QtWidgets.QMessageBox.Warning)
+            msg_box.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            msg_box.setDefaultButton(QtWidgets.QMessageBox.Yes)
+            msg_box.button(QtWidgets.QMessageBox.Yes).setText("Fix Drivers")
+            msg_box.button(QtWidgets.QMessageBox.No).setText("Keep Current")
+
+            result = msg_box.exec_()
+            if result == QtWidgets.QMessageBox.Yes:
+                # Apply the fixes
+                for idx, dev_id, old_driver, new_driver, idn in suggestions:
+                    self.devices[idx]["driver"] = new_driver
+                self._refresh_device_table()
+                self.config_changed.emit()
+                QtWidgets.QMessageBox.information(
+                    self,
+                    "Drivers Updated",
+                    f"Updated {len(suggestions)} driver(s) successfully."
+                )
+        else:
+            # No driver mismatches - just show results
+            msg_box = QtWidgets.QMessageBox(self)
+            msg_box.setWindowTitle("Device Test Results")
+            msg_box.setText(result_text)
+            msg_box.setIcon(QtWidgets.QMessageBox.Information)
+            msg_box.setStandardButtons(QtWidgets.QMessageBox.Ok)
+            msg_box.exec_()
 
     def _test_device_connection(self, dev_config: Dict[str, Any]):
         # Deprecated, kept for reference if needed but not used in UI

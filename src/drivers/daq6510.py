@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Set, Tuple
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+from src.drivers.schema import DeviceSignalConfigDefinition, DeviceGlobalConfigDefinition, DriverParameter, ParameterOption
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -100,6 +101,11 @@ class Daq6510Driver(BaseReadDevice):
             return False
 
     @classmethod
+    def supports_web_ui(cls) -> bool:
+        """DAQ6510 supports web interface via HTTP."""
+        return True
+
+    @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
         return {
             "channels": [str(i) for i in range(101, 123)],  # Default 7700 module
@@ -111,6 +117,109 @@ class Daq6510Driver(BaseReadDevice):
                 "mode": "DCV"
             }
         }
+
+    @classmethod
+    def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
+        # Currently no global settings exposed (e.g. Line Frequency is hardcoded 60Hz)
+        return DeviceGlobalConfigDefinition(parameters=[])
+
+    @classmethod
+    def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
+        # Define Mode Parameter
+        mode_options = [
+            ParameterOption(label=name, value=name)
+            for name in _MEASUREMENT_MODES.keys()
+        ]
+        mode_param = DriverParameter(
+            name="mode",
+            label="Mode",
+            type="select",
+            default="DCV",
+            options=mode_options
+        )
+
+        # Define Range Parameter (dependent on mode)
+        range_options_map = {}
+        for func, ranges in _RANGES_BY_FUNCTION.items():
+            range_options_map[func] = [
+                ParameterOption(label=r, value=r) for r in ranges
+            ]
+
+        range_param = DriverParameter(
+            name="range",
+            label="Range",
+            type="select",
+            default="AUTO",
+            dependency="mode",
+            options_map=range_options_map
+        )
+
+        # Define NPLC Parameter
+        nplc_param = DriverParameter(
+            name="nplc",
+            label="NPLC",
+            type="float",
+            default=1.0,
+            options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
+            allow_custom=True
+        )
+
+        # Channels: 101-120 (General), 121-122 (Current only on 7700)
+        # We list all potential channels here.
+        channels = [str(i) for i in range(101, 123)]
+
+        return DeviceSignalConfigDefinition(
+            channels=channels,
+            parameters=[mode_param, range_param, nplc_param]
+        )
+
+    @classmethod
+    def validate_global_configuration(cls, settings: Dict[str, Any]) -> None:
+        pass
+
+    @classmethod
+    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+        # Use Base Validation for Schema checks (Ranges, Modes, NPLC)
+        super().validate_signal_configuration(settings, channel)
+
+        # Additional Custom Logic for Cross-Parameter Constraints (Channel vs Mode)
+        opts = settings.options
+        m_type_input = opts.get("mode") or opts.get("measurement_type", "DCV")
+
+        # Reverse lookup or direct match
+        friendly_mode = "DCV"
+        func = "VOLT:DC"
+
+        if str(m_type_input).upper() in _MEASUREMENT_MODES:
+            friendly_mode = str(m_type_input).upper()
+            func = _MEASUREMENT_MODES[friendly_mode]
+        else:
+            found = False
+            for k, v in _MEASUREMENT_MODES.items():
+                if v == m_type_input:
+                    friendly_mode = k
+                    func = v
+                    found = True
+                    break
+            if not found:
+                 # Should have been caught by schema validation if options map covers it
+                 pass
+
+        # Validate Channel Capabilities (if channel provided)
+        if channel:
+            try:
+                ch_id = int(channel)
+            except ValueError:
+                # Schema validation catches invalid channel strings if not in channels list
+                return
+
+            if ch_id in _7700_GENERAL_CHANNELS:
+                if func not in _ALLOWED_GENERAL_FUNCS:
+                    raise ValueError(f"Channel {channel} does not support {friendly_mode}")
+            elif ch_id in _7700_CURRENT_CHANNELS:
+                if func not in _ALLOWED_CURRENT_FUNCS:
+                    raise ValueError(f"Channel {channel} supports CURRENT only. Requested: {friendly_mode}")
+
 
     def list_channels(self) -> List[str]:
         return [str(i) for i in range(101, 123)]

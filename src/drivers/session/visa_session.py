@@ -70,9 +70,51 @@ class VisaSession(InstrumentSession):
         except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
             logger.warning("Failed to set VISA encoding for %s: %s", resource_name, exc)
 
+        # Set appropriate termination for SOCKET connections
+        # Many instruments (like Lake Shore) using raw socket connections expect \n
+        if 'SOCKET' in resource_name:
+            try:
+                self._inst.read_termination = '\n'
+                self._inst.write_termination = '\n'
+                logger.debug("Set termination to \\n for SOCKET connection: %s", resource_name)
+            except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
+                logger.warning("Failed to set termination for SOCKET %s: %s", resource_name, exc)
+
     @property
     def resource_name(self) -> str:
         return self._resource_name
+
+    @property
+    def read_termination(self) -> Optional[str]:
+        """Get the read termination character(s)."""
+        try:
+            return self._inst.read_termination
+        except (AttributeError, pyvisa.errors.Error):
+            return None
+
+    @read_termination.setter
+    def read_termination(self, value: Optional[str]) -> None:
+        """Set the read termination character(s)."""
+        try:
+            self._inst.read_termination = value
+        except (AttributeError, pyvisa.errors.Error) as exc:
+            logger.warning("Failed to set read_termination for %s: %s", self._resource_name, exc)
+
+    @property
+    def write_termination(self) -> Optional[str]:
+        """Get the write termination character(s)."""
+        try:
+            return self._inst.write_termination
+        except (AttributeError, pyvisa.errors.Error):
+            return None
+
+    @write_termination.setter
+    def write_termination(self, value: Optional[str]) -> None:
+        """Set the write termination character(s)."""
+        try:
+            self._inst.write_termination = value
+        except (AttributeError, pyvisa.errors.Error) as exc:
+            logger.warning("Failed to set write_termination for %s: %s", self._resource_name, exc)
 
     def write(self, cmd: str) -> None:
         try:

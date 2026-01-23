@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+from src.drivers.schema import DeviceSignalConfigDefinition, DriverParameter, ParameterOption
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -37,6 +38,11 @@ _RANGES_BY_FUNCTION: Dict[str, List[str]] = {
     "ACI": ["AUTO", "0.0001", "0.001", "0.01", "0.1", "1.0", "3.0"],
     "2WRES": ["AUTO", "100", "1000", "10000", "100000", "1000000", "10000000", "100000000"],
     "4WRES": ["AUTO", "100", "1000", "10000", "100000", "1000000", "10000000", "100000000"],
+    "FREQ": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "PER": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "TEMP": ["AUTO"],
+    "CONT": ["AUTO"],
+    "DIOD": ["AUTO"],
 }
 
 _NPLC_OPTIONS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
@@ -79,6 +85,11 @@ class Dmm6500Driver(BaseReadDevice):
         return "KEITHLEY" in idn and "DMM6500" in idn
 
     @classmethod
+    def supports_web_ui(cls) -> bool:
+        """DMM6500 supports web interface via HTTP."""
+        return True
+
+    @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
         return {
             "channels": ["ch1"],
@@ -90,6 +101,78 @@ class Dmm6500Driver(BaseReadDevice):
                 "mode": "DCV"
             }
         }
+
+    @classmethod
+    def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
+        # Define Mode Parameter
+        mode_options = [
+            ParameterOption(label=name, value=name)
+            for name in _MEASUREMENT_MODES.keys()
+        ]
+        mode_param = DriverParameter(
+            name="mode",
+            label="Mode",
+            type="select",
+            default="DCV",
+            options=mode_options
+        )
+
+        # Define Range Parameter (dependent on mode)
+        # Map ranges: _RANGES_BY_FUNCTION keys match mode values
+        range_options_map = {}
+        for func, ranges in _RANGES_BY_FUNCTION.items():
+            range_options_map[func] = [
+                ParameterOption(label=r, value=r) for r in ranges
+            ]
+
+        range_param = DriverParameter(
+            name="range",
+            label="Range",
+            type="select",
+            default="AUTO",
+            dependency="mode",
+            options_map=range_options_map
+        )
+
+        # Define NPLC Parameter
+        nplc_param = DriverParameter(
+            name="nplc",
+            label="NPLC",
+            type="float", # using float so we have min/max/step if needed, though NPLC is discrete usually we allow selection
+            # But the UI showed a combo box for NPLC choices.
+            # So maybe we should use 'select' type for NPLC if we want specific values?
+            # Existing UI config_editor.py uses QComboBox for NPLC populated from list.
+            # So let's use 'select' type for NPLC here too.
+            default=1.0,
+            options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
+            allow_custom=True # Allow custom NPLC? Usually yes.
+        )
+        # Wait, allow_custom=True acts as a combo box with edit.
+        # But if type="float", generally implies a SpinBox.
+        # Let's check schema. type="select" with allow_custom=True is good for "Pick 1.0 or type 1.23".
+
+        channels = ["ch1"]
+
+        return DeviceSignalConfigDefinition(
+            channels=channels,
+            parameters=[mode_param, range_param, nplc_param]
+        )
+
+    @classmethod
+    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+        # Custom validation logic for ch1 check
+        if channel and channel != "ch1":
+             raise ValueError(f"Invalid channel '{channel}'. Only 'ch1' is supported.")
+
+        # Use Base Validation for Schema checks (Ranges, Modes, NPLC)
+        super().validate_signal_configuration(settings, channel)
+
+    def validate_configuration(self, settings: ReadSettings, channel: str | None = None) -> None:
+        if settings.options.get("mode") not in _MEASUREMENT_MODES:
+            raise ValueError(f"Invalid mode: {settings.options.get('mode')}")
+        if channel and channel != "ch1":
+             raise ValueError(f"Invalid channel '{channel}'. Only 'ch1' is supported.")
+        # Add more validation if needed
 
     def list_channels(self) -> List[str]:
         return ["ch1"]

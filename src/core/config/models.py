@@ -14,6 +14,7 @@ class DeviceConfig(BaseModel):
     id: str
     resource: str
     driver_hint: str | None = None
+    options: dict[str, Any] = Field(default_factory=dict)  # Global device settings (e.g. sensor groups)
 
 
 class SignalReadConfig(BaseModel):

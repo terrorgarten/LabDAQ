@@ -7,6 +7,8 @@ from typing import Any, Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
+from src.drivers.schema import DeviceSignalConfigDefinition, DriverParameter, ParameterOption, DeviceGlobalConfigDefinition
+from src.drivers.utils import resolve_mode, normalize_dmm_options
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -26,6 +28,20 @@ _MEASUREMENT_MODES: Dict[str, str] = {
     "TEMP": "TEMP",
     "CONT": "CONT",
     "DIOD": "DIOD",
+}
+
+_RANGES_BY_FUNCTION: Dict[str, List[str]] = {
+    "DCV": ["AUTO", "0.1", "1.0", "10.0", "100.0", "1000.0"],
+    "ACV": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "DCI": ["AUTO", "0.00001", "0.0001", "0.001", "0.01", "0.1", "1.0", "10.0"],
+    "ACI": ["AUTO", "0.0001", "0.001", "0.01", "0.1", "1.0", "10.0"],
+    "2WRES": ["AUTO", "100", "1000", "10000", "100000", "1000000", "10000000", "100000000"],
+    "4WRES": ["AUTO", "100", "1000", "10000", "100000", "1000000", "10000000", "100000000"],
+    "FREQ": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "PER": ["AUTO", "0.1", "1.0", "10.0", "100.0", "750.0"],
+    "TEMP": ["AUTO"],
+    "CONT": ["AUTO"],
+    "DIOD": ["AUTO"],
 }
 
 _NPLC_OPTIONS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
@@ -61,6 +77,73 @@ class Dmm7510Driver(BaseReadDevice):
             return False
         return "KEITHLEY" in idn and "DMM7510" in idn
 
+    @classmethod
+    def supports_web_ui(cls) -> bool:
+        """DMM7510 supports web interface via HTTP."""
+        return True
+
+    @classmethod
+    def get_capabilities(cls) -> Dict[str, Any]:
+        return {
+            "channels": ["ch1"],
+            "nplc": _NPLC_OPTIONS,
+            "modes": _MEASUREMENT_MODES,
+            "ranges": _RANGES_BY_FUNCTION,
+            "defaults": {
+                "nplc": 1.0,
+                "mode": "DCV"
+            }
+        }
+
+    @classmethod
+    def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
+        return DeviceGlobalConfigDefinition(parameters=[])
+
+    @classmethod
+    def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
+        mode_options = [
+            ParameterOption(label=name, value=name)
+            for name in _MEASUREMENT_MODES.keys()
+        ]
+        mode_param = DriverParameter(
+            name="mode",
+            label="Mode",
+            type="select",
+            default="DCV",
+            options=mode_options
+        )
+
+        # Define Range Parameter (dependent on mode)
+        range_options_map = {}
+        for func, ranges in _RANGES_BY_FUNCTION.items():
+            range_options_map[func] = [
+                ParameterOption(label=r, value=r) for r in ranges
+            ]
+
+        range_param = DriverParameter(
+            name="range",
+            label="Range",
+            type="select",
+            default="AUTO",
+            dependency="mode",
+            options_map=range_options_map
+        )
+
+        nplc_param = DriverParameter(
+            name="nplc",
+            label="NPLC",
+            type="float",
+            default=1.0,
+            options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
+            allow_custom=True
+        )
+
+        channels = ["ch1"]
+        return DeviceSignalConfigDefinition(
+            channels=channels,
+            parameters=[mode_param, range_param, nplc_param]
+        )
+
     def list_channels(self) -> List[str]:
         return ["ch1"]
 
@@ -72,21 +155,31 @@ class Dmm7510Driver(BaseReadDevice):
         if settings.rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
 
-        batch_size = 1 if settings.mode == ReadMode.SINGLE else max(1, settings.batch_size)
+        mode = resolve_mode(settings.mode)
+        batch_size = 1 if mode == ReadMode.SINGLE else max(1, settings.batch_size)
+
         normalized = ReadSettings(
-            mode=settings.mode,
+            mode=mode,
             rate_hz=settings.rate_hz,
             batch_size=batch_size,
             options=dict(settings.options),
         )
-        cfg = self._normalize_options(normalized)
+
+        cfg = normalize_dmm_options(
+            normalized,
+            _MEASUREMENT_MODES,
+            _RANGES_BY_FUNCTION,
+            _NPLC_OPTIONS,
+            _AUTZERO_OPTIONS
+        )
+        cfg["sample_rate"] = normalized.rate_hz
+        cfg["digits"] = 6
 
         self._channel_settings = {"ch1": normalized}
         self._config = cfg
-        self._mode = normalized.mode
+        self._mode = mode
 
-        if normalized.mode == ReadMode.BUFFERED:
-            # Use configured sample_rate if provided, else rate_hz
+        if mode == ReadMode.BUFFERED:
             self._sample_rate = float(cfg.get("sample_rate", normalized.rate_hz))
             if self._sample_rate <= 0:
                 self._sample_rate = normalized.rate_hz
@@ -95,58 +188,6 @@ class Dmm7510Driver(BaseReadDevice):
             self._sample_rate = None
             self._sample_count = None
 
-    def _normalize_options(self, settings: ReadSettings) -> Dict[str, Any]:
-        opts = dict(settings.options)
-
-        measurement_type = str(opts.get("measurement_type", "DCV")).upper()
-        if measurement_type not in _MEASUREMENT_MODES:
-            measurement_type = "DCV"
-        func = _MEASUREMENT_MODES[measurement_type]
-
-        # Digitizing func not used in this simple SCPI path, but kept for future extension
-        digitizing_func = "VOLT" if "VOLT" in func else "CURR"
-
-        rng = str(opts.get("range", "AUTO")).upper()
-
-        nplc = float(opts.get("nplc", 1.0))
-        if nplc not in _NPLC_OPTIONS:
-            nplc = min(_NPLC_OPTIONS, key=lambda x: abs(x - nplc))
-
-        autozero = str(opts.get("autozero", "ON")).upper()
-        if autozero not in _AUTZERO_OPTIONS:
-            autozero = "ON"
-
-        digits = int(opts.get("digits", 7))
-
-        # Use either explicit sample_rate or the requested rate_hz
-        sample_rate = float(opts.get("sample_rate", settings.rate_hz))
-        if sample_rate <= 0:
-            sample_rate = settings.rate_hz
-
-        sample_count = int(settings.batch_size)
-
-        # Optional: allow a larger buffer than the batch size
-        # If not configured, default to exactly the batch size.
-        buffer_points_opt = opts.get("buffer_points")
-        if buffer_points_opt is not None:
-            buffer_points = max(sample_count, int(buffer_points_opt))
-        else:
-            buffer_points = sample_count
-
-        if buffer_points > _MAX_TRACE_POINTS:
-            buffer_points = _MAX_TRACE_POINTS
-
-        return {
-            "func": func,
-            "digitizing_func": digitizing_func,
-            "range": rng,
-            "nplc": nplc,
-            "autozero": autozero,
-            "digits": digits,
-            "sample_rate": sample_rate,
-            "sample_count": sample_count,
-            "buffer_points": buffer_points,
-        }
 
     def start_acquisition(self) -> None:
         if not self._channel_settings or self._mode is None:
