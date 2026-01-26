@@ -31,6 +31,7 @@ hiddenimports = [
     'src.drivers.daq6510',
     'src.drivers.dmm6500',
     'src.drivers.dmm7510',
+    'src.drivers.keysight34970a',
     'src.drivers.mock_daq6510',
     'src.drivers.mock_dmm6500',
     'src.drivers.registry',
