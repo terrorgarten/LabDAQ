@@ -8,7 +8,12 @@ from typing import Any, Dict, List, Set, Tuple
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
-from src.drivers.schema import DeviceSignalConfigDefinition, DeviceGlobalConfigDefinition, DriverParameter, ParameterOption
+from src.drivers.schema import (
+    DeviceGlobalConfigDefinition,
+    DeviceSignalConfigDefinition,
+    DriverParameter,
+    ParameterOption,
+)
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -784,12 +789,12 @@ class Daq6510Driver(BaseReadDevice):
         """Parse SCPI comma-separated response into floats"""
         if not resp:
             return []
-        
+
         # Check for error strings in bulk data
         if "FAILURE" in resp or "error" in resp.lower():
             logger.error("%s Device returned error string in list data: %s", self._log_prefix, resp)
             raise RuntimeError(f"Device returned error: {resp}")
-            
+
         try:
             return [float(x) for x in resp.split(",")]
         except ValueError as e:

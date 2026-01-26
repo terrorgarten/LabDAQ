@@ -1,15 +1,14 @@
 """Tests for TVO Temperature Plugin"""
-import pytest
 import numpy as np
-
+import pytest
+from src.core.models import ReadMode, SampleChunk
 from src.plugins.tvo_temp import (
-    TvoTempPlugin,
-    TVO_SERIAL_NUMBERS,
     TVO_CALIBRATION_DATA,
+    TVO_SERIAL_NUMBERS,
+    TvoTempPlugin,
     calculate_tvo_temperature,
     get_tvo_coefficients,
 )
-from src.core.models import SampleChunk, ReadMode
 
 
 class TestTvoCalibration:

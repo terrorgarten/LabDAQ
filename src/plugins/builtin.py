@@ -1,12 +1,13 @@
 """Example built-in plugins demonstrating single-input and multi-input patterns."""
 from __future__ import annotations
 
+from src.plugins.multiply import MultiplyPlugin
+from src.plugins.pt100 import Pt100TempPlugin
+from src.plugins.scale import ScalePlugin
+from src.plugins.scatter import VoltageCurrentScatterPlugin
+
 # Import plugins to ensure they are registered
 from src.plugins.shunt import ShuntCurrentPlugin
-from src.plugins.scatter import VoltageCurrentScatterPlugin
-from src.plugins.multiply import MultiplyPlugin
-from src.plugins.scale import ScalePlugin
-from src.plugins.pt100 import Pt100TempPlugin
 from src.plugins.tvo_temp import TvoTempPlugin
 
 __all__ = [

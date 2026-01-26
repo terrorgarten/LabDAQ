@@ -29,14 +29,14 @@ class CsvSink(BaseSink):
         self.directory = Path(directory)
         self.flush_every = max(1, flush_every)
         self.topic_prefix = topic_prefix
-        
+
         if auto_timestamp:
             from datetime import datetime
             timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             self.filename = f"{timestamp}_{filename}"
         else:
             self.filename = filename
-        
+
         self._subscription: Optional[Subscription] = None
         self._buffer: Deque[SampleChunk] = deque()
         self._buffer_lock = threading.Lock()

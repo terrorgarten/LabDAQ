@@ -14,13 +14,10 @@ from __future__ import annotations
 import pytest
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.keysight34970a import (
-    Keysight34970ADriver,
     _CARD_DEFINITIONS,
-    _MEASUREMENT_MODES,
-    _RANGES_BY_FUNCTION,
-    _NPLC_OPTIONS,
+    Keysight34970ADriver,
 )
-from src.drivers.registry import iter_registered_drivers, get_driver_class
+from src.drivers.registry import get_driver_class, iter_registered_drivers
 from src.drivers.session.base import InstrumentSession
 
 

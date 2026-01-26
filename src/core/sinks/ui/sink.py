@@ -20,7 +20,13 @@ from src.core.models import SampleBatch
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
-from src.core.sinks.ui.view import LivePlotWindow, PlotDescriptor, CurveDescriptor, ConstantLine, UiApp
+from src.core.sinks.ui.view import (
+    ConstantLine,
+    CurveDescriptor,
+    LivePlotWindow,
+    PlotDescriptor,
+    UiApp,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +124,7 @@ class PyQtGraphSink(BaseSink):
         # Initialize queues here to ensure they are fresh on every attach
         self._snapshot_queue = mp.Queue(maxsize=self._config.queue_size)
         self._control_queue = mp.Queue(maxsize=8)
-        
+
         self._subscription = bus.subscribe(self._config.topic_prefix, self._handle_batch)
         logger.info("PyQtGraph sink subscribed to %s", self._config.topic_prefix)
         self._start_ui()
@@ -132,17 +138,17 @@ class PyQtGraphSink(BaseSink):
         if self._publisher_thread and self._publisher_thread.is_alive():
             self._publisher_thread.join(timeout=1.0)
         self._stop_event.set()
-        
+
         if self._control_queue:
             try:
                 self._control_queue.put_nowait("stop")
             except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
                 pass
-        
+
         self._stop_monitor()
         if self._ui_service:
             self._ui_service.stop()
-        
+
         # Prevent hanging on exit if queues are full
         if self._snapshot_queue:
             try:
@@ -151,7 +157,7 @@ class PyQtGraphSink(BaseSink):
             except Exception:
                 pass
             self._snapshot_queue = None
-        
+
         if self._control_queue:
             try:
                 self._control_queue.cancel_join_thread()
@@ -159,7 +165,7 @@ class PyQtGraphSink(BaseSink):
             except Exception:
                 pass
             self._control_queue = None
-        
+
         if self._status_queue:
             try:
                 self._status_queue.cancel_join_thread()
@@ -167,7 +173,7 @@ class PyQtGraphSink(BaseSink):
             except Exception:
                 pass
             self._status_queue = None
-            
+
         self._ui_service = None
         self._bus = None
 
@@ -255,7 +261,7 @@ class PyQtGraphSink(BaseSink):
                             discarded += 1
                         except queue.Empty:
                             break
-                    
+
                     # Now put the latest data
                     try:
                         self._snapshot_queue.put_nowait(payload)

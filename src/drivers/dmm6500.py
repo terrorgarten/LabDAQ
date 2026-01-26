@@ -578,7 +578,7 @@ class Dmm6500Driver(BaseReadDevice):
         if "FAILURE" in resp or "error" in resp.lower():
             logger.error("%s Device returned error string in list data: %s", self._log_prefix, resp)
             raise RuntimeError(f"Device returned error: {resp}")
-            
+
         parts = resp.split(",")
         values: List[float] = []
         for part in parts:

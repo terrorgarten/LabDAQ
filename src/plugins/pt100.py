@@ -41,9 +41,9 @@ class Pt100TempPlugin(BaseSignalPlugin):
         self._voltage_signal = config["inputs"][0]
         # Current signal is optional in our logic, but config might provide it if selected
         self._current_signal = config["inputs"][1] if len(config["inputs"]) > 1 else None
-        
+
         self._output_signal = config["outputs"][0]["id"]
-        
+
         self._fixed_current = float(self.params.get("fixed_current", 0.001))
         self._use_fixed = bool(self.params.get("use_fixed_current", False))
 
@@ -70,11 +70,11 @@ class Pt100TempPlugin(BaseSignalPlugin):
         else:
             if not self._current_signal:
                 return []
-                
+
             i_chunk = inputs.get(self._current_signal)
             if i_chunk is None:
                 return []
-            
+
             # Simple length check alignment
             if i_chunk.values.size != v_chunk.values.size:
                 n = min(v_chunk.values.size, i_chunk.values.size)
@@ -86,19 +86,19 @@ class Pt100TempPlugin(BaseSignalPlugin):
 
         # Avoid division by zero
         valid_mask = (np.abs(current_vals) > 1e-9)
-        
+
         # Initialize result array with NaNs
         temp_values = np.full_like(v_chunk_vals, np.nan)
-        
+
         # Calculate Resistance where valid: R = V / I
         r_values = np.divide(v_chunk_vals, current_vals, where=valid_mask, out=np.full_like(v_chunk_vals, np.nan))
-        
+
         # Filter valid R range (0.1 to 500 Ohm)
         r_valid_mask = valid_mask & (r_values > 0.1) & (r_values < 500.0)
-        
+
         # Calculate Temperature: T = sum(Kn * (ln(R)^n))
         Kn = np.array([9.35055, 39.4229, -35.1221, 21.4523, -6.1763, 0.849805, -0.0262748])
-        
+
         valid_r = r_values[r_valid_mask]
         if valid_r.size > 0:
             log_r = np.log(valid_r)

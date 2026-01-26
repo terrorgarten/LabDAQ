@@ -56,7 +56,7 @@ class PluginWorker(threading.Thread):
         )
 
         import time
-        
+
         # Subscribe to all input signals
         for sig_id in self.plugin.input_signals:
             topic = f"data.{sig_id}"
@@ -73,7 +73,7 @@ class PluginWorker(threading.Thread):
             wait_time = max(0.001, next_process - now)
             self._pending_process.wait(timeout=wait_time)
             self._pending_process.clear()
-            
+
             # Only process if interval has elapsed (batch processing)
             now = time.perf_counter()
             if now >= next_process:

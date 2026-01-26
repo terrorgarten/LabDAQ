@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 import numpy as np
-
 from src.core.models import ReadMode, SampleBatch, SampleChunk
 from src.plugins.base import BaseSignalPlugin
 from src.plugins.worker import PluginWorker

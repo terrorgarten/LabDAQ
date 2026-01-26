@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import pytest
-from typing import Dict, Any
+from typing import Dict
 
-from src.core.models import ReadMode, ReadSettings, SampleChunk
+import pytest
+from src.core.models import ReadMode, ReadSettings
 from src.drivers.lakeshore218 import Lakeshore218Driver
 from src.drivers.session.base import InstrumentSession
+
 
 class MockLakeshoreSession(InstrumentSession):
     def __init__(self, resource_name: str = "GPIB0::12::INSTR"):

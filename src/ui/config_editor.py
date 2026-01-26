@@ -2,21 +2,24 @@ from __future__ import annotations
 
 import copy
 import logging
-import time
 import re
+import time
 import webbrowser
 from typing import Any, Dict, List
 
 import numpy as np
 import pyvisa
-from PyQt5 import QtCore, QtWidgets, QtGui
-
-from src.core.models import ReadSettings, ReadMode
-from src.drivers.registry import get_driver_class, list_registered_drivers, discover_driver_cls, get_driver_name
+from PyQt5 import QtCore, QtGui, QtWidgets
+from src.core.models import ReadMode, ReadSettings
+from src.drivers.registry import (
+    discover_driver_cls,
+    get_driver_class,
+    get_driver_name,
+    list_registered_drivers,
+)
 from src.drivers.session.visa_session import VisaSession
-from src.plugins.registry import list_registered_plugins, get_plugin_class
+from src.plugins.registry import get_plugin_class, list_registered_plugins
 from src.ui.theme import configure_table_modern
-
 
 logger = logging.getLogger(__name__)
 
@@ -612,7 +615,7 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
         self.range_combo.clear()
         self.range_combo.addItem("AUTO")
-        
+
         ranges_map = caps.get("ranges", {})
         selected_ranges = []
 
@@ -804,7 +807,7 @@ class SignalConfigDialog(QtWidgets.QDialog):
             else:
                 logger.debug(f"NOT saving mode - data is None and text is '{mode_text}'")
         else:
-            logger.debug(f"Mode combo HIDDEN")
+            logger.debug("Mode combo HIDDEN")
 
         # Only include Range if visible and enabled (including AUTO)
         if not self.range_combo.isHidden() and self.range_combo.isEnabled():
@@ -893,17 +896,17 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         layout = QtWidgets.QFormLayout(self)
         layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         layout.setSpacing(10)
-        
+
         self.id_edit = QtWidgets.QLineEdit()
         self.id_edit.setPlaceholderText("e.g. my_multimeter")
         self.id_edit.setToolTip("Unique name for this device used in configuration.")
         layout.addRow("Device ID:", self.id_edit)
-        
+
         self.resource_edit = QtWidgets.QLineEdit()
         self.resource_edit.setPlaceholderText("e.g. GPIB0::22::INSTR")
         self.resource_edit.setToolTip("VISA resource address for connection (e.g. GPIB0::12::INSTR, TCPIP::...)")
         layout.addRow("VISA Resource:", self.resource_edit)
-        
+
         self.driver_combo = QtWidgets.QComboBox()
         self.driver_combo.setToolTip("Python driver that manages communication with this device.")
         # Populate with registered drivers
@@ -1362,11 +1365,11 @@ class PlotConfigDialog(QtWidgets.QDialog):
         self.title_edit.setText(self.plot_data.get("title", ""))
         self.x_label_edit.setText(self.plot_data.get("x_axis_label", ""))
         self.y_label_edit.setText(self.plot_data.get("y_axis_label", ""))
-        
+
         if "y_min" in self.plot_data and self.plot_data["y_min"] is not None:
             self.y_min_check.setChecked(True)
             self.y_min_spin.setValue(self.plot_data["y_min"])
-            
+
         if "y_max" in self.plot_data and self.plot_data["y_max"] is not None:
             self.y_max_check.setChecked(True)
             self.y_max_spin.setValue(self.plot_data["y_max"])
@@ -1517,7 +1520,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
         self.resize(500, 600)
         self.plugin_data = plugin_data or {}
         self.available_signals = available_signals or []
-        
+
         # Storage for dynamic widgets
         self.input_widgets = []
         self.output_widgets = []
@@ -1545,7 +1548,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
         self.type_combo.currentIndexChanged.connect(self._on_type_changed)
         type_layout.addWidget(self.type_combo)
         layout.addLayout(type_layout)
-        
+
         # Description Label
         self.desc_label = QtWidgets.QLabel("")
         self.desc_label.setWordWrap(True)
@@ -1578,10 +1581,10 @@ class PluginConfigDialog(QtWidgets.QDialog):
                 self.type_combo.blockSignals(True)
                 self.type_combo.setCurrentIndex(index)
                 self.type_combo.blockSignals(False)
-        
+
         # Trigger UI build
         self._on_type_changed()
-        
+
         # Populate values if editing
         if self.plugin_data:
             self._populate_values()
@@ -1594,7 +1597,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
             if widget:
                 widget.setParent(None)
                 widget.deleteLater()
-        
+
         self.input_widgets = []
         self.output_widgets = []
         self.param_widgets = {}
@@ -1684,11 +1687,11 @@ class PluginConfigDialog(QtWidgets.QDialog):
                     widget = QtWidgets.QLineEdit()
                     if default is not None:
                         widget.setText(str(default))
-                
+
                 layout.addRow(label + ":", widget)
                 self.param_widgets[name] = widget
             self.dynamic_layout.addWidget(group)
-            
+
         self.dynamic_layout.addStretch()
         self.dynamic_container.updateGeometry()
 
@@ -1727,7 +1730,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
     def get_config(self):
         inputs = [w.currentText() for w in self.input_widgets]
         outputs = [{"id": w.text(), "kind": "time_series"} for w in self.output_widgets]
-        
+
         params = {}
         for name, widget in self.param_widgets.items():
             if isinstance(widget, (QtWidgets.QDoubleSpinBox, QtWidgets.QSpinBox)):
@@ -1983,7 +1986,7 @@ class CsvConfigWidget(QtWidgets.QWidget):
         self.enabled_cb.setStyleSheet("QCheckBox { background: transparent; }")
         self.enabled_cb.setChecked(self.config.get("enabled", True))
         layout.addRow("", self.enabled_cb)
-        
+
         # Directory with open button
         dir_layout = QtWidgets.QHBoxLayout()
         self.dir_edit = QtWidgets.QLineEdit(self.config.get("directory", "data"))
@@ -2018,9 +2021,9 @@ class CsvConfigWidget(QtWidgets.QWidget):
 
     def _open_data_folder(self):
         """Open the data folder in file explorer."""
-        from pathlib import Path
-        import subprocess
         import platform
+        import subprocess
+        from pathlib import Path
 
         try:
             data_dir = self.dir_edit.text() or "data"
@@ -2112,7 +2115,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # Set uniform row height to accommodate buttons properly
         self.device_table.verticalHeader().setDefaultSectionSize(44)
         dev_layout.addWidget(self.device_table)
-        
+
         dev_btns = QtWidgets.QHBoxLayout()
         dev_btns.setSpacing(8)
         self.btn_add_dev = QtWidgets.QPushButton("Add Device")
@@ -2121,11 +2124,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_edit_dev.clicked.connect(self._edit_device)
         self.btn_remove_dev = QtWidgets.QPushButton("Remove Device")
         self.btn_remove_dev.clicked.connect(self._remove_device)
-        
+
         dev_btns.addWidget(self.btn_add_dev)
         dev_btns.addWidget(self.btn_edit_dev)
         dev_btns.addWidget(self.btn_remove_dev)
-        
+
         self.btn_test_devs = QtWidgets.QPushButton("Test All Devices")
         self.btn_test_devs.clicked.connect(self._test_all_devices)
         dev_btns.addWidget(self.btn_test_devs)
@@ -2133,9 +2136,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_scan = QtWidgets.QPushButton("Scan for Devices")
         self.btn_scan.clicked.connect(self.scan_requested.emit)
         dev_btns.addWidget(self.btn_scan)
-        
+
         dev_layout.addLayout(dev_btns)
-        
+
         # Help text at bottom
         dev_help = create_help_label(
             "Configure your measurement devices (DMMs, DAQs, etc.). "
@@ -2161,7 +2164,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.signal_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         self.signal_table.horizontalHeader().setStretchLastSection(True)
         sig_layout.addWidget(self.signal_table)
-        
+
         sig_btns = QtWidgets.QHBoxLayout()
         sig_btns.setSpacing(8)
         self.btn_add_sig = QtWidgets.QPushButton("Add Signal")
@@ -2170,21 +2173,21 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_edit_sig.clicked.connect(self._edit_signal)
         self.btn_remove_sig = QtWidgets.QPushButton("Remove Signal")
         self.btn_remove_sig.clicked.connect(self._remove_signal)
-        
+
         sig_btns.addWidget(self.btn_add_sig)
         sig_btns.addWidget(self.btn_edit_sig)
         sig_btns.addWidget(self.btn_remove_sig)
-        
+
         self.btn_add_all_channels = QtWidgets.QPushButton("Add All Channels")
         self.btn_add_all_channels.clicked.connect(self._add_all_channels)
         sig_btns.addWidget(self.btn_add_all_channels)
-        
+
         self.btn_test_all = QtWidgets.QPushButton("Test Signals")
         self.btn_test_all.clicked.connect(self._test_all_channels)
         sig_btns.addWidget(self.btn_test_all)
-        
+
         sig_layout.addLayout(sig_btns)
-        
+
         # Help text at bottom
         sig_help = create_help_label(
             "Define measurement signals by selecting device channels and configuring measurement parameters. "
@@ -2210,7 +2213,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plugin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         self.plugin_table.horizontalHeader().setStretchLastSection(True)
         plugin_layout.addWidget(self.plugin_table)
-        
+
         plugin_btns = QtWidgets.QHBoxLayout()
         plugin_btns.setSpacing(8)
         self.btn_add_plugin = QtWidgets.QPushButton("Add Plugin")
@@ -2221,13 +2224,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_dup_plugin.clicked.connect(self._duplicate_plugin)
         self.btn_remove_plugin = QtWidgets.QPushButton("Remove Plugin")
         self.btn_remove_plugin.clicked.connect(self._remove_plugin)
-        
+
         plugin_btns.addWidget(self.btn_add_plugin)
         plugin_btns.addWidget(self.btn_edit_plugin)
         plugin_btns.addWidget(self.btn_dup_plugin)
         plugin_btns.addWidget(self.btn_remove_plugin)
         plugin_layout.addLayout(plugin_btns)
-        
+
         # Help text at bottom
         plugin_help = create_help_label(
             "Add data processing plugins to create derived signals (e.g., multiply voltage × current to get power). "
@@ -2242,7 +2245,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plot_layout = QtWidgets.QVBoxLayout(plot_tab)
         plot_layout.setSpacing(12)
         plot_layout.setContentsMargins(12, 12, 12, 12)
-        
+
         self.plot_table = QtWidgets.QTableWidget()
         self.plot_table.setColumnCount(3)
         self.plot_table.setHorizontalHeaderLabels(["Title", "X Label", "Y Label"])
@@ -2253,7 +2256,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plot_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         self.plot_table.horizontalHeader().setStretchLastSection(True)
         plot_layout.addWidget(self.plot_table)
-        
+
         plot_btns = QtWidgets.QHBoxLayout()
         plot_btns.setSpacing(8)
         self.btn_add_plot = QtWidgets.QPushButton("Add Plot")
@@ -2264,16 +2267,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_dup_plot.clicked.connect(self._duplicate_plot)
         self.btn_remove_plot = QtWidgets.QPushButton("Remove Plot")
         self.btn_remove_plot.clicked.connect(self._remove_plot)
-        
+
         plot_btns.addWidget(self.btn_add_plot)
         plot_btns.addWidget(self.btn_edit_plot)
         plot_btns.addWidget(self.btn_dup_plot)
         plot_btns.addWidget(self.btn_remove_plot)
-        
+
         self.btn_auto_plot = QtWidgets.QPushButton("Auto-Generate Plots")
         self.btn_auto_plot.clicked.connect(self._auto_generate_plots)
         plot_btns.addWidget(self.btn_auto_plot)
-        
+
         plot_layout.addLayout(plot_btns)
 
         # Global UI Settings
@@ -2293,7 +2296,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         ui_settings_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
 
         plot_layout.addWidget(ui_settings_group)
-        
+
         # Help text at bottom
         plot_help = create_help_label(
             "Configure plots for real-time data visualization. Each plot can display multiple signals as curves. "
@@ -2375,7 +2378,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _edit_device(self):
         row = self.device_table.currentRow()
         if row < 0: return
-        
+
         dev = self.devices[row]
         dlg = DeviceConfigDialog(self, dev)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
@@ -2434,7 +2437,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         results = []
         suggestions = []  # Track devices with wrong driver
         rm = pyvisa.ResourceManager()
-        
+
         progress = QtWidgets.QProgressDialog("Testing devices...", "Cancel", 0, len(self.devices), self)
         progress.setWindowTitle("Device Test")
         progress.setWindowModality(QtCore.Qt.WindowModal)
@@ -2445,18 +2448,18 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             for i, dev_config in enumerate(self.devices):
                 if progress.wasCanceled():
                     break
-                
+
                 dev_id = dev_config.get("id", "unknown")
                 progress.setLabelText(f"Testing {dev_id}...")
                 QtWidgets.QApplication.processEvents()
 
                 resource = dev_config.get("resource")
                 driver_name = dev_config.get("driver")
-                
+
                 if not resource or not driver_name:
                     results.append(f"{dev_id}: FAILED - Missing resource or driver")
                     continue
-                    
+
                 try:
                     # Create session for testing
                     session = VisaSession(resource, rm, timeout_ms=2000)
@@ -2510,7 +2513,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                             results.append(f"{dev_id}: WRONG DRIVER")
                             results.append(f"  Driver '{driver_name}' doesn't match device")
                             results.append(f"  IDN: {idn}")
-                            results.append(f"  No compatible driver found")
+                            results.append("  No compatible driver found")
 
                 except Exception as e:
                     results.append(f"{dev_id}: FAILED - {e}")
@@ -2653,7 +2656,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _edit_plugin(self):
         row = self.plugin_table.currentRow()
         if row < 0: return
-        
+
         plugin = self.plugins[row]
         available = self._get_all_signal_ids()
         dlg = PluginConfigDialog(self, plugin, available_signals=available)
@@ -2665,9 +2668,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _duplicate_plugin(self):
         row = self.plugin_table.currentRow()
         if row < 0: return
-        
+
         plugin = copy.deepcopy(self.plugins[row])
-        
+
         # Generate new ID
         base_id = plugin.get("id", "plugin")
         new_id = f"{base_id}_copy"
@@ -2676,7 +2679,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             new_id = f"{base_id}_copy{counter}"
             counter += 1
         plugin["id"] = new_id
-        
+
         # Update output IDs to avoid collision
         outputs = plugin.get("outputs", [])
         for out in outputs:
@@ -2694,7 +2697,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             out["id"] = new_out_id
             # Add to all_ids so next output in this loop doesn't collide (unlikely but good practice)
             all_ids.append(new_out_id)
-            
+
         self.plugins.append(plugin)
         self._refresh_plugin_table()
         self.config_changed.emit()
@@ -2710,7 +2713,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self.signals:
             QtWidgets.QMessageBox.information(self, "Info", "No signals configured.")
             return
-            
+
         # Group signals by device
         dev_signals = {}
         for sig in self.signals:
@@ -2718,41 +2721,41 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             if dev_id not in dev_signals:
                 dev_signals[dev_id] = []
             dev_signals[dev_id].append(sig)
-            
+
         results = []
         rm = pyvisa.ResourceManager()
-        
+
         progress = QtWidgets.QProgressDialog("Initializing test...", "Cancel", 0, len(dev_signals), self)
         progress.setWindowTitle("Channel Test")
         progress.setWindowModality(QtCore.Qt.WindowModal)
         progress.setWindowFlags(progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         progress.setMinimumWidth(400)
         progress.show()
-        
+
         try:
             for i, (dev_id, signals) in enumerate(dev_signals.items()):
                 if progress.wasCanceled():
                     break
-                
+
                 progress.setLabelText(f"Testing device {dev_id} ({len(signals)} channels)...")
                 QtWidgets.QApplication.processEvents()
-                    
+
                 # Find device config
                 dev_conf = next((d for d in self.devices if d["id"] == dev_id), None)
                 if not dev_conf:
                     results.append(f"{dev_id}: Device config not found")
                     continue
-                    
+
                 try:
                     # Instantiate driver
                     cls = get_driver_class(dev_conf.get("driver", ""))
                     if not cls:
                         results.append(f"{dev_id}: Driver not found")
                         continue
-                        
+
                     session = VisaSession(dev_conf["resource"], rm, timeout_ms=2000)
                     driver = cls(dev_id, session)
-                    
+
                     # Configure channels
                     settings = {}
                     for s in signals:
@@ -2772,50 +2775,50 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                             batch_size=read_conf.get("batch_size", 1),
                             options=opts
                         )
-                        
+
                     driver.configure_channels(settings)
-                    
+
                     # Ensure device is in a clean state before starting
                     try:
                         driver.session.write(":ABOR")
                         driver.session.write("*CLS")
                     except Exception:
                         pass
-                        
+
                     driver.start_acquisition()
-                    
+
                     # Read one sample
                     data = driver.read()
-                    
+
                     driver.shutdown()
-                    
+
                     # Verify data
                     passed = 0
                     for ch, chunk in data.items():
                         if len(chunk.values) > 0 and not np.all(np.isnan(chunk.values)):
                             passed += 1
-                            
+
                     if passed == len(signals):
                         results.append(f"{dev_id}: Success ({passed}/{len(signals)} channels)")
                     else:
                         results.append(f"{dev_id}: Failed ({passed}/{len(signals)} channels read)")
-                    
+
                 except Exception as e:
                     results.append(f"{dev_id}: Failed - {str(e)}")
-                
+
                 progress.setValue(i + 1)
-                
+
         finally:
             progress.close()
             rm.close()
-            
+
         QtWidgets.QMessageBox.information(self, "Test Results", "\n".join(results))
 
     def _add_signal(self):
         if not self.devices:
             QtWidgets.QMessageBox.warning(self, "No Devices", "Please add or scan for devices first.")
             return
-            
+
         dlg = SignalConfigDialog(self.devices, self)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             self.signals.append(dlg.get_config())
@@ -2825,7 +2828,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _edit_signal(self):
         row = self.signal_table.currentRow()
         if row < 0: return
-        
+
         sig = self.signals[row]
         logger.debug(f"Editing signal: {sig.get('id')}, current config: {sig}")
         dlg = SignalConfigDialog(self.devices, self, sig)
@@ -2869,14 +2872,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             driver_name = dev.get("driver")
             if not driver_name:
                 continue
-                
+
             try:
                 cls = get_driver_class(driver_name)
                 if not cls:
                     continue
                 caps = cls.get_capabilities()
                 channels = caps.get("channels", [])
-                
+
                 for ch in channels:
                     # Check if signal already exists for this device/channel
                     exists = False
@@ -2884,13 +2887,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                         if s.get("device") == dev["id"] and str(s.get("channel")) == str(ch):
                             exists = True
                             break
-                    
+
                     if not exists:
                         # Create default signal config
                         sig_id = f"{dev['id']}_ch{ch}"
                         # Sanitize ID
                         sig_id = sig_id.replace(" ", "_").replace("-", "_").lower()
-                        
+
                         # Determine default options from capabilities - START EMPTY
                         options = {}
                         defaults = caps.get("defaults", {})
@@ -2944,17 +2947,17 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                             },
                             "plugins": []
                         }
-                        
+
                         # Special handling for current channels (e.g. 121, 122 on DAQ6510)
                         # This is a bit hacky, ideally driver caps would specify default mode per channel
                         if "daq6510" in driver_name.lower() and str(ch) in ["121", "122"]:
                              new_sig["read"]["options"]["mode"] = "CURR:DC"
-                        
+
                         self.signals.append(new_sig)
                         count += 1
             except Exception as e:
                 logger.error(f"Error adding channels for device {dev['id']}: {e}")
-                
+
         if count > 0:
             self._refresh_signal_table()
             self.config_changed.emit()
@@ -2990,7 +2993,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not all_signals:
             QtWidgets.QMessageBox.warning(self, "No Signals", "Please add signals or plugins first.")
             return
-            
+
         dlg = PlotConfigDialog(all_signals, self)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             self.plots.append(dlg.get_config())
@@ -3000,7 +3003,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _edit_plot(self):
         row = self.plot_table.currentRow()
         if row < 0: return
-        
+
         plot = self.plots[row]
         all_signals = [{"id": sid} for sid in self._get_all_signal_ids()]
         dlg = PlotConfigDialog(all_signals, self, plot)
@@ -3012,16 +3015,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     def _duplicate_plot(self):
         row = self.plot_table.currentRow()
         if row < 0: return
-        
+
         plot = copy.deepcopy(self.plots[row])
-        
+
         # Update title
         plot["title"] = f"{plot.get('title', 'Plot')} (Copy)"
-        
+
         # Generate new ID if it exists
         if "id" in plot:
             plot["id"] = f"{plot['id']}_{int(time.time())}"
-            
+
         self.plots.append(plot)
         self._refresh_plot_table()
         self.config_changed.emit()
@@ -3052,7 +3055,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 if len(curves) == 1 and curves[0].get("signal_id") == sig_id:
                     exists = True
                     break
-            
+
             if not exists:
                 self.plots.append({
                     "title": f"Plot {sig_id}",
@@ -3061,7 +3064,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                     "curves": [{"signal_id": sig_id}]
                 })
                 count += 1
-        
+
         if count > 0:
             self._refresh_plot_table()
             self.config_changed.emit()
@@ -3383,7 +3386,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
         self.refresh_hz_spin.setValue(ui_config.get("refresh_hz", 30))
         self.window_seconds_spin.setValue(ui_config.get("window_seconds", 60))
-        
+
         self.csv_config = config.get("csv_sink", {
             "enabled": True,
             "directory": "data",
@@ -3392,14 +3395,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "topic_prefix": "data."
         })
         self.csv_widget.set_config(self.csv_config)
-        
+
         plugins_config = config.get("plugins", {})
         if isinstance(plugins_config, list):
              # Handle legacy or simple list format if any
              self.plugins = plugins_config
         else:
              self.plugins = plugins_config.get("global_plugins", [])
-        
+
         self._refresh_device_table()
         self._refresh_signal_table()
         self._refresh_plugin_table()

@@ -1,8 +1,9 @@
 from __future__ import annotations
+
 import math
-import time
 import random
-from typing import Dict, List, Any
+import time
+from typing import Any, Dict, List
 
 import numpy as np
 
@@ -13,9 +14,10 @@ from src.drivers.schema import (
     DeviceGlobalConfigDefinition,
     DeviceSignalConfigDefinition,
     DriverParameter,
-    ParameterOption
+    ParameterOption,
 )
 from src.drivers.session.base import InstrumentSession
+
 
 @register_driver("demo_complex")
 class DemoComplexDriver(BaseReadDevice):
@@ -32,7 +34,7 @@ class DemoComplexDriver(BaseReadDevice):
         super().__init__(device_id, session)
         self._start_time = time.time()
         self._channels: Dict[str, ReadSettings] = {}
-        
+
         # Default global settings
         self.device_settings = {
             "performance_mode": "Normal",
@@ -57,7 +59,7 @@ class DemoComplexDriver(BaseReadDevice):
             ],
             description="Controls the simulated sampling fidelity."
         )
-        
+
         latency_param = DriverParameter(
             name="simulate_hardware_latency",
             label="Simulate Hardware Latency",
@@ -98,7 +100,7 @@ class DemoComplexDriver(BaseReadDevice):
             # Simple visibility logic: Hide if waveform is DC
             visible_if={"waveform": ["Sine", "Square", "Sawtooth"]}
         )
-        
+
         # 3. Amplitude (Visible if not DC)
         amp_param = DriverParameter(
             name="amplitude",
@@ -142,11 +144,11 @@ class DemoComplexDriver(BaseReadDevice):
         return DeviceSignalConfigDefinition(
             channels=["Ch1", "Ch2", "Ch3", "Ch4"],
             parameters=[
-                waveform_param, 
-                freq_param, 
-                amp_param, 
-                offset_param, 
-                noise_param, 
+                waveform_param,
+                freq_param,
+                amp_param,
+                offset_param,
+                noise_param,
                 noise_lvl_param
             ]
         )
@@ -170,7 +172,7 @@ class DemoComplexDriver(BaseReadDevice):
     def configure_channels(self, channel_settings: Dict[str, ReadSettings]) -> None:
         self._channels = {}
         valid_chs = self.list_channels()
-        
+
         for ch, settings in channel_settings.items():
             # Robust case matching
             matched_ch = next((vc for vc in valid_chs if vc.upper() == ch.upper()), None)
@@ -188,7 +190,7 @@ class DemoComplexDriver(BaseReadDevice):
 
     def read(self) -> Dict[str, SampleChunk]:
         t_now = time.time()
-        
+
         if self.device_settings.get("simulate_hardware_latency"):
             time.sleep(0.05)
 
@@ -196,7 +198,7 @@ class DemoComplexDriver(BaseReadDevice):
         for ch, settings in self._channels.items():
             val = self._compute_value(ch, t_now, settings.options)
             chunk = SampleChunk(
-                signal_id="", 
+                signal_id="",
                 t0=t_now,
                 dt=None,
                 values=np.array([val], dtype=float),
@@ -212,10 +214,10 @@ class DemoComplexDriver(BaseReadDevice):
         freq = float(opts.get("frequency", 1.0))
         amp = float(opts.get("amplitude", 5.0))
         offset = float(opts.get("offset", 0.0))
-        
+
         t_rel = t - self._start_time
         val = 0.0
-        
+
         if wf == "Sine":
             val = amp * math.sin(2 * math.pi * freq * t_rel)
         elif wf == "Square":
@@ -226,11 +228,11 @@ class DemoComplexDriver(BaseReadDevice):
             phase = (t_rel * freq) % 1.0
             if phase < 0: phase += 1.0
             val = 2 * amp * (phase - 0.5)
-        
+
         val += offset
-        
+
         if opts.get("add_noise", False):
             noise_lvl = float(opts.get("noise_level", 0.1))
             val += random.uniform(-noise_lvl/2, noise_lvl/2)
-            
+
         return val

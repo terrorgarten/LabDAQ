@@ -172,7 +172,7 @@ class SystemConfig(BaseModel):
                 for curve in plot.curves:
                     if curve.signal_id not in known_signals:
                         missing.append(curve.signal_id)
-            
+
             if missing:
                 missing_list = ", ".join(sorted(set(missing)))
                 msg = f"UI sink references unknown signals: {missing_list}"

@@ -15,7 +15,6 @@ from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
 from src.core.models import SampleBatch
 
-
 logger = logging.getLogger(__name__)
 
 

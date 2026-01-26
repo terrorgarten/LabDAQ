@@ -1,6 +1,9 @@
 from __future__ import annotations
-from typing import List, Dict, Any, Optional, Literal
+
+from typing import Any, Dict, List, Literal, Optional
+
 from pydantic import BaseModel, Field
+
 
 class ParameterOption(BaseModel):
     """Represents a single option in a selection list."""
@@ -47,22 +50,22 @@ class DriverParameter(BaseModel):
     type: Literal["select", "float", "int", "bool", "text"]
     default: Any = None
     description: Optional[str] = None
-    
+
     # For 'select' types
     options: List[ParameterOption] = Field(default_factory=list)
     allow_custom: bool = False
-    
+
     # For numeric types
     min: Optional[float] = None
     max: Optional[float] = None
     step: Optional[float] = None
     unit: Optional[str] = None
-    
+
     # Dependency Logic:
     # If 'dependency' is set, 'options' are ignored and 'options_map' is consulted.
     dependency: Optional[str] = None
     options_map: Optional[Dict[str, List[ParameterOption]]] = None
-    
+
     # Visibility dependency (simple boolean logic)
     # e.g. visible_if={"mode": "DCV"} or visible_if={"mode": ["DCV", "ACV"]}
     # e.g. visible_if={"add_noise": True}

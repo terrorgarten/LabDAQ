@@ -4,8 +4,6 @@ from __future__ import annotations
 import time
 
 import numpy as np
-import pytest
-
 from src.core.models import ReadMode, SampleBatch
 from src.core.sinks.ui.aggregator import DataAggregator, MinMaxDecimator
 

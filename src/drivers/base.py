@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Dict, List, Any
+from typing import Any, Dict, List
 
 from src.core.models import ReadSettings, SampleChunk
 from src.drivers.schema import DeviceGlobalConfigDefinition, DeviceSignalConfigDefinition

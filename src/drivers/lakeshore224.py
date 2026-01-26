@@ -22,8 +22,8 @@ import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
 from src.drivers.schema import (
-    DeviceSignalConfigDefinition,
     DeviceGlobalConfigDefinition,
+    DeviceSignalConfigDefinition,
     DriverParameter,
     ParameterOption,
 )

@@ -1,9 +1,9 @@
 """Command-line interface for LabDAQ."""
 from __future__ import annotations
 
-import multiprocessing
 import argparse
 import logging
+import multiprocessing
 import sys
 import time
 from pathlib import Path
@@ -14,8 +14,8 @@ from pydantic import ValidationError
 from src.core.acquisition.discovery import DeviceDiscoveryError
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
-from src.core.bus.local_bus import LocalBus
 from src.core.bench import run_bench
+from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
 from src.core.logging_config import setup_colored_logging
 
@@ -93,7 +93,7 @@ def main() -> None:
     multiprocessing.freeze_support()
 
     parser = argparse.ArgumentParser(description="LabDAQ CLI")
-    
+
     # Default to GUI if no arguments provided (for double-click execution)
     if len(sys.argv) == 1:
         sys.argv.append("gui")

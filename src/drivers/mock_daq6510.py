@@ -7,7 +7,7 @@ from typing import Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
-from src.drivers.schema import DeviceSignalConfigDefinition, DeviceGlobalConfigDefinition
+from src.drivers.schema import DeviceGlobalConfigDefinition, DeviceSignalConfigDefinition
 
 from .base import BaseReadDevice
 from .registry import register_driver

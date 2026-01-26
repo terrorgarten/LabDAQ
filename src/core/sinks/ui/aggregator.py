@@ -39,28 +39,28 @@ class MinMaxDecimator:
     ) -> tuple[np.ndarray, np.ndarray]:
         if target_points <= 0 or timestamps.size <= target_points:
             return timestamps, values
-        
+
         # OPTIMIZED: Use numpy operations instead of Python loops
         n_samples = timestamps.size
         bin_size = max(1, n_samples // target_points)
         n_bins = n_samples // bin_size
-        
+
         # Truncate to fit evenly into bins
         truncate = n_bins * bin_size
         ts_binned = timestamps[:truncate].reshape(n_bins, bin_size)
         val_binned = values[:truncate].reshape(n_bins, bin_size)
-        
+
         # Find min/max indices within each bin
         min_indices = np.argmin(val_binned, axis=1)
         max_indices = np.argmax(val_binned, axis=1)
-        
+
         # Extract min/max values and timestamps
         bin_range = np.arange(n_bins)
         min_times = ts_binned[bin_range, min_indices]
         min_values = val_binned[bin_range, min_indices]
         max_times = ts_binned[bin_range, max_indices]
         max_values = val_binned[bin_range, max_indices]
-        
+
         # Interleave min and max (preserves envelope)
         out_times = np.empty(n_bins * 2, dtype=np.float64)
         out_values = np.empty(n_bins * 2, dtype=np.float64)
@@ -68,12 +68,12 @@ class MinMaxDecimator:
         out_times[1::2] = max_times
         out_values[0::2] = min_values
         out_values[1::2] = max_values
-        
+
         # Limit to target_points
         if out_times.size > target_points:
             out_times = out_times[:target_points]
             out_values = out_values[:target_points]
-        
+
         return out_times, out_values
 
 

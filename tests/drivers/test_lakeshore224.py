@@ -2,21 +2,16 @@
 Tests for LakeShore Model 224 Temperature Monitor Driver.
 """
 
-import pytest
-from unittest.mock import MagicMock, patch, call
-import numpy as np
 
+import pytest
+from src.core.models import ReadMode, ReadSettings
 from src.drivers.lakeshore224 import (
-    Lakeshore224Driver,
-    INPUT_ORDER,
-    INPUT_INDEX,
-    _SENSOR_TYPES,
-    _READOUTS,
     _DIODE_RANGES,
     _PLATINUM_RTD_RANGES,
-    _NTC_RTD_RANGES,
+    INPUT_INDEX,
+    INPUT_ORDER,
+    Lakeshore224Driver,
 )
-from src.core.models import ReadSettings, ReadMode
 
 
 class MockSession:

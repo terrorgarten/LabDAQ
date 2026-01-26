@@ -6,7 +6,7 @@ and provide a consistent interface for driver developers.
 """
 from __future__ import annotations
 
-from typing import Dict, Any, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from src.core.models import ReadMode, ReadSettings
 

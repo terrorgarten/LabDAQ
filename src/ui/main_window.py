@@ -10,16 +10,13 @@ from pathlib import Path
 from typing import Optional
 
 import yaml
-from PyQt5 import QtCore, QtWidgets, QtGui
-
+from PyQt5 import QtCore, QtGui, QtWidgets
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
-from src.core.config.models import SystemConfig
-
 from src.ui.config_editor import ConfigEditorWidget
-from src.ui.theme import apply_modern_theme, configure_table_modern
+from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
@@ -58,13 +55,13 @@ class AcquisitionThread(QtCore.QThread):
             cfg = load_system_config(self.config_path)
             self.bus = LocalBus()
             self.orchestrator = AcquisitionOrchestrator(cfg, self.bus)
-            
+
             self.orchestrator.start()
-            
+
             # Keep thread alive until stopped
             while not self._stop_event.is_set():
                 time.sleep(0.1)
-                
+
         except Exception as e:
             logger.exception("Acquisition error")
             self.error_signal.emit(str(e))
@@ -100,7 +97,7 @@ class DeviceScanThread(QtCore.QThread):
         try:
             # Use the scanner's scan method which performs detection
             scanned_devices = self.scanner.scan()
-            
+
             devices = []
             if not scanned_devices:
                 # Fallback to raw resource listing if scan returns nothing (e.g. no drivers matched)
@@ -112,8 +109,8 @@ class DeviceScanThread(QtCore.QThread):
                         "driver": "unknown"
                     })
             else:
-                from src.drivers.registry import list_registered_drivers, get_driver_class
-                
+                from src.drivers.registry import get_driver_class, list_registered_drivers
+
                 # Map class names to registry keys
                 class_to_key = {}
                 for key in list_registered_drivers():
@@ -126,13 +123,13 @@ class DeviceScanThread(QtCore.QThread):
                     # If unknown, try to use the hint from scanner if it matches a registry key
                     if driver_key == "unknown" and dev.driver_hint in class_to_key.values():
                         driver_key = dev.driver_hint
-                        
+
                     devices.append({
                         "id": f"dev_{i+1}",
                         "resource": dev.resource,
                         "driver": driver_key
                     })
-            
+
             self.finished_signal.emit(devices)
         except Exception as e:
             self.error_signal.emit(str(e))
@@ -150,10 +147,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.acquisition_thread: Optional[AcquisitionThread] = None
         self.scan_thread: Optional[DeviceScanThread] = None
         self.current_config: dict = {"devices": [], "signals": []}
-        
+
         self.config_dirty = False
         self.current_config_path: Optional[Path] = None
-        
+
         self._setup_ui()
         self._setup_logging()
 
@@ -175,7 +172,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_about.setToolTip("About LabDAQ")
         self.btn_about.clicked.connect(self.show_about)
         self.tabs.setCornerWidget(self.btn_about, QtCore.Qt.TopRightCorner)
-        
+
         main_layout.addWidget(self.tabs)
 
         # Home Tab
@@ -273,12 +270,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_load.clicked.connect(self.load_config)
         self.btn_load.setMinimumHeight(36)
         toolbar.addWidget(self.btn_load)
-        
+
         self.btn_save = QtWidgets.QPushButton("Save Config")
         self.btn_save.clicked.connect(self.save_config)
         self.btn_save.setMinimumHeight(36)
         toolbar.addWidget(self.btn_save)
-        
+
         toolbar.addStretch()
         layout.addLayout(toolbar)
 
@@ -315,7 +312,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.status_bar.showMessage("Scanning devices...")
         self.config_editor.btn_scan.setEnabled(False)
-        
+
         # Show a progress dialog
         self.progress = QtWidgets.QProgressDialog("Scanning for VISA resources...", "Cancel", 0, 0, self)
         self.progress.setWindowModality(QtCore.Qt.WindowModal)
@@ -332,7 +329,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.scan_thread and self.scan_thread.isRunning():
             self.scan_thread.terminate()
             self.scan_thread.wait()
-        
+
         self.config_editor.btn_scan.setEnabled(True)
         self.status_bar.showMessage("Scan canceled")
         logger.info("Device scan canceled by user")
@@ -383,7 +380,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         if self.config_dirty:
             reply = QtWidgets.QMessageBox.question(
-                self, 
+                self,
                 "Unsaved Changes",
                 "You have unsaved configuration changes. Do you want to save them before exiting?",
                 QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
@@ -409,7 +406,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """
         try:
             config = self.config_editor.get_full_config()
-            
+
             if self.current_config_path:
                 # Auto-generate name
                 timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -417,13 +414,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 # Avoid stacking "-edited-..."
                 if "-edited-" in stem:
                     stem = stem.split("-edited-")[0]
-                    
+
                 new_name = f"{stem}-edited-{timestamp}.yaml"
                 save_path = self.current_config_path.parent / new_name
-                
+
                 with open(save_path, 'w') as f:
                     yaml.dump(config, f, sort_keys=False)
-                
+
                 logger.info(f"Auto-saved config to {save_path}")
                 QtWidgets.QMessageBox.information(self, "Saved", f"Configuration saved to:\n{save_path.name}")
                 return True
@@ -441,7 +438,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 with open(path, 'r') as f:
                     config = yaml.safe_load(f)
                 self.config_editor.load_config(config)
-                
+
                 self.current_config_path = Path(path)
                 self.config_dirty = False
                 self.setWindowTitle(f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}")
@@ -456,7 +453,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 config = self.config_editor.get_full_config()
                 with open(path, 'w') as f:
                     yaml.dump(config, f, sort_keys=False)
-                
+
                 self.current_config_path = Path(path)
                 self.config_dirty = False
                 self.setWindowTitle(f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}")
@@ -585,12 +582,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def start_acquisition(self):
         # Save current config to temp file
         temp_config = Path("temp_run_config.yaml")
-        
+
         # Update UI config based on checkbox
         try:
             # Always get fresh config from editor
             config_dict = self.config_editor.get_full_config()
-            
+
             # Validation: Ensure devices and signals exist
             if not config_dict.get("devices"):
                 QtWidgets.QMessageBox.warning(self, "Config Error", "No devices configured. Please add a device.")
@@ -602,16 +599,16 @@ class MainWindow(QtWidgets.QMainWindow):
             if "ui" not in config_dict:
                 config_dict["ui"] = {}
             config_dict["ui"]["enabled"] = True
-            
+
             # Ensure we are not carrying over stale state
             # The config_editor.get_full_config() returns the current state of the lists
             # so if items were removed from self.signals, they should be gone.
-            
+
             with open(temp_config, 'w') as f:
                 yaml.dump(config_dict, f, sort_keys=False)
-                
+
             logger.info(f"Saved temporary config to {temp_config.absolute()}")
-            
+
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Config Error", f"Invalid configuration: {e}")
             return
@@ -619,7 +616,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.acquisition_thread = AcquisitionThread(temp_config)
         self.acquisition_thread.finished_signal.connect(self.on_acquisition_finished)
         self.acquisition_thread.error_signal.connect(self.on_acquisition_error)
-        
+
         self.acquisition_thread.start()
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -667,8 +664,8 @@ class MainWindow(QtWidgets.QMainWindow):
             data_path.mkdir(parents=True, exist_ok=True)
 
             # Open in file explorer (cross-platform)
-            import subprocess
             import platform
+            import subprocess
 
             if platform.system() == "Windows":
                 subprocess.run(["explorer", str(data_path.absolute())], check=False)
@@ -709,7 +706,7 @@ def main():
     multiprocessing.freeze_support()
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("LabDAQ")
-    
+
     # Apply theme
     apply_modern_theme(app)
 
@@ -721,7 +718,7 @@ def main():
 
     if icon_path.exists():
         app.setWindowIcon(QtGui.QIcon(str(icon_path.absolute())))
-    
+
     window = MainWindow()
     window.show()
     sys.exit(app.exec_())

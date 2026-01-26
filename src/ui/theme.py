@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from PyQt5.QtWidgets import QApplication, QStyleFactory
-from PyQt5.QtGui import QFont, QPalette, QColor
 from PyQt5 import QtCore
-
+from PyQt5.QtGui import QFont
+from PyQt5.QtWidgets import QApplication, QStyleFactory
 
 # Modern color palette (Dark theme - inspired by Visual Studio Code / Windows 11 Dark)
 COLORS = {

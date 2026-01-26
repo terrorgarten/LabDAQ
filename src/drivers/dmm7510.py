@@ -7,8 +7,13 @@ from typing import Any, Dict, List
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
-from src.drivers.schema import DeviceSignalConfigDefinition, DriverParameter, ParameterOption, DeviceGlobalConfigDefinition
-from src.drivers.utils import resolve_mode, normalize_dmm_options
+from src.drivers.schema import (
+    DeviceGlobalConfigDefinition,
+    DeviceSignalConfigDefinition,
+    DriverParameter,
+    ParameterOption,
+)
+from src.drivers.utils import normalize_dmm_options, resolve_mode
 
 from .base import BaseReadDevice
 from .registry import register_driver
@@ -241,7 +246,7 @@ class Dmm7510Driver(BaseReadDevice):
         """
         if self._sample_count is None:
             raise RuntimeError("Buffer configuration missing")
-            
+
         cfg = self._config
         sample_count = self._sample_count
         buffer_points = int(cfg.get("buffer_points", sample_count))
