@@ -462,7 +462,15 @@ class MyCustomPlugin(BaseSignalPlugin):
             "description": "My custom processing logic.",
             "inputs": [{"label": "Input Signal", "type": "signal"}],
             "outputs": [{"label": "Output Signal", "type": "signal"}],
-            "params": [{"name": "factor", "type": "float", "default": 1.0}]
+            "params": [
+                {"name": "factor", "type": "float", "default": 1.0},
+                # Supported param types: float, int, bool, str, choice
+                # Example choice param with dropdown UI:
+                {"name": "mode", "type": "choice", "choices": [
+                    {"value": "fast", "label": "Fast Mode"},
+                    {"value": "precise", "label": "Precise Mode"}
+                ], "default": "fast", "label": "Operating Mode"}
+            ]
         }
 
     def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
