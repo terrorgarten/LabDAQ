@@ -79,14 +79,10 @@ class AcquisitionOrchestrator:
             worker.start()
             self._workers.append(worker)
 
-        # Start global plugin workers
         for plugin_cfg in self.config.plugins.global_plugins:
             try:
                 plugin_instance = create_plugin_instance(plugin_cfg.type, plugin_cfg.model_dump())
 
-                # Determine processing policy based on plugin type
-                # Scatter plots and live views can use "latest_only"
-                # Data processing plugins should use "process_all"
                 policy = "latest_only" if "scatter" in plugin_cfg.type.lower() else "process_all"
 
                 plugin_worker = PluginWorker(
@@ -115,7 +111,6 @@ class AcquisitionOrchestrator:
         if not self._sinks:
             cfg = self.config.csv_sink
             if cfg.enabled:
-                # Auto-optimize flush_every based on signal count and rate
                 optimal_flush = self._calculate_optimal_flush(self.config.signals)
                 logger.info(f"Using optimized flush_every: {optimal_flush} (based on {len(self.config.signals)} signals)")
 
@@ -133,12 +128,10 @@ class AcquisitionOrchestrator:
             if PyQtGraphSink is None:
                 logger.warning("UI requested but ui extra missing; skipping PyQtGraph sink")
             else:
-                # Include both device signals and plugin outputs
                 all_signal_ids = [sig.id for sig in self.config.signals]
                 for plugin_cfg in self.config.plugins.global_plugins:
                     all_signal_ids.extend([out.id for out in plugin_cfg.outputs])
 
-                # Create UI sinks based on groups (if configured) or single window (legacy)
                 if ui_cfg.groups:
                     logger.info(f"Creating {len(ui_cfg.groups)} grouped UI windows")
                     for group in ui_cfg.groups:
@@ -146,7 +139,6 @@ class AcquisitionOrchestrator:
                             logger.info(f"Skipping disabled group: {group.id}")
                             continue
 
-                        # Extract signal IDs from plots' curves
                         group_signal_ids = set()
                         for plot in group.plots:
                             for curve in plot.curves:
@@ -158,7 +150,6 @@ class AcquisitionOrchestrator:
                             logger.warning(f"Plot group '{group.id}' has no valid signals, skipping")
                             continue
 
-                        # Create a per-group UiConfig with overrides
                         group_ui_cfg = ui_cfg.model_copy()
                         if group.refresh_hz is not None:
                             group_ui_cfg.refresh_hz = group.refresh_hz
@@ -180,7 +171,6 @@ class AcquisitionOrchestrator:
                             )
                         )
                 else:
-                    # Fallback - single window with all signals
                     logger.info("Creating single UI window")
                     self._sinks.append(
                         PyQtGraphSink(
@@ -205,14 +195,12 @@ class AcquisitionOrchestrator:
         logger.info("Stopping acquisition orchestrator...")
         self._stop_event.set()
 
-        # Stop plugin workers first (they depend on device data)
         for pw in self._plugin_workers:
             pw.join(timeout=2.0)
             if pw.is_alive():
                 logger.warning("Plugin worker %s did not stop cleanly", pw.name)
         self._plugin_workers.clear()
 
-        # Detach sinks
         for sink in self._sinks:
             try:
                 sink.detach()
@@ -221,14 +209,12 @@ class AcquisitionOrchestrator:
             except Exception as exc:
                 logger.exception("Unexpected error detaching sink %s: %s", sink, exc)
 
-        # Stop device workers
         for worker in self._workers:
             worker.join(timeout=2.0)
             if worker.is_alive():
                 logger.warning("Device worker %s did not stop cleanly", worker.name)
         self._workers.clear()
 
-        # Shutdown devices
         for device_id, driver in self._devices.items():
             try:
                 driver.shutdown()
@@ -238,7 +224,6 @@ class AcquisitionOrchestrator:
 
         self._sinks.clear()
 
-        # Close VISA resource manager
         if self._visa_rm and self._owns_rm:
             try:
                 self._visa_rm.close()
@@ -249,28 +234,17 @@ class AcquisitionOrchestrator:
         logger.info("Acquisition orchestrator stopped")
 
     def _calculate_optimal_flush(self, signals) -> int:
-        """
-        Calculate optimal flush_every based on signal count and sampling rates.
+        """Calculate optimal flush_every based on signal count and sampling rates.
 
-        Best practices:
-        - Low velocity: flush MORE frequently (small flush_every) to protect precious data
-        - High velocity: flush LESS frequently (large flush_every) for better performance
-
-        Rationale:
-        - Slow measurements (e.g., temperature at 0.1 Hz): Losing 150 samples = 25 minutes of data!
-        - Fast measurements (e.g., voltage at 1000 Hz): Losing 150 samples = 0.15 seconds of data, negligible.
-
-        This ensures:
-        - Data safety for slow, precious measurements
-        - Performance optimization for high-velocity acquisitions
-        - Balanced approach for typical use cases
+        Strategy:
+        - Low velocity: flush frequently to protect precious slow data
+        - High velocity: flush less frequently for better performance
         """
         if not signals:
-            return 50  # Default fallback
+            return 50
 
         signal_count = len(signals)
 
-        # Calculate average sampling rate
         total_rate = 0.0
         for sig in signals:
             read_cfg = sig.read if hasattr(sig, 'read') else sig.get('read', {})
@@ -278,25 +252,15 @@ class AcquisitionOrchestrator:
             total_rate += rate
 
         avg_rate = total_rate / signal_count if signal_count > 0 else 1.0
-
-        # Estimate samples per second
         samples_per_sec = signal_count * avg_rate
 
-        # Optimize flush frequency (INVERTED LOGIC):
-        # Low velocity = flush frequently (protect precious slow data)
-        # High velocity = flush infrequently (performance, losing a few samples is fine)
-
         if samples_per_sec < 10:
-            # Low velocity: flush every 10 lines = max 1-2 seconds of data at risk
             optimal = 10
         elif samples_per_sec < 100:
-            # Medium velocity: flush every 25 lines = max 0.25-2.5 seconds at risk
             optimal = 25
         elif samples_per_sec < 1000:
-            # High velocity: flush every 100 lines = max 0.1-1 second at risk
             optimal = 100
         else:
-            # Ultra-high velocity: flush every 200 lines = max 0.2 seconds at risk, better performance
             optimal = 200
 
         logger.debug(f"Flush optimization: {signal_count} signals, avg rate {avg_rate:.2f} Hz, "
@@ -305,21 +269,16 @@ class AcquisitionOrchestrator:
         return optimal
 
     def _build_signal_mappings(self, device_id: str) -> List[SignalMapping]:
-        """Build signal mappings for a device (signal_id -> channel_id).
-
-        Note: Plugins are NOT included here - they run in separate PluginWorker threads.
-        """
+        """Build signal mappings for a device (signal_id -> channel_id)."""
         mappings: List[SignalMapping] = []
         for signal in self.config.signals:
             if signal.device != device_id:
                 continue
-            # Just map signal ID to channel - no plugin processing in device worker
             mappings.append((signal.id, signal.channel))
         return mappings
 
     def _instantiate_plugins(self, plugin_configs) -> List[BaseSignalPlugin]:
-        """Legacy method - no longer used. Plugins are instantiated in global plugin workers."""
-        # This method can be removed in future cleanup
+        """Deprecated: Plugins are instantiated in global plugin workers."""
         return []
 
     def _compute_poll_interval(self, settings: Dict[str, ReadSettings]) -> float:

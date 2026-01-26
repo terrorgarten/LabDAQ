@@ -28,6 +28,7 @@ def discover_devices(
     resource_manager: pyvisa.ResourceManager,
     device_configs: Iterable[DeviceConfig],
 ) -> Dict[str, BaseReadDevice]:
+    """Discover and connect to devices specified in configuration."""
     devices: Dict[str, BaseReadDevice] = {}
     for dev_cfg in device_configs:
         logger.info("Connecting to %s (%s)", dev_cfg.id, dev_cfg.resource)
@@ -48,14 +49,10 @@ def discover_devices(
             ) from exc
         except SessionConnectionError as exc:
             logger.error("Failed to connect to device '%s': %s", dev_cfg.id, exc)
-            raise DeviceDiscoveryError(
-                f"Failed to connect to device '{dev_cfg.id}': {exc}"
-            ) from exc
+            raise DeviceDiscoveryError(f"Failed to connect to device '{dev_cfg.id}': {exc}") from exc
         except SessionError as exc:
             logger.error("Session error for device '%s': %s", dev_cfg.id, exc)
-            raise DeviceDiscoveryError(
-                f"Session error for device '{dev_cfg.id}': {exc}"
-            ) from exc
+            raise DeviceDiscoveryError(f"Session error for device '{dev_cfg.id}': {exc}") from exc
 
         try:
             idn = session.query("*IDN?").strip()
@@ -72,9 +69,7 @@ def discover_devices(
         except (ImportError, KeyError, TypeError, ValueError) as exc:
             session.close()
             logger.error("Failed to create driver for device '%s': %s", dev_cfg.id, exc)
-            raise DeviceDiscoveryError(
-                f"Failed to create driver for device '{dev_cfg.id}': {exc}"
-            ) from exc
+            raise DeviceDiscoveryError(f"Failed to create driver for device '{dev_cfg.id}': {exc}") from exc
         except Exception as exc:
             session.close()
             logger.exception("Unexpected error creating driver for device '%s'", dev_cfg.id)

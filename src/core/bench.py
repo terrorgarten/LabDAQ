@@ -75,10 +75,12 @@ def run_bench(
 ) -> None:
     """Run a time-bounded acquisition session and record lightweight performance metrics.
 
-    This is meant as an MVP validation harness for real bench testing:
-    - starts full orchestrator (drivers, plugins, sinks)
-    - periodically samples message-bus stats, throughput, RTT, CPU time, threads
-    - optionally records tracemalloc memory usage
+    Args:
+        config_path: Path to system configuration file
+        duration_s: How long to run the benchmark
+        interval_s: Sampling interval for metrics
+        out_csv: Optional path to write metrics CSV
+        enable_tracemalloc: Enable Python memory profiling
     """
 
     cfg = load_system_config(config_path)

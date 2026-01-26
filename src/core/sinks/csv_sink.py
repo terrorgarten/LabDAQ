@@ -30,7 +30,6 @@ class CsvSink(BaseSink):
         self.flush_every = max(1, flush_every)
         self.topic_prefix = topic_prefix
         
-        # Apply timestamp prefix if requested
         if auto_timestamp:
             from datetime import datetime
             timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -50,7 +49,7 @@ class CsvSink(BaseSink):
         self.directory.mkdir(parents=True, exist_ok=True)
         file_path = self.directory / self.filename
         self._fh = open(file_path, "a", newline="", encoding="utf-8")
-        self._csv_writer = None  # lazy init when first row arrives
+        self._csv_writer = None
         self._subscription = bus.subscribe(self.topic_prefix, self._handle_chunk)
         logger.info("CsvSink subscribed to %s*, writing %s", self.topic_prefix, file_path)
 
@@ -102,27 +101,24 @@ class CsvSink(BaseSink):
         import numpy as np
         assert self._csv_writer is not None
 
-        # Check if this is scatter data (2D array)
         values_array = np.asarray(chunk.values)
         is_scatter = values_array.ndim == 2 and values_array.shape[1] >= 3
 
         if is_scatter:
-            # Scatter data: each row is [timestamp, x_value, y_value]
             for idx, row_data in enumerate(values_array):
                 csv_row = {
-                    "timestamp": row_data[0],  # Use timestamp from scatter data
+                    "timestamp": row_data[0],
                     "signal_id": chunk.signal_id,
                     "mode": chunk.mode.value,
                     "dt": chunk.dt or "",
                     "value_index": idx,
-                    "value": "",  # Leave blank for scatter
-                    "value_x": row_data[1],  # X coordinate (e.g., voltage)
-                    "value_y": row_data[2],  # Y coordinate (e.g., current)
+                    "value": "",
+                    "value_x": row_data[1],
+                    "value_y": row_data[2],
                     "rtt_ms": chunk.rtt_ms if chunk.rtt_ms is not None else "",
                 }
                 self._csv_writer.writerow(csv_row)
         else:
-            # Time series data: regular 1D values
             for idx, value in enumerate(chunk.values):
                 row = {
                     "timestamp": chunk.t0 + (chunk.dt * idx if chunk.dt else 0.0),
@@ -131,8 +127,8 @@ class CsvSink(BaseSink):
                     "dt": chunk.dt or "",
                     "value_index": idx,
                     "value": value,
-                    "value_x": "",  # Blank for time series
-                    "value_y": "",  # Blank for time series
+                    "value_x": "",
+                    "value_y": "",
                     "rtt_ms": chunk.rtt_ms if chunk.rtt_ms is not None else "",
                 }
                 self._csv_writer.writerow(row)

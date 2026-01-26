@@ -23,9 +23,9 @@ class ReadMode(str, Enum):
 
 class PluginMode(str, Enum):
     """Plugin execution mode."""
-    SINGLE_INPUT = "single_input"      # One signal in, one or more signals out
-    MULTI_INPUT = "multi_input"        # Multiple signals in, one or more out
-    DERIVED = "derived"                 # Compute derived/scatter signals
+    SINGLE_INPUT = "single_input"
+    MULTI_INPUT = "multi_input"
+    DERIVED = "derived"
 
 
 @dataclass

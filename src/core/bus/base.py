@@ -17,21 +17,13 @@ class AbstractBus(abc.ABC):
 
     @abc.abstractmethod
     def publish(self, topic: str, payload: Any) -> None:
-        """Publish a message to a topic.
-
-        Args:
-            topic: The topic to publish to (e.g., "data.signal_id")
-            payload: The message payload (typically SampleChunk or SampleBatch)
-        """
+        """Publish a message to a topic."""
         ...
 
     @abc.abstractmethod
     def subscribe(self, topic: str, callback: Callable[[str, Any], None]) -> Subscription:
         """Subscribe to topics matching a prefix.
 
-        Args:
-            topic: Topic prefix to match (e.g., "data." matches all data topics)
-            callback: Function called with (topic, payload) for each message
 
         Returns:
             Subscription object that can be used to unsubscribe

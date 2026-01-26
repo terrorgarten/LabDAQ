@@ -53,6 +53,7 @@ class DeviceScanner:
         return {"resource": resource, "idn": idn.strip()}
 
     def scan(self) -> List[ScannedDevice]:
+        """Scan all VISA resources and identify compatible devices."""
         devices: List[ScannedDevice] = []
         resources = self.list_resources()
         for resource in resources:

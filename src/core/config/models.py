@@ -14,7 +14,7 @@ class DeviceConfig(BaseModel):
     id: str
     resource: str
     driver_hint: str | None = None
-    options: dict[str, Any] = Field(default_factory=dict)  # Global device settings (e.g. sensor groups)
+    options: dict[str, Any] = Field(default_factory=dict)
 
 
 class SignalReadConfig(BaseModel):
@@ -39,18 +39,16 @@ class PluginConfig(BaseModel):
 
 class GlobalPluginOutputConfig(BaseModel):
     """Describes one output signal from a plugin."""
-
     id: str
-    topic: str | None = None  # defaults to data.{id}
-    kind: str = "time_series"  # "time_series", "scatter", etc.
+    topic: str | None = None
+    kind: str = "time_series"
 
 
 class GlobalPluginConfig(BaseModel):
     """Configuration for a global/multi-signal plugin worker."""
-
-    id: str  # unique plugin instance ID
-    type: str  # plugin type from registry (e.g., "shunt_current")
-    inputs: list[str]  # signal IDs this plugin consumes
+    id: str
+    type: str
+    inputs: list[str]
     outputs: list[GlobalPluginOutputConfig]
     params: dict[str, Any] = Field(default_factory=dict)
 
@@ -70,7 +68,7 @@ class CsvSinkConfig(BaseModel):
     filename: str = "labdaq.csv"
     flush_every: int = Field(default=50, ge=1)
     topic_prefix: str = "data."
-    auto_timestamp: bool = False  # Auto-add timestamp prefix at acquisition start
+    auto_timestamp: bool = False
 
 
 class UiCurveConfig(BaseModel):
@@ -84,7 +82,7 @@ class ConstantLineConfig(BaseModel):
     value: float
     label: str | None = None
     color: str | None = None
-    style: str = "solid"  # "solid", "dash", "dot"
+    style: str = "solid"
 
 
 class UiPlotConfig(BaseModel):
@@ -94,22 +92,19 @@ class UiPlotConfig(BaseModel):
     y_max: float | None = None
     x_axis_label: str | None = None
     y_axis_label: str | None = None
-    constant_lines: list[ConstantLineConfig] | None = None  # NEW: Threshold lines
+    constant_lines: list[ConstantLineConfig] | None = None
 
 
 class PlotGroupConfig(BaseModel):
     """Configuration for a group of plots that share a UI window and process."""
-
-    id: str  # Unique group identifier (e.g., "group_dmm", "group_temperature")
-    name: str  # Display name for the window (e.g., "DMM Measurements")
-    plots: list[UiPlotConfig] = Field(default_factory=list)  # Plots in this group
-    enabled: bool = True  # Whether to spawn UI for this group
-
-    # Per-group UI settings (can override global defaults)
-    refresh_hz: float | None = None  # Override refresh rate
-    window_seconds: float | None = None  # Override window size
-    max_points: int | None = None  # Override max points
-    queue_size: int | None = None  # Override queue size
+    id: str
+    name: str
+    plots: list[UiPlotConfig] = Field(default_factory=list)
+    enabled: bool = True
+    refresh_hz: float | None = None
+    window_seconds: float | None = None
+    max_points: int | None = None
+    queue_size: int | None = None
 
 
 class UiConfig(BaseModel):
@@ -121,8 +116,8 @@ class UiConfig(BaseModel):
     max_points: int = Field(default=2000, ge=100)
     queue_size: int = Field(default=2000, ge=200)
     decimation: Literal["minmax", "raw"] = "minmax"
-    plots: list[UiPlotConfig] = Field(default_factory=list)  # Legacy: all plots in one window
-    groups: list[PlotGroupConfig] = Field(default_factory=list)  # New: grouped plots
+    plots: list[UiPlotConfig] = Field(default_factory=list)
+    groups: list[PlotGroupConfig] = Field(default_factory=list)
 
 
 class PluginsConfig(BaseModel):
@@ -147,13 +142,11 @@ class SystemConfig(BaseModel):
             msg = f"Duplicate device IDs found: {duplicate_set}"
             raise ValueError(msg)
 
-        # Validate device references
         for signal in self.signals:
             if signal.device not in device_id_set:
                 msg = f"Signal {signal.id} references unknown device {signal.device}"
                 raise ValueError(msg)
 
-        # Validate signal ID uniqueness
         signal_ids = [s.id for s in self.signals]
         signal_duplicates = [sid for sid, count in Counter(signal_ids).items() if count > 1]
         if signal_duplicates:
@@ -161,7 +154,6 @@ class SystemConfig(BaseModel):
             msg = f"Duplicate signal IDs found: {duplicate_set}"
             raise ValueError(msg)
 
-        # Validate per-device channel uniqueness
         channel_pairs = [(s.device, s.channel) for s in self.signals]
         channel_duplicates = [pair for pair, count in Counter(channel_pairs).items() if count > 1]
         if channel_duplicates:
@@ -170,9 +162,7 @@ class SystemConfig(BaseModel):
             raise ValueError(msg)
 
         if self.ui.plots:
-            # Known signals include both device signals and plugin outputs
             known_signals = {sig.id for sig in self.signals}
-            # Add plugin output signals
             for plugin_cfg in self.plugins.global_plugins:
                 for output in plugin_cfg.outputs:
                     known_signals.add(output.id)

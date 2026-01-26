@@ -239,8 +239,11 @@ class Dmm7510Driver(BaseReadDevice):
         After each batch, _read_buffered() clears the buffer and re-arms
         with :INIT. We then fix timestamp seams in software.
         """
+        if self._sample_count is None:
+            raise RuntimeError("Buffer configuration missing")
+            
         cfg = self._config
-        sample_count = int(cfg["sample_count"])
+        sample_count = self._sample_count
         buffer_points = int(cfg.get("buffer_points", sample_count))
 
         # Avoid insane configurations

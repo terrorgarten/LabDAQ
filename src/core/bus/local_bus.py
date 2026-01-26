@@ -44,18 +44,15 @@ class BusStats:
 
 
 class LocalBus(AbstractBus):
-    """
-    Single-process bus implementation using threads and queues.
+    """Single-process bus implementation using threads and queues.
 
-    - Each subscription has its own worker thread and queue.
-    - publish() enqueues messages to all matching subscriptions.
+    Each subscription has its own worker thread and queue.
     """
 
     def __init__(self) -> None:
         self._subs: List[_LocalSubscriptionState] = []
         self._lock = threading.Lock()
         self._closed = False
-
         self._published = 0
         self._enqueued = 0
         self._dropped = 0
@@ -72,13 +69,11 @@ class LocalBus(AbstractBus):
             if not state.active:
                 continue
             if topic.startswith(state.topic_prefix):
-                # queue item is (topic, message)
                 try:
                     state.queue.put((topic, message), block=False)
                     with self._lock:
                         self._enqueued += 1
                 except queue.Full:
-                    # In MVP: drop if subscriber is too slow, but track drops for validation.
                     now = time.monotonic()
                     with self._lock:
                         self._dropped += 1
@@ -88,7 +83,6 @@ class LocalBus(AbstractBus):
                             self._last_drop_log = now
 
                     if now - last_log > 5.0:
-                        # Avoid importing logging at module level for a hot path.
                         import logging
 
                         logging.getLogger(__name__).warning(
@@ -108,9 +102,7 @@ class LocalBus(AbstractBus):
             q: "queue.Queue[tuple[str, Any] | None]" = queue.Queue(maxsize=1000)
 
             def worker_loop() -> None:
-                # Import logging lazily to keep import-time overhead low.
                 import logging
-
                 log = logging.getLogger(__name__)
                 while True:
                     item = q.get()
@@ -120,7 +112,6 @@ class LocalBus(AbstractBus):
                     try:
                         handler(topic, msg)
                     except Exception:
-                        # Never let subscriber exceptions kill the worker thread.
                         log.exception("LocalBus subscriber handler raised; topic=%s", topic)
 
             t = threading.Thread(target=worker_loop, daemon=True)
@@ -144,13 +135,11 @@ class LocalBus(AbstractBus):
             subs = list(self._subs)
             self._subs.clear()
 
-        # Stop all workers
         for state in subs:
             if state.active:
                 try:
                     state.queue.put(None, block=False)
                 except queue.Full:
-                    # Make room for the sentinel to avoid deadlocking on close.
                     try:
                         state.queue.get_nowait()
                     except queue.Empty:
@@ -158,7 +147,6 @@ class LocalBus(AbstractBus):
                     try:
                         state.queue.put(None, block=False)
                     except queue.Full:
-                        # As a last resort, block briefly.
                         state.queue.put(None, timeout=0.2)
         for state in subs:
             state.thread.join(timeout=1.0)
@@ -179,11 +167,9 @@ class LocalBus(AbstractBus):
             if state in self._subs:
                 self._subs.remove(state)
             state.active = False
-        # send sentinel to stop worker thread
         try:
             state.queue.put(None, block=False)
         except queue.Full:
-            # Make room for sentinel to avoid blocking unsubscribe indefinitely.
             try:
                 state.queue.get_nowait()
             except queue.Empty:
