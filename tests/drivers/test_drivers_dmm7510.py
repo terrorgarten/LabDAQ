@@ -83,9 +83,9 @@ def test_buffered_config_and_read(session: MockSession) -> None:
     driver = Dmm7510Driver("dev1", session)
     settings = ReadSettings(
         mode=ReadMode.BUFFERED,
-        rate_hz=1000.0,
+        rate_hz=2000.0,
         batch_size=4,
-        options={"sample_rate": 2000.0},
+        options={"sample_rate": 2000.0, "sample_count": 4},
     )
     session.responses[":TRAC:ACT? 'DEFBUFFER1'"] = ["4"]
     session.responses[":TRAC:DATA? 1, 4, 'DEFBUFFER1'"] = ["1,2,3,4"]
