@@ -1664,6 +1664,22 @@ class PluginConfigDialog(QtWidgets.QDialog):
                     widget.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
                     if default is not None:
                         widget.setChecked(bool(default))
+                elif ptype == "choice":
+                    # Dropdown with predefined choices
+                    widget = QtWidgets.QComboBox()
+                    choices = p.get("choices", [])
+                    for choice in choices:
+                        if isinstance(choice, dict):
+                            # choice = {"value": ..., "label": ...}
+                            widget.addItem(str(choice.get("label", choice.get("value"))), choice.get("value"))
+                        else:
+                            # Simple value
+                            widget.addItem(str(choice), choice)
+                    # Set default selection
+                    if default is not None:
+                        idx = widget.findData(default)
+                        if idx >= 0:
+                            widget.setCurrentIndex(idx)
                 else:
                     widget = QtWidgets.QLineEdit()
                     if default is not None:
@@ -1700,6 +1716,11 @@ class PluginConfigDialog(QtWidgets.QDialog):
                     widget.setValue(val)
                 elif isinstance(widget, QtWidgets.QCheckBox):
                     widget.setChecked(bool(val))
+                elif isinstance(widget, QtWidgets.QComboBox):
+                    # Choice type - find by data value
+                    idx = widget.findData(val)
+                    if idx >= 0:
+                        widget.setCurrentIndex(idx)
                 elif isinstance(widget, QtWidgets.QLineEdit):
                     widget.setText(str(val))
 
@@ -1713,6 +1734,9 @@ class PluginConfigDialog(QtWidgets.QDialog):
                 params[name] = widget.value()
             elif isinstance(widget, QtWidgets.QCheckBox):
                 params[name] = widget.isChecked()
+            elif isinstance(widget, QtWidgets.QComboBox):
+                # Choice type - get the data value (not display text)
+                params[name] = widget.currentData()
             elif isinstance(widget, QtWidgets.QLineEdit):
                 params[name] = widget.text()
 

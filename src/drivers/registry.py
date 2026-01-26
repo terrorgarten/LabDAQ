@@ -145,5 +145,9 @@ def _ensure_default_drivers() -> None:
         from . import dmm7510  # noqa: F401
     if "src.drivers.lakeshore218" not in modules:
         from . import lakeshore218  # noqa: F401
+    if "src.drivers.lakeshore224" not in modules:
+        from . import lakeshore224  # noqa: F401
     if "src.drivers.demo_complex" not in modules:
         from . import demo_complex  # noqa: F401
+    if "src.drivers.keysight34970a" not in modules:
+        from . import keysight34970a  # noqa: F401

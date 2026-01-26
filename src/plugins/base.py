@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+import numpy as np
 
 from src.core.models import SampleChunk
 
@@ -52,6 +54,43 @@ class BaseSignalPlugin(ABC):
         """Return list of output signal IDs this plugin produces."""
         pass
 
+    def create_output_chunk(
+        self,
+        values: np.ndarray,
+        source_chunk: SampleChunk,
+        signal_id: Optional[str] = None,
+        extra_meta: Optional[Dict[str, Any]] = None,
+    ) -> SampleChunk:
+        """Helper to create output chunk from source chunk with new values.
+
+        This simplifies plugin implementations by copying timing and metadata
+        from the source chunk while setting new values.
+
+        Args:
+            values: The new values array for the output chunk.
+            source_chunk: The input chunk to copy timing/mode from.
+            signal_id: Output signal ID (defaults to first output_signal).
+            extra_meta: Additional metadata to merge with source meta.
+
+        Returns:
+            New SampleChunk with the provided values.
+        """
+        output_id = signal_id or (self.output_signals[0] if self.output_signals else "output")
+
+        meta = {**source_chunk.meta, "derived_from": source_chunk.signal_id}
+        if extra_meta:
+            meta.update(extra_meta)
+
+        return SampleChunk(
+            signal_id=output_id,
+            t0=source_chunk.t0,
+            dt=source_chunk.dt,
+            values=values,
+            mode=source_chunk.mode,
+            meta=meta,
+            rtt_ms=source_chunk.rtt_ms,
+        )
+
     @classmethod
     def describe(cls) -> Dict[str, Any]:
         """Return a schema describing the plugin's configuration requirements.
@@ -62,6 +101,15 @@ class BaseSignalPlugin(ABC):
                 - inputs: List[Dict] (each with 'label', 'type')
                 - outputs: List[Dict] (each with 'label', 'type')
                 - params: List[Dict] (each with 'name', 'type', 'default', 'label')
+
+        Supported param types:
+            - float: Numeric input with decimal precision
+            - int: Integer numeric input
+            - bool: Checkbox toggle
+            - str: Text input field
+            - choice: Dropdown selector with predefined options
+                For choice type, include 'choices' list:
+                [{"value": actual_value, "label": "Display Name"}, ...]
         """
         return {
             "description": cls.__doc__ or "No description available.",

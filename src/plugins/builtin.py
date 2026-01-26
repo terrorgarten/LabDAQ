@@ -7,6 +7,7 @@ from src.plugins.scatter import VoltageCurrentScatterPlugin
 from src.plugins.multiply import MultiplyPlugin
 from src.plugins.scale import ScalePlugin
 from src.plugins.pt100 import Pt100TempPlugin
+from src.plugins.tvo_temp import TvoTempPlugin
 
 __all__ = [
     "ShuntCurrentPlugin",
@@ -14,5 +15,6 @@ __all__ = [
     "MultiplyPlugin",
     "ScalePlugin",
     "Pt100TempPlugin",
+    "TvoTempPlugin",
 ]
 
