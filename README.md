@@ -1,19 +1,15 @@
-Here is the complete `README.md` file. It contains all technical details, the corrected architecture diagrams, and the development guides, formatted for direct use in your project.
-
-***
-
 # LabDAQ
 
-Professional data acquisition system for laboratory instrumentation featuring high-speed buffered acquisition, real-time signal processing, and live visualization.
+Data acquisition system for laboratory instrumentation with high-speed buffered acquisition, real-time signal processing, and live visualization. Designed for the requirements of CERN's ATLAS Magnet R&D group.
 
-LabDAQ implements a producer-consumer architecture with strict separation between acquisition, processing, and output layers. Device workers run in isolated threads to ensure fault tolerance and independent timing.
+#### Author: Matej Konopik (matej.konopik@cern.ch, matejkonopik@gmail.com), CERN, 2025-2026
 
 ## Installation
 
-### Prerequisites
-*   Python 3.12+ (3.10+ compatible)
-*   NI-VISA or compatible VISA runtime (required for instrument communication)
-*   Windows 10+ (primary development platform)
+### Requirements
+- Python 3.12+ (compatible with 3.10+)
+- NI-VISA or compatible VISA runtime
+- Windows 10+
 
 ### Development Setup
 
@@ -24,136 +20,41 @@ pip install --upgrade pip
 pip install -e .[ui]
 ```
 
-### Production Deployment
-To build a standalone executable for lab deployment (no Python required on target system):
+### Build Standalone Executable
 
-1.  Run the build script:
-    ```bash
-    build_exe.bat
-    ```
-2.  The executable will be created in `dist/labdaq/`.
-3.  Copy the entire `dist/labdaq/` folder to the target machine.
-4.  Run `labdaq.exe` to start the application.
+```bash
+build_exe.bat
+```
+
+The executable will be in `dist/labdaq/`. Copy the entire folder to run on machines without Python.
 
 ## Quick Start
 
-The easiest way to use LabDAQ is via the Graphical User Interface (GUI).
+1. **Launch the GUI**
 
-1.  **Launch the GUI**
-    ```bash
-    python -m src.cli gui
-    ```
+From the project root directory, run:
+   ```bash
+   python -m src.ui.main_window 
+   ```
 
-2.  **Scan for Devices**
-    *   Go to the **Configuration** tab.
-    *   Click **Scan for Devices**.
-    *   The system will detect connected VISA instruments (e.g., Keithley DMMs).
+2. **Scan for Devices**
+   - Go to the Configuration tab
+   - Click Scan for Devices
+   - Connected VISA instruments will be detected
 
-3.  **Configure Signals & Plugins**
-    *   **Add Signals:** Map device channels to signal IDs (e.g., `voltage_rail_1`).
-    *   **Add Plugins:** Use built-in plugins like `Shunt Current` or `PT-100 Temperature` to process raw data.
-    *   **Add Plots:** Create real-time visualizations for your signals.
+3. **Configure Signals**
+   - Add signals to map device channels
+   - Add plugins to process data (Shunt Current, PT-100 Temperature, etc.)
+   - Add plots for real-time visualization
 
-4.  **Run Acquisition**
-    *   Go to the **Home** tab.
-    *   Click **Start Acquisition**.
-    *   Click **Show Plot Window** to view live data.
-
----
-
-## Configuration GUI
-
-The Configuration Editor allows you to manage your system setup without editing YAML files manually.
-
-### Key Features
-*   **Device Scanning:** Automatically detects connected instruments.
-*   **Smart Duplication:** Quickly duplicate plugins and plots. The system automatically handles ID naming collisions (e.g., `plugin_copy1`).
-*   **Save on Exit:** The application tracks unsaved changes and prompts you to save before closing. It automatically versions files (e.g., `config-edited-20251216.yaml`) to prevent overwriting your original setup.
-*   **Live Validation:** Basic validation ensures signal IDs and device references are correct.
-
----
-
-## Profiling & Stress Testing (Lab Reference)
-
-LabDAQ uses multiple threads (acquisition + plugins) and may start a separate UI process. For bench validation, use a combination of:
-
-- A **repeatable stress config** (real instruments, real rates)
-- The **built-in bench harness** (throughput, drops, RTT, CPU, memory)
-- A **sampling profiler** (find CPU hotspots with low overhead)
-
-### Built-in bench harness
-
-Run a timed acquisition session and write metrics to CSV:
-
-```bash
-python -m src.cli bench configs\performance-test.yaml --duration 120 --interval 1 --out data\bench-metrics.csv
-```
-
-Metrics captured at each interval:
-
-- LocalBus counters: published / enqueued / dropped
-- Throughput: batches/sec observed on `data.*`
-- RTT stats: mean/max from `SampleBatch.rtt_ms`
-- CPU time vs wall time (approximate utilization)
-- Thread count
-
-Optional memory tracking (adds overhead; use for endurance/leak checks):
-
-```bash
-python -m src.cli bench configs\performance-test.yaml --duration 600 --interval 2 --out data\bench-metrics.csv --tracemalloc
-```
-
-### Sampling CPU profiler: py-spy
-
-Install:
-
-```bash
-pip install py-spy
-```
-
-Record a flame graph while running a stress config:
-
-```bash
-py-spy record -o data\profile.svg --subprocesses -- python -m src.cli run configs\performance-test.yaml
-```
-
-If `--subprocesses` doesn’t capture the UI process on your machine, run normally and attach by PID.
-
-List Python PIDs in PowerShell:
-
-```powershell
-Get-Process python | Select-Object Id,ProcessName,CPU
-```
-
-Attach live:
-
-```bash
-py-spy top --pid <PID>
-```
-
-Record for 60 seconds:
-
-```bash
-py-spy record -o data\profile.svg --pid <PID> --duration 60
-```
-
-Tip: when UI is enabled it runs in a separate process; profile it separately if needed.
-
-### What to watch during a run
-
-- `dropped` should be ~0 at steady state (bursts during startup are OK)
-- CPU should stay below your lab machine’s comfort limit
-- RTT should be stable; spikes often indicate VISA/TCP issues
-- For endurance: rerun `bench` for 30–60 minutes and confirm no upward drift
-
-More detailed tuning guides:
-
-- `docs/PERFORMANCE_TESTING.md`
-- `docs/HIGHSPEED_TESTING_GUIDE.md`
+4. **Run Acquisition**
+   - Go to the Home tab
+   - Click Start Acquisition
+   - Click Show Plot Window to view live data
 
 ## Configuration
 
-LabDAQ is configured via YAML. The configuration defines devices, signals to acquire, processing plugins, and data sinks (UI/CSV).
+LabDAQ uses YAML configuration files to define devices, signals, plugins, and data outputs.
 
 ### Basic Configuration
 
@@ -169,7 +70,6 @@ signals:
     channel: ch1
     unit: V
     read:
-      # "buffered" for internal memory (fast), "single" for polling (slow)
       mode: buffered
       rate_hz: 100.0
       options:
@@ -181,46 +81,40 @@ csv_sink:
   directory: data
   filename: output.csv
   flush_every: 100
-  topic_prefix: data.
 
 ui:
   enabled: true
   refresh_hz: 30
   window_seconds: 60
   max_points: 2000
-    queue_size: 5000
-  # "minmax" bins data preserving peaks; "raw" plots every point
   decimation: minmax
-    plots:
-        - title: "Rails"
-            curves:
-                - signal_id: voltage_rail_1
-                    label: "Rail 1 Voltage"
-                    color: "#00d1b2"
+  plots:
+    - title: "Voltage Rails"
+      curves:
+        - signal_id: voltage_rail_1
+          label: "Rail 1"
+          color: "#00d1b2"
 ```
 
-### UI Sink Options
-
-The UI runs in a separate process. Performance settings are critical for high-speed acquisition.
+### UI Configuration
 
 | Option | Default | Description |
-| :--- | :--- | :--- |
-| `ui.refresh_hz` | 30 | UI redraw rate. Higher values increase CPU/GPU usage. |
-| `ui.window_seconds` | 60 | Rolling history kept in memory. Reduce for high channel counts. |
-| `ui.queue_size` | 2000 | IPC queue depth between acquisition and UI process. Increase for bursts. |
-| `ui.decimation` | `minmax` | `minmax` preserves peaks for high-speed data. Use `raw` only for slow (<100Hz) signals. |
+|--------|---------|-------------|
+| `refresh_hz` | 30 | UI redraw rate (higher = more CPU/GPU) |
+| `window_seconds` | 60 | Rolling history in memory |
+| `queue_size` | 2000 | IPC queue depth |
+| `decimation` | minmax | Use `minmax` for high-speed data, `raw` for slow signals |
 
 ### Plugin Configuration
 
-Plugins process raw signals to create derived data. LabDAQ includes several built-in plugins:
+Built-in plugin function:
+- **Shunt Current** (`shunt_current`): Calculate current from voltage drop (I = V/R)
+- **PT-100 Temperature** (`pt100_temp`): Convert resistance to temperature
+- **Scatter** (`voltage_current_scatter`): Combine two signals for X-Y plots, originally intended for IV curves during IC measurements.
+- **Multiply** (`multiply`): Multiply two signals (Power = V * I...)
+- **Scale** (`scale`): Apply linear scaling (y = mx + b)
 
-*   **Shunt Current (`shunt_current`):** Calculates current from a voltage drop across a shunt resistor ($I = V/R$).
-*   **PT-100 Temperature (`pt100_temp`):** Converts voltage/resistance to temperature using the CERN Cryolab calibration curve. Handles 4-wire measurements or fixed-current excitation.
-*   **Scatter (`voltage_current_scatter`):** Combines two signals (e.g., V and I) into X-Y scatter data for IV curves.
-*   **Multiply (`multiply`):** Multiplies two signals (e.g., Power = V * I).
-*   **Scale (`scale`):** Applies linear scaling ($y = mx + b$).
-
-**Example YAML Configuration:**
+Example:
 
 ```yaml
 plugins:
@@ -230,51 +124,88 @@ plugins:
       inputs: [voltage_ch101]
       outputs:
         - id: temperature_1
-          unit: K
       params:
         fixed_current: 0.001
         use_fixed_current: true
 ```
 
----
+## Testing
+
+Unit tests can be run with:
+```bash
+python -m pytest tests/
+```
+
+### Built-in Benchmark
+(This still needs more work)
+```bash
+python -m src.cli bench configs\performance-test.yaml --duration 120 --interval 1 --out data\bench.csv
+```
+
+Metrics recorded:
+- Message bus statistics (published/enqueued/dropped)
+- Throughput (batches per second)
+- Round-trip time statistics
+- CPU usage and thread count
+
+Add `--tracemalloc` for memory tracking.
+
+### CPU Profiling
+
+Install py-spy:
+```bash
+pip install py-spy
+```
+
+Record flame graph:
+```bash
+py-spy record -o data\profile.svg --subprocesses -- python -m src.cli run configs\performance-test.yaml
+```
+
+Attach to running process:
+```bash
+py-spy top --pid <PID>
+```
+
+### Monitoring Guidelines
+
+- Dropped messages should be near zero at steady state
+- CPU usage should remain below system limits
+- RTT should be stable (spikes indicate VISA/TCP issues)
+- Run long tests (30-60 minutes) to check for memory leaks
 
 ## Architecture
 
-## Core Components (How the system fits together)
-
-- `AcquisitionOrchestrator`: boots the system from YAML config, creates device workers + plugin workers, and attaches sinks.
-- `DeviceWorker`: per-device acquisition loop (thread). Reads from the driver and publishes `SampleBatch` messages on `data.<signal_id>`.
-- `PluginWorker`: per-plugin processing loop (thread). Subscribes to `data.<input>` topics, buffers inputs, calls `plugin.process()`, and publishes derived outputs.
-- `LocalBus`: in-process pub/sub. Each subscription has its own queue + worker thread.
-- `CsvSink`: subscribes to `data.*` and appends batches to CSV (wide-ish schema supporting time-series + scatter).
-- `PyQtGraphSink`: optional UI sink. Runs a separate UI process and receives decimated snapshots over multiprocessing queues.
-
-### Lifecycle / flow (high level)
-
-1. `src.cli` loads config.
-2. Orchestrator discovers devices + configures channels.
-3. DeviceWorkers publish raw data.
-4. PluginWorkers consume raw data and publish derived data.
-5. Sinks consume everything they’re subscribed to (CSV/UI).
-
-### Topic conventions
-
-- All signal data (raw or derived) is published under: `data.<signal_id>`
-- Sinks/plugins typically subscribe by prefix (`data.`) or specific topics (`data.some_signal`).
-
-## Known Risks & Guardrails
-
-These are the main “gotchas” to keep in mind as you evolve the MVP:
-
-- **Backpressure & drops**: `LocalBus` uses bounded queues per subscriber. If a subscriber can’t keep up, messages will be dropped and counted (see the `bench` metrics).
-- **Subscriber exception isolation**: subscriber callbacks are wrapped so an exception won’t kill the subscription thread (otherwise you can silently lose the stream).
-- **UI config shape**: the current UI configuration uses `ui.plots[].curves[]`. If you omit `plots`, the UI sink falls back to “one plot per known signal id”.
-- **Threading expectations**: plugin code must be non-blocking/fast (vectorized numpy preferred). Heavy or blocking work will cause backlog/drops.
-- **Timing meaning**: `SampleBatch.rtt_ms` is device session RTT (not total end-to-end latency). For full pipeline latency you’d need additional timestamps.
-
 ### System Overview
 
-LabDAQ uses a message bus architecture. Device Workers (Producers) push raw data to a local bus. Plugin Workers (Transformers) process that data. Sinks (Consumers) display or save it.
+LabDAQ uses a message bus architecture. Device workers acquire data and publish to a local bus. Plugin workers process the data. Sinks save or display results.
+
+```
+Device Workers → Local Bus → Plugin Workers → Sinks (CSV/UI)
+```
+
+### Core Components
+
+- **AcquisitionOrchestrator**: Manages system startup from YAML config
+- **DeviceWorker**: Per-device acquisition loop (thread)
+- **PluginWorker**: Per-plugin processing loop (thread - calculations are kept very light)
+- **LocalBus**: In-process pub/sub with per-subscription queues
+- **CsvSink**: Writes data to CSV files
+- **PyQtGraphSink**: Live plotting UI (separate process - can spawn multiple instances to improve performance and to improve the UX with many plots)
+
+### Thread Model
+
+Device acquisition runs in isolated daemon threads. Processing runs in separate threads. The UI runs in a separate process to avoid GIL contention.
+
+### Data Flow
+
+1. CLI loads configuration
+2. Orchestrator discovers devices and configures channels
+3. Device workers publish raw data to bus
+4. Plugin workers consume and transform data
+5. Sinks write to CSV and/or display in UI
+
+All data is published to topics under `data.<signal_id>`.
 
 ```mermaid
 graph TB
@@ -313,10 +244,6 @@ graph TB
     LocalBus --> CSV & UI
 ```
 
-### Production Thread Model
-
-Hardware acquisition is isolated in daemon threads. Processing logic runs in separate threads. The UI runs in a separate process to avoid GIL contention.
-
 ```mermaid
 graph TD
     MainProcess[Main Process]
@@ -348,8 +275,6 @@ graph TD
 ```
 
 ### Data Flow Timeline
-
-A single sample's journey from hardware to disk/screen takes approximately 50ms, with acquisition occurring independently of processing latency.
 
 ```mermaid
 sequenceDiagram
@@ -403,13 +328,16 @@ stateDiagram-v2
 
 ---
 
+
+### Error Handling
+
+Device workers implement automatic fault detection. Transient errors trigger retries with backoff. After 5 consecutive errors, the worker enters fault state and stops without crashing the system.
+
 ## Developer Guide
 
-### Adding a Custom Device Driver
+### Adding a Device Driver
 
-1.  Create a new file in `src/drivers/`.
-2.  Inherit from `BaseReadDevice`.
-3.  Decorate with `@register_driver("hint_name")`.
+Create a new file in `src/drivers/`:
 
 ```python
 from src.drivers.base import BaseReadDevice
@@ -418,34 +346,31 @@ from src.core.models import SampleChunk, ReadMode
 import time
 import numpy as np
 
-@register_driver("my_instrument")  # Matches 'driver_hint' in YAML
+@register_driver("my_instrument")
 class MyInstrumentDriver(BaseReadDevice):
     
     def configure_channels(self, settings):
-        # Configure hardware based on settings dict
         self._write(":CONF:VOLT:DC")
     
     def read(self):
-        # Polling implementation
         val = float(self._query(":MEAS?"))
         
         return {
             "ch1": SampleChunk(
-                signal_id="", # Orchestrator fills this
+                signal_id="",
                 t0=time.time(),
                 dt=0.0,
                 values=np.array([val]),
-                mode=ReadMode.SINGLE
+                mode=ReadMode.SINGLE,
+                meta={},
+                rtt_ms=None
             )
         }
 ```
 
-### Adding a Custom Plugin
+### Adding a Plugin
 
-1.  Create a new file in `src/plugins/` (e.g., `my_plugin.py`).
-2.  Inherit from `BaseSignalPlugin`.
-3.  Decorate with `@register_plugin("my_plugin_type")`.
-4.  Import your new file in `src/plugins/builtin.py` (or ensure it's imported by the application) to register it.
+Create a new file in `src/plugins/`:
 
 ```python
 from typing import Dict, List, Any
@@ -453,43 +378,36 @@ from src.core.models import SampleChunk
 from src.plugins.base import BaseSignalPlugin
 from src.plugins.registry import register_plugin
 
-@register_plugin("my_custom_plugin")
-class MyCustomPlugin(BaseSignalPlugin):
+@register_plugin("my_plugin")
+class MyPlugin(BaseSignalPlugin):
     
     @classmethod
     def describe(cls) -> Dict[str, Any]:
         return {
-            "description": "My custom processing logic.",
+            "description": "My custom processing logic",
             "inputs": [{"label": "Input Signal", "type": "signal"}],
             "outputs": [{"label": "Output Signal", "type": "signal"}],
             "params": [
-                {"name": "factor", "type": "float", "default": 1.0},
-                # Supported param types: float, int, bool, str, choice
-                # Example choice param with dropdown UI:
-                {"name": "mode", "type": "choice", "choices": [
-                    {"value": "fast", "label": "Fast Mode"},
-                    {"value": "precise", "label": "Precise Mode"}
-                ], "default": "fast", "label": "Operating Mode"}
+                {"name": "factor", "type": "float", "default": 1.0}
             ]
         }
 
     def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
-        # inputs: Dict[signal_id, SampleChunk]
         chunk = inputs.get(self.config["inputs"][0])
         if chunk is None:
             return []
             
         factor = float(self.params.get("factor", 1.0))
-        
-        # Vectorized calculation
         result = chunk.values * factor
         
-        # Create output chunk
         return [self.create_output_chunk(
             values=result,
             source_chunk=chunk
         )]
 ```
 
----
+Import your plugin in `src/plugins/builtin.py` to register it.
 
+## License
+
+Distribution under MIT License
