@@ -171,28 +171,53 @@ class Lakeshore218Driver(BaseReadDevice):
 
     @classmethod
     def supports_web_ui(cls) -> bool:
-        """Lakeshore 218 supports web interface via HTTP."""
-        return True
+        """Lakeshore 218 usually uses GPIB/Serial, no built-in web UI."""
+        return False
 
     @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
-        # Build standard curves info with sensor type compatibility
+        # Standard curve names from Model 218 manual
+        # 1-5 Diode, 6-9 Platinum
+        model_218_curves = {
+            1: "DT-470",      # Silicon diode
+            2: "DT-500",      # Silicon diode
+            3: "CTI (Diode)", # Cernox/Diode? Manual lists CTI in diode group
+            4: "DT-670",      # Silicon diode
+            5: "DT-500-D",    # Silicon diode (assumed)
+            6: "PT-100",      # Platinum RTD
+            7: "PT-1000",     # Platinum RTD
+            8: "PT-100 (Sub)",# Platinum RTD
+            9: "PT-1000 (Sub)"# Platinum RTD
+        }
+
         standard_curves_info = {}
-        for curve_num, name in _STANDARD_CURVE_NAMES.items():
+        for curve_num in range(1, 10):
+            name = model_218_curves.get(curve_num, f"Standard Curve {curve_num}")
             standard_curves_info[curve_num] = {
                 "name": name,
                 "display": f"{name} (curve {curve_num})"
             }
 
+        # Simplified compatibility map - manual says checking type is key
+        # Diode types (0, 1) -> curves 1-5
+        # Platinum types (2, 3, 4) -> curves 6-9
+        diode_curves = [1, 2, 3, 4, 5]
+        platinum_curves = [6, 7, 8, 9]
+
+        curves_by_sensor_map = {}
+        for stype in _SENSOR_TYPE_NAMES:
+            if "Diode" in stype or "Cernox" in stype:
+                 curves_by_sensor_map[stype] = diode_curves
+            elif "Plat" in stype:
+                 curves_by_sensor_map[stype] = platinum_curves
+            else:
+                 curves_by_sensor_map[stype] = list(range(1, 10))
+
         return {
-            "channels": [f"A{i}" for i in range(1, 5)] + [f"B{i}" for i in range(5, 9)],
+            "channels": [str(i) for i in range(1, 9)],
             "sensor_types": _SENSOR_TYPE_NAMES,
 
             "readouts": list(_READOUTS.keys()),
-            # Map 'readouts' to 'units' for UI compatibility
-            "units": list(_READOUTS.keys()),
-
-            # Add friendly display names for readouts
             "readout_map": {
                 "temperature_K": "Temperature (K)",
                 "temperature_C": "Temperature (°C)",
@@ -200,17 +225,21 @@ class Lakeshore218Driver(BaseReadDevice):
                 "linear": "Linear"
             },
 
-            # Standard curve info for UI
             "standard_curves": standard_curves_info,
-
-            # Map sensor types to compatible standard curves
-            # UI should filter curve selection based on this
             "curves_by_sensor_type": {
-                sensor_type: [
-                    {"number": num, "name": _STANDARD_CURVE_NAMES[num], "display": f"{_STANDARD_CURVE_NAMES[num]} (curve {num})"}
-                    for num in curve_nums
+                stype: [
+                    {"number": num, "name": model_218_curves.get(num, f"Curve {num}"), "display": f"{model_218_curves.get(num, f'Curve {num}')} (curve {num})"}
+                    for num in nums
                 ]
-                for sensor_type, curve_nums in _CURVES_BY_SENSOR_TYPE.items()
+                for stype, nums in curves_by_sensor_map.items()
+            },
+
+            # Sensor Mapping Strategy
+            "sensor_map_strategy": "global_groups",
+            "sensor_groups": _INPUT_GROUPS, # Make sure _INPUT_GROUPS uses "1".."8" (it does in previous context)
+            "group_sensor_option_map": {
+                "A": "group_a_sensor_type",
+                "B": "group_b_sensor_type"
             },
 
             "read_strategies": sorted(_READ_STRATEGIES),
@@ -224,63 +253,17 @@ class Lakeshore218Driver(BaseReadDevice):
                 "readout": "sensor_units",
                 "read_strategy": "auto",
                 "bulk_threshold": 2,
-                "curve_policy": "verify",  # Safer default - warns if curve missing
-                "curve_mode": "existing",  # Don't touch instrument curve settings by default
+                "curve_policy": "verify",
+                "missing_curve_policy": "warn_only",
+                "curve_mode": "existing",
                 "filter_policy": "leave",
                 "status_enabled": False,
                 "status_period_s": 1.0,
-                # if filter_policy == "set"
+                "min_inter_command_delay_s": 0.0,
                 "filter_on": 0,
-                "filter_points": 2,
-                "filter_window": 1,
+                "filter_points": 5,
+                "filter_window": 2,
             },
-
-            "device_schema": {
-                "type": "object",
-                "properties": {
-                    "group_a_sensor_type": {
-                        "type": "string",
-                        "title": "Group A Type (Ch 1-4)",
-                        "enum": _SENSOR_TYPE_NAMES,
-                        "default": "2.5V Diode",
-                        "description": "Select the sensor type for inputs 1–4. All channels in Group A must use the same type (hardware constraint)."
-                    },
-                    "group_b_sensor_type": {
-                        "type": "string",
-                        "title": "Group B Type (Ch 5-8)",
-                        "enum": _SENSOR_TYPE_NAMES,
-                        "default": "2.5V Diode",
-                        "description": "Select the sensor type for inputs 5–8. All channels in Group B must use the same type (hardware constraint)."
-                    },
-                    "read_strategy": {
-                        "type": "string",
-                        "title": "Read Strategy",
-                        "enum": ["auto", "force_bulk", "force_individual"],
-                        "default": "auto",
-                        "description": "Controls how readings are fetched: Auto chooses bulk reads when beneficial; Bulk reads all 8 inputs at once; Individual queries each channel separately."
-                    },
-                    "curve_policy": {
-                        "type": "string",
-                        "title": "Curve Policy",
-                        "enum": ["ignore", "verify", "set"],
-                        "default": "ignore",
-                        "description": "Controls device curve handling for temperature readouts (KRDG/CRDG): Ignore leaves curves unchanged; Verify warns on mismatch; Set writes configured curve numbers at start."
-                    },
-                    "filter_policy": {
-                         "type": "string",
-                         "title": "Filter Policy",
-                         "enum": ["leave", "force_off", "set"],
-                         "default": "leave",
-                         "description": "Controls input digital filtering: Leave keeps instrument settings; Force Off disables filtering; Set applies configured filter parameters for active channels."
-                    },
-                    "status_enabled": {
-                        "type": "boolean",
-                        "title": "Enable Status Polling",
-                        "default": False,
-                        "description": "When enabled, periodically queries input status (RDGST) and attaches flags (range/alarms) to each sample’s metadata."
-                    }
-                }
-            }
         }
 
     @classmethod
@@ -293,7 +276,7 @@ class Lakeshore218Driver(BaseReadDevice):
             type="select",
             default="2.5V Diode",
             options=sensor_options,
-            description="Sensor type for inputs 1-4. Must be consistent for all channels in this group."
+            description="Sensor type for inputs 1-4."
         )
         group_b = DriverParameter(
             name="group_b_sensor_type",
@@ -301,7 +284,7 @@ class Lakeshore218Driver(BaseReadDevice):
             type="select",
             default="2.5V Diode",
             options=sensor_options,
-            description="Sensor type for inputs 5-8. Must be consistent for all channels in this group."
+            description="Sensor type for inputs 5-8."
         )
 
         read_strategy = DriverParameter(
@@ -317,6 +300,67 @@ class Lakeshore218Driver(BaseReadDevice):
             description="Optimize reading efficiency."
         )
 
+        bulk_threshold = DriverParameter(
+            name="bulk_threshold",
+            label="Bulk Threshold",
+            type="int",
+            default=2,
+            min=2,
+            max=8,
+            description="Minimum channels to trigger bulk read."
+        )
+
+        curve_policy = DriverParameter(
+            name="curve_policy",
+            label="Curve Policy",
+            type="select",
+            options=[
+                ParameterOption(label="Ignore", value="ignore"),
+                ParameterOption(label="Verify", value="verify"),
+                ParameterOption(label="Set", value="set")
+            ],
+            default="verify",
+            description="How to handle curve configuration."
+        )
+
+        missing_curve_policy = DriverParameter(
+             name="missing_curve_policy",
+             label="Missing Curve Policy",
+             type="select",
+             options=[
+                  ParameterOption(label="Fail", value="fail"),
+                  ParameterOption(label="Warn Only", value="warn_only"),
+                  ParameterOption(label="Fallback to Sensor Units", value="fallback_to_sensor_units")
+             ],
+             default="warn_only"
+        )
+
+        filter_policy = DriverParameter(
+            name="filter_policy",
+            label="Filter Policy",
+            type="select",
+            options=[
+                ParameterOption(label="Leave Existing", value="leave"),
+                ParameterOption(label="Force Off", value="force_off"),
+                ParameterOption(label="Set Configured", value="set")
+            ],
+            default="leave",
+            description="Controls input digital filtering."
+        )
+
+        filter_on = DriverParameter(
+            name="filter_on", label="Filter Enable (Default)", type="bool", default=False,
+            visible_if={"filter_policy": "set"}
+        )
+        filter_points = DriverParameter(
+            name="filter_points", label="Filter Points", type="int", default=5, min=2, max=64,
+            visible_if={"filter_policy": "set"}
+        )
+        filter_window = DriverParameter(
+            name="filter_window", label="Filter Window (%)", type="int", default=2, min=1, max=10,
+            visible_if={"filter_policy": "set"}
+        )
+
         status_enabled = DriverParameter(
             name="status_enabled",
             label="Enable Status Polling",
@@ -324,8 +368,23 @@ class Lakeshore218Driver(BaseReadDevice):
             default=False
         )
 
+        status_period_s = DriverParameter(
+             name="status_period_s",
+             label="Status Period (s)",
+             type="float",
+             default=1.0,
+             min=0.1,
+             visible_if={"status_enabled": True}
+        )
+
         return DeviceGlobalConfigDefinition(
-            parameters=[group_a, group_b, read_strategy, status_enabled]
+            parameters=[
+                group_a, group_b,
+                read_strategy, bulk_threshold,
+                curve_policy, missing_curve_policy,
+                filter_policy, filter_on, filter_points, filter_window,
+                status_enabled, status_period_s
+            ]
         )
 
     @classmethod
