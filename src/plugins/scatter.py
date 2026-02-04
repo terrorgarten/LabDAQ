@@ -104,12 +104,13 @@ class VoltageCurrentScatterPlugin(BaseSignalPlugin):
             deltas = np.abs(i_times - vt)
             min_idx = int(np.argmin(deltas))
             if deltas[min_idx] <= self._tolerance:
-                matched_pairs.append((vt, v_values[i], i_values[min_idx]))
+                # Output format: [timestamp, X (current), Y (voltage)]
+                matched_pairs.append((vt, i_values[min_idx], v_values[i]))
 
         if not matched_pairs:
             return []
 
-        # Build scatter output: [timestamp, voltage, current] rows
+        # Build scatter output: [timestamp, current, voltage] rows
         matched_array = np.array(matched_pairs, dtype=float)
 
         output_chunk = SampleChunk(
@@ -120,7 +121,7 @@ class VoltageCurrentScatterPlugin(BaseSignalPlugin):
             mode=ReadMode.SINGLE,
             meta={
                 "kind": "scatter",
-                "columns": ["timestamp", "voltage", "current"],
+                "columns": ["timestamp", "current", "voltage"],
                 "sources": [self._voltage_signal, self._current_signal],
             },
             rtt_ms=None,
