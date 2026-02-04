@@ -21,7 +21,28 @@ from src.drivers.session.visa_session import VisaSession
 from src.plugins.registry import get_plugin_class, list_registered_plugins
 from src.ui.theme import configure_table_modern
 
+
+def setup_table_shortcuts(table: QtWidgets.QTableWidget, edit_slot=None, delete_slot=None):
+    """
+    Helper to add keyboard shortcuts for Enter (Edit) and Delete (Remove) to a table.
+    """
+    if edit_slot:
+        # Connect Enter/Return keys to edit callback
+        QtWidgets.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Return), table, context=QtCore.Qt.WidgetShortcut).activated.connect(edit_slot)
+        QtWidgets.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Enter), table, context=QtCore.Qt.WidgetShortcut).activated.connect(edit_slot)
+
+    if delete_slot:
+        # Connect Delete key to remove callback
+        QtWidgets.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Delete), table, context=QtCore.Qt.WidgetShortcut).activated.connect(delete_slot)
+
+
 logger = logging.getLogger(__name__)
+
+_INPUT_GROUPS = {
+    "A": ["1", "2", "3", "4"],
+    "B": ["5", "6", "7", "8"],
+}
+_FILTER_POLICIES = {"leave", "force_off", "set"}
 
 
 def format_number_with_spaces(value: Any) -> str:
@@ -213,9 +234,21 @@ class SignalConfigDialog(QtWidgets.QDialog):
         )
         layout.addRow(self.sensor_type_label, self.sensor_type_info)
 
-        # Hidden combo for backward compatibility (not shown to user)
+        # Sensor Type Combo (for devices with per-signal configuration)
         self.sensor_type_combo = QtWidgets.QComboBox()
+        self.sensor_type_combo.setToolTip("Select the sensor type for this input.")
+        self.sensor_type_combo.currentIndexChanged.connect(self._update_effective_sensor_type)
         self.sensor_type_combo.setVisible(False)
+        # We add it to the layout but keep it hidden by default.
+        # Ideally we'd replace the widget in the row above, but for now we can add it and manage visibility.
+        # Since QFormLayout aligns rows, we can just add it as a new row or replace the info label dynamically?
+        # Simpler is to add it as a separate row and hide/show the appropriate row.
+        # But here we just add it to layout so it exists.
+        layout.addRow("Sensor Type:", self.sensor_type_combo)
+        # Ensure the label and field created by addRow are hidden initially
+        self.sensor_type_combo_label = layout.labelForField(self.sensor_type_combo)
+        if self.sensor_type_combo_label:
+            self.sensor_type_combo_label.setVisible(False)
 
         # Units (Lake Shore)
         self.units_label = QtWidgets.QLabel("Units:")
@@ -293,28 +326,35 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
         self.accept()
 
-    def _get_current_driver_caps(self) -> Dict[str, Any]:
+    def _get_current_device_conf(self) -> Dict[str, Any]:
+        """Get configuration dictionary for the currently selected device."""
         dev_id = self.device_combo.currentData()
-        logger.debug(f"_get_current_driver_caps: current device ID = {dev_id}")
-        logger.debug(f"_get_current_driver_caps: available devices = {[d.get('id') for d in self.devices]}")
-
         for dev in self.devices:
             if dev['id'] == dev_id:
-                driver_name = dev['driver']
-                logger.debug(f"Found device {dev_id}, driver = {driver_name}")
-                try:
-                    cls = get_driver_class(driver_name)
-                    if cls is None:
-                        logger.error(f"Driver class not found for '{driver_name}'")
-                        return {}
-                    caps = cls.get_capabilities()
-                    logger.debug(f"Driver capabilities: {list(caps.keys())}")
-                    return caps
-                except Exception as e:
-                    logger.error(f"Error getting capabilities for {driver_name}: {e}", exc_info=True)
-                    return {}
+                return dev
+        return {}
 
-        logger.error(f"Device {dev_id} not found in devices list!")
+    def _get_current_driver_caps(self) -> Dict[str, Any]:
+        dev_conf = self._get_current_device_conf()
+        dev_id = dev_conf.get('id')
+        logger.debug(f"_get_current_driver_caps: current device ID = {dev_id}")
+
+        if dev_conf:
+            driver_name = dev_conf.get('driver')
+            logger.debug(f"Found device {dev_id}, driver = {driver_name}")
+            try:
+                cls = get_driver_class(driver_name)
+                if cls is None:
+                    logger.error(f"Driver class not found for '{driver_name}'")
+                    return {}
+                caps = cls.get_capabilities()
+                logger.debug(f"Driver capabilities: {list(caps.keys())}")
+                return caps
+            except Exception as e:
+                logger.error(f"Error getting capabilities for {driver_name}: {e}", exc_info=True)
+                return {}
+
+        logger.error(f"Device {self.device_combo.currentData()} not found in devices list!")
         return {}
 
     def _on_device_changed(self):
@@ -380,17 +420,41 @@ class SignalConfigDialog(QtWidgets.QDialog):
                 self.units_combo.addItem(display_name, u)
 
         # Determine if we should show sensor type info (LakeShore devices)
-        # Sensor type is READ-ONLY here - configured at device level per group
         sensor_types = caps.get("sensor_types", [])
         has_sensors = len(sensor_types) > 0
-        is_lakeshore = has_sensors and has_readouts
+        sensor_map_strategy = caps.get("sensor_map_strategy", "global_groups" if has_sensors and has_readouts else None)
 
-        # Show sensor type info for LakeShore devices (read-only)
-        self.sensor_type_label.setVisible(is_lakeshore)
-        self.sensor_type_info.setVisible(is_lakeshore)
+        # Legacy fallback logic: if has_sensors + has_readouts but no strategy, assume old LakeShore 218 behavior (global_groups)
+        is_lakeshore_legacy = has_sensors and has_readouts and not caps.get("sensor_map_strategy")
+        if is_lakeshore_legacy:
+            sensor_map_strategy = "global_groups"
 
-        if is_lakeshore:
-            # Get effective sensor type for current channel from device config
+        has_sensor_config = (sensor_map_strategy is not None)
+
+        # Show/Hide Sensor Type UI elements
+
+        # 1. Read-only Info (for global_groups)
+        show_info = (sensor_map_strategy == "global_groups")
+        self.sensor_type_label.setVisible(show_info)
+        self.sensor_type_info.setVisible(show_info)
+
+        # 2. Editable Combo (for per_signal)
+        show_combo = (sensor_map_strategy == "per_signal")
+        self.sensor_type_combo.setVisible(show_combo)
+        if self.sensor_type_combo_label:
+            self.sensor_type_combo_label.setVisible(show_combo)
+
+        # Populate sensor type combo if needed
+        self.sensor_type_combo.blockSignals(True)
+        self.sensor_type_combo.clear()
+        if show_combo and has_sensors:
+            for st in sensor_types:
+                self.sensor_type_combo.addItem(st, st)
+        self.sensor_type_combo.blockSignals(False)
+
+        if has_sensor_config:
+            # Update effective sensor type (either from group config or combo selection)
+            # This triggers curve filtering
             self._update_effective_sensor_type()
 
         # Update NPLC
@@ -517,40 +581,80 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.user_curve_info_label.setVisible(show_user_info)
 
     def _get_effective_sensor_type(self) -> tuple:
-        """Get the effective sensor type for the current channel based on device group config.
+        """Get the effective sensor type for the current channel.
 
         Returns:
-            (sensor_type_name, group_letter) or (None, None) if not applicable
+            (sensor_type_name, group_letter_or_None)
         """
-        current_dev_conf = next((d for d in self.devices if d['id'] == self.device_combo.currentData()), None)
-        if not current_dev_conf:
-            return None, None
+        caps = self._get_current_driver_caps()
+        if not caps:
+             return None, None
 
-        if "lakeshore218" not in current_dev_conf.get("driver", ""):
-            return None, None
+        sensor_map_strategy = caps.get("sensor_map_strategy")
 
-        channel_text = self.channel_combo.currentText()
-        if not channel_text:
-            return None, None
+        # Legacy fallback
+        if not sensor_map_strategy:
+            current_dev_conf = self._get_current_device_conf()
+            if current_dev_conf and "lakeshore218" in current_dev_conf.get("driver", ""):
+                 sensor_map_strategy = "global_groups"
 
-        try:
-            # Parse channel number (e.g., "A1" -> 1, "B5" -> 5)
-            if channel_text.startswith("A") or channel_text.startswith("B"):
-                ch_num = int(channel_text[1:])
-            else:
-                ch_num = int(channel_text)
-        except (ValueError, IndexError):
-            return None, None
+        if sensor_map_strategy == "per_signal":
+            # Per-signal: Sensor type comes from the combo box on this form
+            if self.sensor_type_combo.isVisible():
+                st = self.sensor_type_combo.currentText()
+                if st:
+                     return st, None
+            # Or from loaded options if combo not ready?
+            return self.signal_data.get("options", {}).get("sensor_type"), None
 
-        opts = current_dev_conf.get("options", {})
+        elif sensor_map_strategy == "global_groups":
+            # Group-based: Sensor type comes from device global options
+            channel_text = self.channel_combo.currentText()
+            if not channel_text:
+                return None, None
 
-        # Group A: channels 1-4, Group B: channels 5-8
-        if 1 <= ch_num <= 4:
-            sensor_type = opts.get("group_a_sensor_type", "2.5V Diode")
-            return sensor_type, "A"
-        elif 5 <= ch_num <= 8:
-            sensor_type = opts.get("group_b_sensor_type", "2.5V Diode")
-            return sensor_type, "B"
+            sensor_groups = caps.get("sensor_groups", {})
+            group_option_map = caps.get("group_sensor_option_map", {})
+
+            # Find which group this channel belongs to
+            found_group = None
+
+            # Try strategy-based lookup
+            for grp, channels in sensor_groups.items():
+                # Check for exact match or simple integer match
+                for ch_def in channels:
+                    if ch_def == channel_text:
+                        found_group = grp; break
+                    # Try removing parsed A/B prefix
+                    if channel_text.startswith(ch_def): # A1 starts with A? No.
+                        pass
+                if found_group: break
+
+            # Legacy hardcoded lookup if no groups defined (fallback)
+            if not found_group:
+                try:
+                    if channel_text.startswith("A") or channel_text.startswith("B"):
+                        ch_num = int(channel_text[1:])
+                    else:
+                        ch_num = int(channel_text)
+
+                    if sensor_groups:
+                         # If we have groups defined but simple string match failed, try numeric check against group lists
+                         # This assumes group lists are strings of numbers or something similar
+                         # Let's just implement the legacy logic for LS218 specifically if all else fails
+                         pass
+
+                    # Original LS218 logic
+                    if 1 <= ch_num <= 4: found_group = "A"
+                    elif 5 <= ch_num <= 8: found_group = "B"
+                except (ValueError, IndexError):
+                    pass
+
+            if found_group:
+                 current_dev_conf = self._get_current_device_conf() or {}
+                 opts = current_dev_conf.get("options", {})
+                 opt_key = group_option_map.get(found_group, f"group_{found_group.lower()}_sensor_type")
+                 return opts.get(opt_key, "2.5V Diode"), found_group
 
         return None, None
 
@@ -558,11 +662,14 @@ class SignalConfigDialog(QtWidgets.QDialog):
         """Update the sensor type info label and filter standard curves based on effective sensor type."""
         sensor_type, group = self._get_effective_sensor_type()
 
-        if sensor_type and group:
-            self.sensor_type_info.setText(f"{sensor_type} (Group {group})")
+        if self.sensor_type_info.isVisible():
+            if sensor_type and group:
+                self.sensor_type_info.setText(f"{sensor_type} (Group {group})")
+            else:
+                self.sensor_type_info.setText("(Select a channel)")
+
+        if sensor_type:
             self._filter_standard_curves_by_sensor_type(sensor_type)
-        else:
-            self.sensor_type_info.setText("(Select a channel)")
 
     def _filter_standard_curves_by_sensor_type(self, sensor_type: str):
         """Filter the standard curve combo to show only curves compatible with the sensor type."""
@@ -1307,6 +1414,9 @@ class PlotConfigDialog(QtWidgets.QDialog):
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
 
+        # Setup shortcuts
+        setup_table_shortcuts(self.const_lines_table, delete_slot=self._remove_constant_line)
+
     def _add_constant_line(self):
         """Add a new constant line to the table."""
         row = self.const_lines_table.rowCount()
@@ -1825,7 +1935,7 @@ class PlotGroupDialog(QtWidgets.QDialog):
         advanced_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
 
         self.window_seconds_spin = FormattedSpinBox()
-        self.window_seconds_spin.setRange(10, 3600)
+        self.window_seconds_spin.setRange(60, 172800)
         self.window_seconds_spin.setValue(60)
         self.window_seconds_spin.setSuffix(" s")
         advanced_layout.addRow("Window Size:", self.window_seconds_spin)
@@ -2142,7 +2252,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # Help text at bottom
         dev_help = create_help_label(
             "Configure your measurement devices (DMMs, DAQs, etc.). "
-            "Use 'Scan for Devices' to automatically detect VISA resources, or add manually."
+            "Use 'Scan for Devices' to automatically detect VISA resources, or add manually. Lakeshores via Ethernet need to be added manually."
         )
         dev_layout.addWidget(dev_help)
 
@@ -2284,15 +2394,17 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         ui_settings_layout = QtWidgets.QFormLayout(ui_settings_group)
 
         self.window_seconds_spin = FormattedSpinBox()
-        self.window_seconds_spin.setRange(10, 3600)
+        self.window_seconds_spin.setRange(60, 172800)
         self.window_seconds_spin.setValue(60)
         self.window_seconds_spin.setSuffix(" s")
+        self.window_seconds_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Window Size:", self.window_seconds_spin)
 
-        self.refresh_hz_spin = FormattedSpinBox()
-        self.refresh_hz_spin.setRange(1, 60)
+        self.refresh_hz_spin = FormattedDoubleSpinBox()
+        self.refresh_hz_spin.setRange(0.1, 120.0)
         self.refresh_hz_spin.setValue(30)
         self.refresh_hz_spin.setSuffix(" Hz")
+        self.refresh_hz_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
 
         plot_layout.addWidget(ui_settings_group)
@@ -2364,6 +2476,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.csv_widget = CsvConfigWidget(self.csv_config)
         self.tabs.addTab(self.csv_widget, "CSV Output")
 
+        # Setup shortcuts for tables
+        setup_table_shortcuts(self.device_table, self._edit_device, self._remove_device)
+        setup_table_shortcuts(self.signal_table, self._edit_signal, self._remove_signal)
+        setup_table_shortcuts(self.plugin_table, self._edit_plugin, self._remove_plugin)
+        setup_table_shortcuts(self.plot_table, self._edit_plot, self._remove_plot)
+        setup_table_shortcuts(self.groups_table, self._edit_group, self._remove_group)
+
     def set_devices(self, devices: List[Dict[str, Any]]):
         self.devices = devices
         self._refresh_device_table()
@@ -2411,20 +2530,20 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             if match and supports_web:
                 ip = match.group(1)
                 url = f"http://{ip}"
-                btn = QtWidgets.QPushButton("Open Web UI")
-                btn.setToolTip(f"Open web interface at {url}")
-                btn.clicked.connect(lambda checked, u=url: webbrowser.open(u))
-                btn.setVisible(True)  # Explicitly ensure button is visible
-                btn.setMaximumHeight(28)  # Limit height to fit within row
-                btn.setStyleSheet("QPushButton { padding: 4px 8px; min-height: 0px; }")  # Reduce padding significantly
 
                 # Simple container with no padding
                 container = QtWidgets.QWidget()
                 container_layout = QtWidgets.QHBoxLayout(container)
-                container_layout.addWidget(btn)
                 container_layout.setContentsMargins(2, 0, 2, 0)  # Zero vertical margins
                 container_layout.setAlignment(QtCore.Qt.AlignVCenter)  # Center button vertically
-                container.setVisible(True)  # Explicitly ensure container is visible
+
+                btn = QtWidgets.QPushButton("Open Web UI", container)
+                btn.setToolTip(f"Open web interface at {url}")
+                btn.clicked.connect(lambda checked, u=url: webbrowser.open(u))
+                btn.setMaximumHeight(28)  # Limit height to fit within row
+                btn.setStyleSheet("QPushButton { padding: 4px 8px; min-height: 0px; }")  # Reduce padding significantly
+
+                container_layout.addWidget(btn)
                 self.device_table.setCellWidget(i, 3, container)
             else:
                 self.device_table.setItem(i, 3, QtWidgets.QTableWidgetItem(""))
