@@ -83,25 +83,66 @@ def format_number_with_spaces(value: Any) -> str:
     return str(value)
 
 
+ # Helper function for consistent formatting (or use your existing one)
+def format_number_with_spaces(value):
+    return "{:,}".format(value).replace(",", " ")
+
 class FormattedSpinBox(QtWidgets.QSpinBox):
-    """SpinBox with space-separated thousands."""
+    """SpinBox with space-separated thousands and suffix support."""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setGroupSeparatorShown(True)
 
     def textFromValue(self, value):
+        # If the value matches the minimum and SpecialValueText is set (e.g. "Auto")
+        # Qt handles showing the text, but we need to ensure we format the number otherwise.
         return format_number_with_spaces(value)
 
     def valueFromText(self, text):
-        clean = text.replace(" ", "").replace(",", "")
+        # 1. Check for Special Value (e.g. "Auto")
+        if text == self.specialValueText():
+            return self.minimum()
+
+        # 2. Remove anything that isn't a digit or a minus sign
+        # This effectively strips " s", " Hz", spaces, and commas
+        clean = re.sub(r'[^\d-]', '', text)
+
         try:
             return int(clean)
         except ValueError:
-            return 0
+            return self.minimum()
+
+    def validate(self, text, pos):
+        # 1. Allow empty input (user deleted everything)
+        if not text:
+            return QtGui.QValidator.Intermediate, text, pos
+
+        # 2. Check for Special Value Text (e.g. "Auto")
+        if self.specialValueText() and text == self.specialValueText():
+            return QtGui.QValidator.Acceptable, text, pos
+
+        # 3. Strip everything except digits and minus sign to check validity
+        clean = re.sub(r'[^\d-]', '', text)
+
+        # Allow typing just a minus sign
+        if clean == "-":
+            return QtGui.QValidator.Intermediate, text, pos
+
+        # If stripping results in empty string but original wasn't empty
+        # (e.g. user typed "Hz" without numbers), keep it intermediate
+        if not clean:
+            return QtGui.QValidator.Intermediate, text, pos
+
+        try:
+            int(clean)
+            # If valid int, we accept it (even if suffix is missing/partial, Qt fixes it later)
+            return QtGui.QValidator.Acceptable, text, pos
+        except ValueError:
+            return QtGui.QValidator.Invalid, text, pos
 
 
 class FormattedDoubleSpinBox(QtWidgets.QDoubleSpinBox):
-    """DoubleSpinBox with space-separated thousands."""
+    """DoubleSpinBox with space-separated thousands and suffix support."""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setGroupSeparatorShown(True)
@@ -110,12 +151,41 @@ class FormattedDoubleSpinBox(QtWidgets.QDoubleSpinBox):
         return format_number_with_spaces(value)
 
     def valueFromText(self, text):
-        clean = text.replace(" ", "").replace(",", "")
+        if text == self.specialValueText():
+            return self.minimum()
+
+        # Remove anything that isn't a digit, minus, dot, or comma
+        clean = re.sub(r'[^\d.,-]', '', text)
+        # Standardize decimal separator (replace comma with dot)
+        clean = clean.replace(',', '.')
+
         try:
             return float(clean)
         except ValueError:
-            return 0.0
+            return self.minimum()
 
+    def validate(self, text, pos):
+        if not text:
+            return QtGui.QValidator.Intermediate, text, pos
+
+        if self.specialValueText() and text == self.specialValueText():
+            return QtGui.QValidator.Acceptable, text, pos
+
+        # Strip non-numeric chars (allow dots and commas for decimals)
+        clean = re.sub(r'[^\d.,-]', '', text)
+
+        if clean in ["-", ".", ",", "-.", "-,"]:
+            return QtGui.QValidator.Intermediate, text, pos
+
+        if not clean:
+            return QtGui.QValidator.Intermediate, text, pos
+
+        try:
+            # Check if it parses as float after normalizing decimal separator
+            float(clean.replace(',', '.'))
+            return QtGui.QValidator.Acceptable, text, pos
+        except ValueError:
+            return QtGui.QValidator.Invalid, text, pos
 
 class SignalConfigDialog(QtWidgets.QDialog):
     """
@@ -1929,7 +1999,7 @@ class PlotGroupDialog(QtWidgets.QDialog):
         advanced_layout = QtWidgets.QFormLayout(advanced_group)
 
         self.refresh_hz_spin = FormattedDoubleSpinBox()
-        self.refresh_hz_spin.setRange(1, 120)
+        self.refresh_hz_spin.setRange(0.1, 120.0)
         self.refresh_hz_spin.setValue(30)
         self.refresh_hz_spin.setSuffix(" Hz")
         advanced_layout.addRow("Refresh Rate:", self.refresh_hz_spin)

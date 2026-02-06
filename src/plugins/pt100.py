@@ -87,29 +87,11 @@ class Pt100TempPlugin(BaseSignalPlugin):
         # Avoid division by zero
         valid_mask = (np.abs(current_vals) > 1e-9)
 
-        # Initialize result array with NaNs
-        temp_values = np.full_like(v_chunk_vals, np.nan)
-
         # Calculate Resistance where valid: R = V / I
         r_values = np.divide(v_chunk_vals, current_vals, where=valid_mask, out=np.full_like(v_chunk_vals, np.nan))
 
-        # Filter valid R range (0.1 to 500 Ohm)
-        r_valid_mask = valid_mask & (r_values > 0.1) & (r_values < 500.0)
-
-        # Calculate Temperature: T = sum(Kn * (ln(R)^n))
-        Kn = np.array([9.35055, 39.4229, -35.1221, 21.4523, -6.1763, 0.849805, -0.0262748])
-
-        valid_r = r_values[r_valid_mask]
-        if valid_r.size > 0:
-            log_r = np.log(valid_r)
-            t_calc = np.zeros_like(valid_r)
-            for i in range(7):
-                t_calc += Kn[i] * (log_r ** i)
-            temp_values[r_valid_mask] = t_calc
-
-        # Filter valid T range (1 to 400 K)
-        t_valid_mask = (temp_values >= 1.0) & (temp_values <= 400.0)
-        final_values = np.where(t_valid_mask, temp_values, np.nan)
+        # Calculate Temperature
+        final_values = calculate_pt100_temperature(r_values)
 
         output_chunk = SampleChunk(
             signal_id=self._output_signal,
@@ -123,5 +105,92 @@ class Pt100TempPlugin(BaseSignalPlugin):
                 "plugin": "pt100_temp"
             },
             rtt_ms=v_chunk.rtt_ms,
+        )
+        return [output_chunk]
+
+
+def calculate_pt100_temperature(r_values: np.ndarray) -> np.ndarray:
+    """Calculate temperature from resistance using PT-100 calibration (CERN cryolab)."""
+    # Initialize result array with NaNs
+    temp_values = np.full_like(r_values, np.nan)
+
+    # Filter valid R range (0.1 to 500 Ohm)
+    # Also handle NaNs in input r_values by using np.nan > 0.1 which is False, but explicit check is safer
+    r_valid_mask = ~np.isnan(r_values) & (r_values > 0.1) & (r_values < 500.0)
+
+    # Calculate Temperature: T = sum(Kn * (ln(R)^n))
+    Kn = np.array([9.35055, 39.4229, -35.1221, 21.4523, -6.1763, 0.849805, -0.0262748])
+
+    valid_r = r_values[r_valid_mask]
+    if valid_r.size > 0:
+        log_r = np.log(valid_r)
+        t_calc = np.zeros_like(valid_r)
+        for i in range(7):
+            t_calc += Kn[i] * (log_r ** i)
+        temp_values[r_valid_mask] = t_calc
+
+    # Filter valid T range (1 to 400 K)
+    t_valid_mask = (temp_values >= 1.0) & (temp_values <= 400.0)
+    final_values = np.where(t_valid_mask, temp_values, np.nan)
+
+    return final_values
+
+
+@register_plugin("pt100_resistance")
+class Pt100ResistancePlugin(BaseSignalPlugin):
+    """Convert resistance to Temperature (K) using PT-100 calibration.
+
+    Takes resistance directly as input and applies CERN cryolab calibration for Platinum RTD.
+    """
+
+    @classmethod
+    def describe(cls) -> Dict[str, Any]:
+        return {
+            "description": "Convert resistance to Temperature (K) using PT-100 calibration.",
+            "inputs": [
+                {"label": "Resistance Signal", "type": "signal"}
+            ],
+            "outputs": [
+                {"label": "Temperature Output", "type": "signal"}
+            ],
+            "params": []
+        }
+
+    def __init__(self, config: Dict[str, Any]) -> None:
+        super().__init__(config)
+        self._resistance_signal = config["inputs"][0]
+        self._output_signal = config["outputs"][0]["id"]
+
+    @property
+    def input_signals(self) -> List[str]:
+        return [self._resistance_signal]
+
+    @property
+    def output_signals(self) -> List[str]:
+        return [self._output_signal]
+
+    def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
+        r_chunk = inputs.get(self._resistance_signal)
+        if r_chunk is None:
+            return []
+
+        # Get resistance values
+        r_values = r_chunk.values
+
+        # Calculate Temperature
+        temp_values = calculate_pt100_temperature(r_values)
+
+        output_chunk = SampleChunk(
+            signal_id=self._output_signal,
+            t0=r_chunk.t0,
+            dt=r_chunk.dt,
+            values=temp_values,
+            mode=r_chunk.mode,
+            meta={
+                **r_chunk.meta,
+                "derived_from": r_chunk.signal_id,
+                "plugin": "pt100_resistance"
+            },
+            rtt_ms=r_chunk.rtt_ms,
         )
         return [output_chunk]

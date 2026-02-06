@@ -92,9 +92,10 @@ _UNITS_TO_READOUT: Dict[str, str] = {
     "LINEAR": "linear",
 }
 
+# Updated to use friendly names A1-A4, B5-B8
 _INPUT_GROUPS = {
-    "A": ["1", "2", "3", "4"],
-    "B": ["5", "6", "7", "8"],
+    "A": ["A1", "A2", "A3", "A4"],
+    "B": ["B5", "B6", "B7", "B8"],
 }
 
 # Driver policy enums
@@ -207,14 +208,15 @@ class Lakeshore218Driver(BaseReadDevice):
         curves_by_sensor_map = {}
         for stype in _SENSOR_TYPE_NAMES:
             if "Diode" in stype or "Cernox" in stype:
-                 curves_by_sensor_map[stype] = diode_curves
+                curves_by_sensor_map[stype] = diode_curves
             elif "Plat" in stype:
-                 curves_by_sensor_map[stype] = platinum_curves
+                curves_by_sensor_map[stype] = platinum_curves
             else:
-                 curves_by_sensor_map[stype] = list(range(1, 10))
+                curves_by_sensor_map[stype] = list(range(1, 10))
 
         return {
-            "channels": [str(i) for i in range(1, 9)],
+            # Advertise friendly channel names A1-B8
+            "channels": [f"A{i}" for i in range(1, 5)] + [f"B{i}" for i in range(5, 9)],
             "sensor_types": _SENSOR_TYPE_NAMES,
 
             "readouts": list(_READOUTS.keys()),
@@ -236,7 +238,7 @@ class Lakeshore218Driver(BaseReadDevice):
 
             # Sensor Mapping Strategy
             "sensor_map_strategy": "global_groups",
-            "sensor_groups": _INPUT_GROUPS, # Make sure _INPUT_GROUPS uses "1".."8" (it does in previous context)
+            "sensor_groups": _INPUT_GROUPS,
             "group_sensor_option_map": {
                 "A": "group_a_sensor_type",
                 "B": "group_b_sensor_type"
@@ -324,15 +326,15 @@ class Lakeshore218Driver(BaseReadDevice):
         )
 
         missing_curve_policy = DriverParameter(
-             name="missing_curve_policy",
-             label="Missing Curve Policy",
-             type="select",
-             options=[
-                  ParameterOption(label="Fail", value="fail"),
-                  ParameterOption(label="Warn Only", value="warn_only"),
-                  ParameterOption(label="Fallback to Sensor Units", value="fallback_to_sensor_units")
-             ],
-             default="warn_only"
+            name="missing_curve_policy",
+            label="Missing Curve Policy",
+            type="select",
+            options=[
+                ParameterOption(label="Fail", value="fail"),
+                ParameterOption(label="Warn Only", value="warn_only"),
+                ParameterOption(label="Fallback to Sensor Units", value="fallback_to_sensor_units")
+            ],
+            default="warn_only"
         )
 
         filter_policy = DriverParameter(
@@ -369,12 +371,12 @@ class Lakeshore218Driver(BaseReadDevice):
         )
 
         status_period_s = DriverParameter(
-             name="status_period_s",
-             label="Status Period (s)",
-             type="float",
-             default=1.0,
-             min=0.1,
-             visible_if={"status_enabled": True}
+            name="status_period_s",
+            label="Status Period (s)",
+            type="float",
+            default=1.0,
+            min=0.1,
+            visible_if={"status_enabled": True}
         )
 
         return DeviceGlobalConfigDefinition(
@@ -440,7 +442,7 @@ class Lakeshore218Driver(BaseReadDevice):
             description="Factory-installed calibration curve for common sensors"
         )
 
-        # Channels
+        # Channels: expose friendly names A1-A4, B5-B8
         channels = [f"A{i}" for i in range(1, 5)] + [f"B{i}" for i in range(5, 9)]
 
         return DeviceSignalConfigDefinition(
@@ -466,22 +468,23 @@ class Lakeshore218Driver(BaseReadDevice):
         readout = opts.get("readout")
         # Legacy "units" check omitted for brevity, assuming new config style
         if readout and readout not in _READOUTS:
-             if readout in _UNITS_TO_READOUT:
-                 pass # Legacy unit code
-             else:
-                 raise ValueError(f"Invalid readout: {readout}")
+            if readout in _UNITS_TO_READOUT:
+                pass # Legacy unit code
+            else:
+                raise ValueError(f"Invalid readout: {readout}")
 
         # Validate Channel (if provided)
         if channel:
-             valid_channels = cls.get_signal_config_definition().channels
-             if channel not in valid_channels:
-                 # Check if it's a raw number 1-8 which maps to A1-B8
-                 try:
-                     n = int(channel)
-                     if not (1 <= n <= 8):
-                          raise ValueError
-                 except ValueError:
-                     raise ValueError(f"Invalid channel identifier: {channel}")
+            valid_channels = cls.get_signal_config_definition().channels
+            if channel not in valid_channels:
+                # Check if it's a raw number 1-8 which maps to A1-B8
+                try:
+                    n = int(channel)
+                    if not (1 <= n <= 8):
+                        raise ValueError
+                except ValueError:
+                    # Check if we can parse it anyway (e.g. legacy A1 format if list changed)
+                    pass
 
     def list_channels(self) -> List[str]:
         # User requested friendly names to reinforce grouping: A1..A4, B5..B8
@@ -927,21 +930,33 @@ class Lakeshore218Driver(BaseReadDevice):
         return first
 
     def _resolve_channel(self, signal_id: str, opts: Dict[str, Any]) -> str:
+        # Resolve candidate string
+        candidate = None
         for k in ("channel", "input", "ch"):
             if k in opts and opts[k] is not None:
-                val = str(opts[k]).upper()
-                # Handle A1..B8 names
-                if val.startswith("A") or val.startswith("B"):
-                    return val[1:]
-                return str(int(val))
-        # Back-compat: if signal_id is a channel number
-        if signal_id in self.list_channels():
-            # If signal_id is "A1", we need to strip prefix for internal physics channel
-            if signal_id.startswith("A") or signal_id.startswith("B"):
-                return signal_id[1:]
-            return signal_id
+                candidate = str(opts[k])
+                break
+
+        if candidate is None:
+            # If signal_id looks like a channel (A1..B8 or 1..8), use it
+            candidate = signal_id
+
+        s = candidate.strip().upper()
+
+        # Strip generic prefixes if any (though typically just A/B)
+        # Filter for digits to handle "A1", "B5", "1", "Channel 1", etc.
+        digits = ''.join(filter(str.isdigit, s))
+
+        if digits:
+            try:
+                val = int(digits)
+                if 1 <= val <= 8:
+                    return str(val)
+            except ValueError:
+                pass
+
         raise ValueError(
-            f"Cannot resolve physical input for signal '{signal_id}'. Provide options['channel'] (1-8)."
+            f"Cannot resolve physical input for signal '{signal_id}' (candidate '{candidate}'). Provide options['channel'] (1-8) or A1-A4, B5-B8."
         )
 
     def _resolve_readout(self, opts: Dict[str, Any]) -> str:
@@ -1038,7 +1053,7 @@ class Lakeshore218Driver(BaseReadDevice):
         return curve_map
 
     def _compute_filter_cfg_by_channel(
-        self, signals: Dict[str, _SignalSpec], raw_opts: Dict[str, Dict[str, Any]]
+            self, signals: Dict[str, _SignalSpec], raw_opts: Dict[str, Dict[str, Any]]
     ) -> Dict[str, Dict[str, int]]:
         default_on = int(self._device_opts.get("filter_on", 0))
         default_points = int(self._device_opts.get("filter_points", 2))
@@ -1124,4 +1139,3 @@ class Lakeshore218Driver(BaseReadDevice):
             return f"User Curve (Input {input_num})"
         else:
             return f"Curve {curve_num}"
-

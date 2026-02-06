@@ -252,7 +252,6 @@ class PyQtGraphSink(BaseSink):
                     self._snapshot_queue.put_nowait(payload)
                     drop_count = 0
                 except queue.Full:
-                    # CRITICAL FIX: UI is behind real-time!
                     # Flush old frames from queue to stay current
                     discarded = 0
                     while not self._snapshot_queue.empty():

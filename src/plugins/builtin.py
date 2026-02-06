@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from src.plugins.multiply import MultiplyPlugin
-from src.plugins.pt100 import Pt100TempPlugin
+from src.plugins.pt100 import Pt100ResistancePlugin, Pt100TempPlugin
+from src.plugins.resistance_temp import ResistanceTempPlugin
 from src.plugins.scale import ScalePlugin
 from src.plugins.scatter import VoltageCurrentScatterPlugin
 
@@ -17,5 +18,7 @@ __all__ = [
     "ScalePlugin",
     "Pt100TempPlugin",
     "TvoTempPlugin",
+    "ResistanceTempPlugin",
+    "Pt100ResistancePlugin",
 ]
 
