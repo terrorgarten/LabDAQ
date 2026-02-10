@@ -49,7 +49,11 @@ class LocalBus(AbstractBus):
     Each subscription has its own worker thread and queue.
     """
 
-    def __init__(self) -> None:
+    # Configurable queue size for subscribers - small for UI sinks (mailbox pattern)
+    # Larger for CSV sinks that may batch writes
+    DEFAULT_QUEUE_SIZE = 500  # Reduced from 1000 for better backpressure
+
+    def __init__(self, default_queue_size: int | None = None) -> None:
         self._subs: List[_LocalSubscriptionState] = []
         self._lock = threading.Lock()
         self._closed = False
@@ -57,6 +61,7 @@ class LocalBus(AbstractBus):
         self._enqueued = 0
         self._dropped = 0
         self._last_drop_log = 0.0
+        self._default_queue_size = default_queue_size or self.DEFAULT_QUEUE_SIZE
 
     def publish(self, topic: str, message: Any) -> None:
         with self._lock:
@@ -94,12 +99,14 @@ class LocalBus(AbstractBus):
             self,
             topic_prefix: str,
             handler: Callable[[str, Any], None],
+            queue_size: int | None = None,
     ) -> Subscription:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Bus is closed")
 
-            q: "queue.Queue[tuple[str, Any] | None]" = queue.Queue(maxsize=1000)
+            effective_queue_size = queue_size or self._default_queue_size
+            q: "queue.Queue[tuple[str, Any] | None]" = queue.Queue(maxsize=effective_queue_size)
 
             def worker_loop() -> None:
                 import logging

@@ -85,7 +85,24 @@ def format_number_with_spaces(value: Any) -> str:
 
  # Helper function for consistent formatting (or use your existing one)
 def format_number_with_spaces(value):
-    return "{:,}".format(value).replace(",", " ")
+    """Format a number with spaces as thousands separators.
+
+    Returns the value as-is if it's not a number (e.g., 'AUTO').
+    """
+    if isinstance(value, str):
+        # If it's already a string (like "AUTO"), return as-is
+        return value
+    try:
+        # Try to format as number with comma separator, then replace with space
+        if isinstance(value, float):
+            # For floats, use appropriate precision
+            if value == int(value):
+                return "{:,}".format(int(value)).replace(",", " ")
+            return "{:,.6g}".format(value).replace(",", " ")
+        return "{:,}".format(value).replace(",", " ")
+    except (ValueError, TypeError):
+        # If formatting fails, return as string
+        return str(value)
 
 class FormattedSpinBox(QtWidgets.QSpinBox):
     """SpinBox with space-separated thousands and suffix support."""
@@ -815,6 +832,16 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.range_combo.setEnabled(True)
 
     def _load_data(self):
+        try:
+            self._load_data_impl()
+        except Exception as e:
+            logger.exception(f"Error loading signal data: {e}")
+            QtWidgets.QMessageBox.warning(
+                self, "Error",
+                f"Error loading signal configuration:\n{str(e)}\n\nPlease check the logs for details."
+            )
+
+    def _load_data_impl(self):
         if not self.signal_data:
             # For new signals, trigger device changed with first device
             if self.device_combo.count() > 0:
@@ -2459,23 +2486,115 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
         plot_layout.addLayout(plot_btns)
 
-        # Global UI Settings
+        # Global UI Settings - Enhanced for Long Runs
         ui_settings_group = QtWidgets.QGroupBox("Global UI Settings")
         ui_settings_layout = QtWidgets.QFormLayout(ui_settings_group)
+        ui_settings_layout.setSpacing(8)
 
+        # Window Size
         self.window_seconds_spin = FormattedSpinBox()
-        self.window_seconds_spin.setRange(60, 172800)
+        self.window_seconds_spin.setRange(60, 259200)  # Up to 72 hours
         self.window_seconds_spin.setValue(60)
         self.window_seconds_spin.setSuffix(" s")
+        self.window_seconds_spin.setToolTip("Time window displayed in plots (60s to 259200s = 72h)")
         self.window_seconds_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Window Size:", self.window_seconds_spin)
 
+        # Refresh Rate
         self.refresh_hz_spin = FormattedDoubleSpinBox()
         self.refresh_hz_spin.setRange(0.1, 120.0)
         self.refresh_hz_spin.setValue(30)
         self.refresh_hz_spin.setSuffix(" Hz")
+        self.refresh_hz_spin.setToolTip("UI update rate. Lower = less CPU (10 Hz recommended for long runs)")
         self.refresh_hz_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
+
+        # Max Points (Storage Buffer)
+        self.max_points_spin = FormattedSpinBox()
+        self.max_points_spin.setRange(1000, 500000)
+        self.max_points_spin.setValue(10000)
+        self.max_points_spin.setSingleStep(1000)
+        self.max_points_spin.setToolTip("Maximum points stored in memory per signal\n"
+                                        "1000-10000: Short runs (<3h @ 1Hz)\n"
+                                        "10000-100000: Long runs (3-24h @ 1Hz)\n"
+                                        "100000-500000: Very long runs (24-72h @ 1Hz)")
+        self.max_points_spin.valueChanged.connect(lambda: self.config_changed.emit())
+        ui_settings_layout.addRow("Max Points (Storage):", self.max_points_spin)
+
+        # Display Points (Rendering)
+        self.display_points_spin = FormattedSpinBox()
+        self.display_points_spin.setRange(100, 10000)
+        self.display_points_spin.setValue(2000)
+        self.display_points_spin.setSingleStep(100)
+        self.display_points_spin.setToolTip("Points actually rendered in UI\n"
+                                            "CRITICAL: Keep at 2000 or less for smooth performance\n"
+                                            "Data is automatically decimated from storage buffer")
+        self.display_points_spin.valueChanged.connect(lambda: self.config_changed.emit())
+        ui_settings_layout.addRow("Display Points (Render):", self.display_points_spin)
+
+        # Ingest Decimation
+        self.ingest_nth_spin = QtWidgets.QSpinBox()
+        self.ingest_nth_spin.setRange(1, 100)
+        self.ingest_nth_spin.setValue(1)
+        self.ingest_nth_spin.setToolTip("Subsample data on ingestion (every Nth point)\n"
+                                        "1 = Keep all points (default)\n"
+                                        "5-10 = Good for very fast sampling or very long runs\n"
+                                        "Reduces memory usage")
+        self.ingest_nth_spin.valueChanged.connect(lambda: self.config_changed.emit())
+        ui_settings_layout.addRow("Ingest Every Nth:", self.ingest_nth_spin)
+
+        # Queue Size
+        self.queue_size_spin = QtWidgets.QSpinBox()
+        self.queue_size_spin.setRange(1, 10)
+        self.queue_size_spin.setValue(2)
+        self.queue_size_spin.setToolTip("IPC queue size (CRITICAL for stability)\n"
+                                        "2 = Recommended (mailbox pattern)\n"
+                                        "Higher values can cause freezes on long runs")
+        self.queue_size_spin.valueChanged.connect(lambda: self.config_changed.emit())
+        ui_settings_layout.addRow("Queue Size:", self.queue_size_spin)
+
+        # Decimation Mode
+        self.decimation_combo = QtWidgets.QComboBox()
+        self.decimation_combo.addItem("MinMax (Envelope)", "minmax")
+        self.decimation_combo.addItem("LTTB (Best Visual)", "lttb")
+        self.decimation_combo.addItem("Average (Smooth)", "average")
+        self.decimation_combo.addItem("Nth Point (Fast)", "nth")
+        self.decimation_combo.addItem("Raw (No Decimation)", "raw")
+        self.decimation_combo.setCurrentIndex(0)  # minmax default
+        self.decimation_combo.setToolTip("Decimation algorithm for display:\n"
+                                         "MinMax: Preserves envelope (best for noisy signals)\n"
+                                         "LTTB: Best visual fidelity for smooth data\n"
+                                         "Average: Smooths trends\n"
+                                         "Nth: Simple, fast\n"
+                                         "Raw: No decimation (only for slow signals)")
+        self.decimation_combo.currentIndexChanged.connect(lambda: self.config_changed.emit())
+        ui_settings_layout.addRow("Decimation:", self.decimation_combo)
+
+        # Preset Buttons
+        preset_layout = QtWidgets.QHBoxLayout()
+        preset_layout.setSpacing(4)
+
+        btn_preset_short = QtWidgets.QPushButton("Short Run")
+        btn_preset_short.setToolTip("1 hour @ 1Hz: window=3600s, max=10k, display=2k")
+        btn_preset_short.clicked.connect(lambda: self._apply_ui_preset("short"))
+        preset_layout.addWidget(btn_preset_short)
+
+        btn_preset_medium = QtWidgets.QPushButton("Medium Run")
+        btn_preset_medium.setToolTip("12 hours @ 1Hz: window=43200s, max=50k, display=2k")
+        btn_preset_medium.clicked.connect(lambda: self._apply_ui_preset("medium"))
+        preset_layout.addWidget(btn_preset_medium)
+
+        btn_preset_long = QtWidgets.QPushButton("Long Run (24h)")
+        btn_preset_long.setToolTip("24 hours @ 1Hz: window=86400s, max=100k, display=2k")
+        btn_preset_long.clicked.connect(lambda: self._apply_ui_preset("long"))
+        preset_layout.addWidget(btn_preset_long)
+
+        btn_preset_verylong = QtWidgets.QPushButton("Very Long (72h)")
+        btn_preset_verylong.setToolTip("72 hours @ 1Hz: window=259200s, max=300k, display=2k, ingest_nth=3")
+        btn_preset_verylong.clicked.connect(lambda: self._apply_ui_preset("verylong"))
+        preset_layout.addWidget(btn_preset_verylong)
+
+        ui_settings_layout.addRow("Presets:", preset_layout)
 
         plot_layout.addWidget(ui_settings_group)
 
@@ -3008,27 +3127,41 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, "No Devices", "Please add or scan for devices first.")
             return
 
-        dlg = SignalConfigDialog(self.devices, self)
-        if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.signals.append(dlg.get_config())
-            self._refresh_signal_table()
-            self.config_changed.emit()
+        try:
+            dlg = SignalConfigDialog(self.devices, self)
+            if dlg.exec_() == QtWidgets.QDialog.Accepted:
+                self.signals.append(dlg.get_config())
+                self._refresh_signal_table()
+                self.config_changed.emit()
+        except Exception as e:
+            logger.exception(f"Error creating signal dialog: {e}")
+            QtWidgets.QMessageBox.critical(
+                self, "Error",
+                f"Failed to open signal configuration dialog:\n{str(e)}\n\nPlease check the logs for details."
+            )
 
     def _edit_signal(self):
         row = self.signal_table.currentRow()
         if row < 0: return
 
-        sig = self.signals[row]
-        logger.debug(f"Editing signal: {sig.get('id')}, current config: {sig}")
-        dlg = SignalConfigDialog(self.devices, self, sig)
-        if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            new_config = dlg.get_config()
-            logger.debug(f"New config from dialog: {new_config}")
-            self.signals[row] = new_config
-            self._refresh_signal_table()
-            self.config_changed.emit()
-        else:
-            logger.debug("Signal edit cancelled")
+        try:
+            sig = self.signals[row]
+            logger.debug(f"Editing signal: {sig.get('id')}, current config: {sig}")
+            dlg = SignalConfigDialog(self.devices, self, sig)
+            if dlg.exec_() == QtWidgets.QDialog.Accepted:
+                new_config = dlg.get_config()
+                logger.debug(f"New config from dialog: {new_config}")
+                self.signals[row] = new_config
+                self._refresh_signal_table()
+                self.config_changed.emit()
+            else:
+                logger.debug("Signal edit cancelled")
+        except Exception as e:
+            logger.exception(f"Error editing signal: {e}")
+            QtWidgets.QMessageBox.critical(
+                self, "Error",
+                f"Failed to edit signal configuration:\n{str(e)}\n\nPlease check the logs for details."
+            )
 
     def _cleanup_signal_references(self, signal_id: str):
         """Remove references to a signal from plots and plugins."""
@@ -3530,6 +3663,85 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "All device groups already exist."
             )
 
+    def _apply_ui_preset(self, preset_name: str):
+        """Apply UI configuration preset for different experiment durations."""
+        presets = {
+            "short": {
+                "window_seconds": 3600,      # 1 hour
+                "max_points": 10000,
+                "display_points": 2000,
+                "ingest_nth": 1,
+                "refresh_hz": 30,
+                "queue_size": 2,
+                "decimation": "minmax"
+            },
+            "medium": {
+                "window_seconds": 43200,     # 12 hours
+                "max_points": 50000,
+                "display_points": 2000,
+                "ingest_nth": 1,
+                "refresh_hz": 20,
+                "queue_size": 2,
+                "decimation": "lttb"
+            },
+            "long": {
+                "window_seconds": 86400,     # 24 hours
+                "max_points": 100000,
+                "display_points": 2000,
+                "ingest_nth": 1,
+                "refresh_hz": 10,
+                "queue_size": 2,
+                "decimation": "lttb"
+            },
+            "verylong": {
+                "window_seconds": 259200,    # 72 hours
+                "max_points": 300000,
+                "display_points": 2000,
+                "ingest_nth": 3,             # Subsample every 3rd point
+                "refresh_hz": 5,
+                "queue_size": 2,
+                "decimation": "lttb"
+            }
+        }
+
+        if preset_name not in presets:
+            return
+
+        preset = presets[preset_name]
+
+        # Apply values
+        self.window_seconds_spin.setValue(preset["window_seconds"])
+        self.max_points_spin.setValue(preset["max_points"])
+        self.display_points_spin.setValue(preset["display_points"])
+        self.ingest_nth_spin.setValue(preset["ingest_nth"])
+        self.refresh_hz_spin.setValue(preset["refresh_hz"])
+        self.queue_size_spin.setValue(preset["queue_size"])
+
+        # Find decimation index
+        idx = self.decimation_combo.findData(preset["decimation"])
+        if idx >= 0:
+            self.decimation_combo.setCurrentIndex(idx)
+
+        self.config_changed.emit()
+
+        # Show helpful message
+        messages = {
+            "short": "Short run (1h): Fast refresh, standard settings",
+            "medium": "Medium run (12h): Balanced settings",
+            "long": "Long run (24h): Optimized for stability",
+            "verylong": "Very long run (72h): Maximum stability with subsampling"
+        }
+
+        QtWidgets.QMessageBox.information(
+            self,
+            "Preset Applied",
+            f"{messages.get(preset_name)}\n\n"
+            f"Window: {preset['window_seconds']}s ({preset['window_seconds']//3600}h)\n"
+            f"Storage: {preset['max_points']} points\n"
+            f"Display: {preset['display_points']} points\n"
+            f"Refresh: {preset['refresh_hz']} Hz"
+        )
+
     def get_full_config(self) -> Dict[str, Any]:
         # Merge device-level options into signals for drivers like Lakeshore218
         # that expect consistent options in channel_settings
@@ -3557,6 +3769,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "enabled": True,
                 "refresh_hz": self.refresh_hz_spin.value(),
                 "window_seconds": self.window_seconds_spin.value(),
+                "max_points": self.max_points_spin.value(),
+                "display_points": self.display_points_spin.value(),
+                "ingest_nth": self.ingest_nth_spin.value(),
+                "queue_size": self.queue_size_spin.value(),
+                "decimation": self.decimation_combo.currentData(),
                 "plots": self.plots,
                 "groups": self.plot_groups
             },
@@ -3575,6 +3792,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
         self.refresh_hz_spin.setValue(ui_config.get("refresh_hz", 30))
         self.window_seconds_spin.setValue(ui_config.get("window_seconds", 60))
+        self.max_points_spin.setValue(ui_config.get("max_points", 10000))
+        self.display_points_spin.setValue(ui_config.get("display_points", 2000))
+        self.ingest_nth_spin.setValue(ui_config.get("ingest_nth", 1))
+        self.queue_size_spin.setValue(ui_config.get("queue_size", 2))
+
+        # Load decimation
+        decimation = ui_config.get("decimation", "minmax")
+        idx = self.decimation_combo.findData(decimation)
+        if idx >= 0:
+            self.decimation_combo.setCurrentIndex(idx)
 
         self.csv_config = config.get("csv_sink", {
             "enabled": True,

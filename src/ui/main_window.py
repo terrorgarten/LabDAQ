@@ -20,7 +20,7 @@ from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.4.1"
+VERSION = "v0.4.4"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
@@ -696,11 +696,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
 
 def main():
+    # Determine if we're running as a deployed build
+    is_deployed = hasattr(sys, '_MEIPASS')
 
-    logging.basicConfig(
+    # Setup logging with file output for deployed builds
+    from src.core.logging_config import setup_colored_logging
+    log_file = setup_colored_logging(
         level=logging.DEBUG,
-        format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
-        datefmt='%H:%M:%S'
+        enable_file_logging=is_deployed  # Always log to file in deployed builds
     )
 
     multiprocessing.freeze_support()
@@ -720,6 +723,12 @@ def main():
         app.setWindowIcon(QtGui.QIcon(str(icon_path.absolute())))
 
     window = MainWindow()
+
+    # Show log file location for deployed builds
+    if log_file:
+        logger.info(f"Session log file: {log_file}")
+        window.status_bar.showMessage(f"Logging to: {log_file}", 10000)
+
     window.show()
     sys.exit(app.exec_())
 

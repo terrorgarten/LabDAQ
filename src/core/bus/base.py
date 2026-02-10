@@ -21,9 +21,18 @@ class AbstractBus(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def subscribe(self, topic: str, callback: Callable[[str, Any], None]) -> Subscription:
+    def subscribe(
+        self,
+        topic: str,
+        callback: Callable[[str, Any], None],
+        queue_size: int | None = None,
+    ) -> Subscription:
         """Subscribe to topics matching a prefix.
 
+        Args:
+            topic: Topic prefix to match
+            callback: Handler function called for matching messages
+            queue_size: Optional override for subscriber queue size
 
         Returns:
             Subscription object that can be used to unsubscribe

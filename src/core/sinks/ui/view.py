@@ -675,14 +675,58 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             payload = self._latest_payload
         if payload is None:
             return
-        self._latest_payload = payload
 
-        # 1. Update all curves with new data
+        # Check if this is an incremental or full update
+        update_type = payload.get("_update_type", "full")
+
+        if update_type == "full":
+            # Full snapshot - replace all data
+            self._latest_payload = payload
+        else:
+            # Incremental update - append to existing data
+            if self._latest_payload is None:
+                # No previous data, treat as full
+                self._latest_payload = payload
+            else:
+                # Merge new data with existing
+                for signal_id, data in payload.items():
+                    if signal_id == "_update_type":
+                        continue
+                    if isinstance(data, dict) and data.get("append"):
+                        # Incremental append
+                        existing = self._latest_payload.get(signal_id)
+                        if existing:
+                            # Append new timestamps and values
+                            if isinstance(existing, dict):
+                                existing["timestamps"].extend(data["timestamps"])
+                                existing["values"].extend(data["values"])
+                                existing["version"] = data["version"]
+                            else:
+                                # Legacy tuple format
+                                old_ts, old_vals = existing
+                                old_ts.extend(data["timestamps"])
+                                old_vals.extend(data["values"])
+                                self._latest_payload[signal_id] = (old_ts, old_vals)
+                        else:
+                            # First data for this signal
+                            self._latest_payload[signal_id] = data
+                    else:
+                        # Full replacement for this signal
+                        self._latest_payload[signal_id] = data
+
+        # Now update curves from the accumulated payload
         for signal_id, curves in self._curves.items():
-            data = payload.get(signal_id)
+            data = self._latest_payload.get(signal_id)
             if not data:
                 continue
-            timestamps, values = data
+
+            # Handle both dict (new) and tuple (legacy) formats
+            if isinstance(data, dict):
+                timestamps = data.get("timestamps", [])
+                values = data.get("values", [])
+            else:
+                timestamps, values = data
+
             ts_array = np.asarray(timestamps, dtype=float)
             val_array = np.asarray(values, dtype=float)
             if ts_array.size == 0:
@@ -707,8 +751,6 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     curve.setData(x_data, y_data)
 
                     # Disable time formatting for scatter plots
-                    # Find which plot this curve belongs to
-                    # (Optimization: we could map curve -> plot_id, but this is fast enough)
                     for plot_id, widget in self._widgets.items():
                         if curve in widget.getPlotItem().listDataItems():
                             time_axis = self._time_axes.get(plot_id)
@@ -730,18 +772,19 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 else:
                     relative_time = ts_array
 
-                # PERFORMANCE CRITICAL: Auto-downsample for rendering (from old DAQ)
-                # PyQtGraph will downsample automatically, but we can help it
-                max_render_points = 1000  # Enough for smooth curves on 4K
+                # PERFORMANCE CRITICAL: Limit rendered points
+                # PyQtGraph can handle more, but for 24h@1Hz we need aggressive decimation
+                max_render_points = 2000  # Match display_points config
 
-                downsample_args = {}
                 if len(relative_time) > max_render_points:
-                    # Calculate step size for downsampling
+                    # Use PyQtGraph's built-in downsampling
                     step = max(1, int(len(relative_time) / max_render_points))
                     downsample_args = {
                         'downsample': step,
-                        'downsampleMethod': 'peak'
+                        'downsampleMethod': 'peak'  # Preserves envelope
                     }
+                else:
+                    downsample_args = {}
 
                 for curve in curves:
                     curve.setData(relative_time, val_array, **downsample_args)

@@ -89,10 +89,125 @@ class RasterDecimator:
         return timestamps, values
 
 
+class NthPointDecimator:
+    """Simple decimator that keeps every Nth point."""
+
+    def apply(
+        self,
+        timestamps: np.ndarray,
+        values: np.ndarray,
+        target_points: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if target_points <= 0 or timestamps.size <= target_points:
+            return timestamps, values
+        step = max(1, timestamps.size // target_points)
+        return timestamps[::step], values[::step]
+
+
+class AverageDecimator:
+    """Decimator that averages values within each bucket."""
+
+    def apply(
+        self,
+        timestamps: np.ndarray,
+        values: np.ndarray,
+        target_points: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if target_points <= 0 or timestamps.size <= target_points:
+            return timestamps, values
+
+        n_samples = timestamps.size
+        bin_size = max(1, n_samples // target_points)
+        n_bins = n_samples // bin_size
+        truncate = n_bins * bin_size
+
+        ts_binned = timestamps[:truncate].reshape(n_bins, bin_size)
+        val_binned = values[:truncate].reshape(n_bins, bin_size)
+
+        out_times = ts_binned.mean(axis=1)
+        out_values = val_binned.mean(axis=1)
+
+        return out_times, out_values
+
+
+class LTTBDecimator:
+    """Largest Triangle Three Buckets - optimal visual decimation algorithm.
+
+    Preserves visual appearance by keeping points that form the largest triangles
+    with their neighbors. Best for smooth visual representation of large datasets.
+    Reference: https://skemman.is/bitstream/1946/15343/3/SS_MSthesis.pdf
+    """
+
+    def apply(
+        self,
+        timestamps: np.ndarray,
+        values: np.ndarray,
+        target_points: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if target_points <= 2 or timestamps.size <= target_points:
+            return timestamps, values
+
+        n = timestamps.size
+        out_times = np.zeros(target_points, dtype=np.float64)
+        out_values = np.zeros(target_points, dtype=np.float64)
+
+        # Always include first and last point
+        out_times[0] = timestamps[0]
+        out_values[0] = values[0]
+        out_times[-1] = timestamps[-1]
+        out_values[-1] = values[-1]
+
+        # Bucket size (excluding first and last)
+        bucket_size = (n - 2) / (target_points - 2)
+
+        a_idx = 0  # Index of point in bucket A (previous bucket's selected point)
+
+        for i in range(target_points - 2):
+            # Bucket B: current bucket (find best point)
+            b_start = int((i + 1) * bucket_size) + 1
+            b_end = min(int((i + 2) * bucket_size) + 1, n - 1)
+
+            # Bucket C: next bucket (calculate average)
+            c_start = int((i + 2) * bucket_size) + 1
+            c_end = min(int((i + 3) * bucket_size) + 1, n)
+            if c_start >= n:
+                c_start = n - 1
+            if c_end > n:
+                c_end = n
+
+            # Average of bucket C
+            avg_t = np.mean(timestamps[c_start:c_end])
+            avg_v = np.mean(values[c_start:c_end])
+
+            # Find point in bucket B that forms largest triangle
+            max_area = -1.0
+            best_idx = b_start
+
+            a_t = timestamps[a_idx]
+            a_v = values[a_idx]
+
+            for j in range(b_start, b_end):
+                # Triangle area calculation (simplified - just proportional)
+                area = abs((a_t - avg_t) * (values[j] - a_v) -
+                          (a_t - timestamps[j]) * (avg_v - a_v))
+                if area > max_area:
+                    max_area = area
+                    best_idx = j
+
+            out_times[i + 1] = timestamps[best_idx]
+            out_values[i + 1] = values[best_idx]
+            a_idx = best_idx
+
+        return out_times, out_values
+
+
 DecimatorFactory = Callable[[], Decimator]
 DECIMATOR_REGISTRY: dict[str, DecimatorFactory] = {
     "minmax": MinMaxDecimator,
     "raw": RasterDecimator,
+    "lttb": LTTBDecimator,
+    "average": AverageDecimator,
+    "nth": NthPointDecimator,
 }
 
 
@@ -105,11 +220,22 @@ def create_decimator(name: str) -> Decimator:
 
 
 class SignalSeries:
-    def __init__(self, signal_id: str, window_seconds: float, max_points: int, decimator: Decimator) -> None:
+    def __init__(
+        self,
+        signal_id: str,
+        window_seconds: float,
+        max_points: int,
+        decimator: Decimator,
+        ingest_nth: int = 1,
+        display_points: int | None = None,
+    ) -> None:
         self.signal_id = signal_id
         self._window_seconds = window_seconds
         self._max_points = max_points
         self._decimator = decimator
+        self._ingest_nth = max(1, ingest_nth)  # Subsample every Nth point on ingest
+        self._display_points = display_points or max_points  # Points to return in snapshot
+        self._ingest_counter = 0  # Track position for Nth-point subsampling
 
         # RING BUFFER: Pre-allocated fixed-size arrays (like old DAQ system)
         # This eliminates concatenation overhead and enables O(1) writes
@@ -149,6 +275,11 @@ class SignalSeries:
                 return
 
             for row_ts, row in zip(timestamps, values):
+                # Apply ingest-time subsampling
+                self._ingest_counter += 1
+                if self._ingest_counter % self._ingest_nth != 0:
+                    continue
+
                 idx = self._write_idx % self._max_points
                 self._timestamps[idx] = float(row_ts)
                 self._scatter_values[idx, :] = row
@@ -162,8 +293,13 @@ class SignalSeries:
             new_values = values.ravel()
             new_timestamps = timestamps.ravel()
 
-            # RING BUFFER WRITE: O(1) per sample, no concatenation!
+            # RING BUFFER WRITE with ingest-time subsampling
             for t, v in zip(new_timestamps, new_values):
+                # Apply ingest-time subsampling
+                self._ingest_counter += 1
+                if self._ingest_counter % self._ingest_nth != 0:
+                    continue
+
                 idx = self._write_idx % self._max_points
                 self._timestamps[idx] = t
                 self._values[idx] = v
@@ -200,6 +336,17 @@ class SignalSeries:
             keep = timestamps_view >= cutoff
             timestamps_view = timestamps_view[keep]
             values_view = values_view[keep]
+
+        # Apply decimation for display if we have more points than display_points
+        # Only decimate non-scatter 1D data
+        if (
+            not self._is_scatter
+            and timestamps_view.size > self._display_points
+            and values_view.ndim == 1
+        ):
+            timestamps_view, values_view = self._decimator.apply(
+                timestamps_view, values_view, self._display_points
+            )
 
         snap = SeriesSnapshot(
             signal_id=self.signal_id,
@@ -242,10 +389,19 @@ class DataAggregator:
         window_seconds: float,
         max_points: int,
         decimator: Decimator | None = None,
+        ingest_nth: int = 1,
+        display_points: int | None = None,
     ) -> None:
         decimator_obj = decimator or create_decimator("minmax")
         self._series: Dict[str, SignalSeries] = {
-            signal_id: SignalSeries(signal_id, window_seconds, max_points, decimator_obj)
+            signal_id: SignalSeries(
+                signal_id,
+                window_seconds,
+                max_points,
+                decimator_obj,
+                ingest_nth=ingest_nth,
+                display_points=display_points,
+            )
             for signal_id in signal_ids
         }
         self._lock = threading.Lock()

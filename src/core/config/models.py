@@ -105,6 +105,8 @@ class PlotGroupConfig(BaseModel):
     window_seconds: float | None = None
     max_points: int | None = None
     queue_size: int | None = None
+    display_points: int | None = None  # Points actually rendered in UI
+    ingest_nth: int | None = None  # Subsample every Nth point on ingest
 
 
 class UiConfig(BaseModel):
@@ -112,10 +114,12 @@ class UiConfig(BaseModel):
     endpoint: str | None = None
     topic_prefix: str = "data."
     refresh_hz: float = Field(default=30.0, gt=0.0, le=120.0)
-    window_seconds: float = Field(default=30.0, gt=0.1)
-    max_points: int = Field(default=2000, ge=100)
-    queue_size: int = Field(default=2000, ge=200)
-    decimation: Literal["minmax", "raw"] = "minmax"
+    window_seconds: float = Field(default=30.0, gt=0.1, le=259200.0)  # Max 72h
+    max_points: int = Field(default=10000, ge=100, le=500000)  # Support up to 500k points
+    queue_size: int = Field(default=2, ge=1, le=10)  # Small queue for mailbox pattern
+    decimation: Literal["minmax", "raw", "lttb", "average", "nth"] = "minmax"
+    display_points: int = Field(default=2000, ge=100, le=10000)  # Points actually rendered
+    ingest_nth: int = Field(default=1, ge=1)  # Subsample every Nth point on ingest (1=no subsampling)
     plots: list[UiPlotConfig] = Field(default_factory=list)
     groups: list[PlotGroupConfig] = Field(default_factory=list)
 
@@ -154,12 +158,25 @@ class SystemConfig(BaseModel):
             msg = f"Duplicate signal IDs found: {duplicate_set}"
             raise ValueError(msg)
 
-        channel_pairs = [(s.device, s.channel) for s in self.signals]
-        channel_duplicates = [pair for pair, count in Counter(channel_pairs).items() if count > 1]
-        if channel_duplicates:
-            formatted = ", ".join(f"{device}:{channel}" for device, channel in sorted(set(channel_duplicates)))
-            msg = f"Device channels configured multiple times: {formatted}"
-            raise ValueError(msg)
+        # Channel duplicate check - allow multiple signals per channel if they have different readouts
+        # This is needed for devices like LakeShore that can read Temperature + Sensor Units from same channel
+        # Group signals by (device, channel)
+        from collections import defaultdict
+        channel_signals: dict[tuple[str, str], list] = defaultdict(list)
+        for sig in self.signals:
+            key = (sig.device, sig.channel)
+            readout = sig.read.options.get("readout", sig.read.options.get("units", "default"))
+            channel_signals[key].append((sig.id, readout))
+
+        # Check for true duplicates (same device, channel, AND readout)
+        for (device, channel), signal_list in channel_signals.items():
+            readouts = [r for (_, r) in signal_list]
+            readout_counts = Counter(readouts)
+            duplicate_readouts = [r for r, count in readout_counts.items() if count > 1]
+            if duplicate_readouts:
+                sigs = [s for (s, r) in signal_list if r in duplicate_readouts]
+                msg = f"Device {device} channel {channel} has duplicate readouts: signals {sigs}"
+                raise ValueError(msg)
 
         if self.ui.plots:
             known_signals = {sig.id for sig in self.signals}

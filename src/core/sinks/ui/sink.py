@@ -105,6 +105,8 @@ class PyQtGraphSink(BaseSink):
             window_seconds=config.window_seconds,
             max_points=config.max_points,
             decimator=decimator,
+            ingest_nth=config.ingest_nth,
+            display_points=config.display_points,
         )
         self._ready_event = mp.Event()
         self._stop_event = mp.Event()
@@ -211,9 +213,13 @@ class PyQtGraphSink(BaseSink):
         def publish_loop() -> None:
             interval = 1.0 / max(1.0, self._config.refresh_hz)
             next_emit = time.time()
-            last_versions: dict[str, int] = {}
+            last_sent_indices: dict[str, int] = {}  # Track last sent index per signal
             drop_count = 0
             last_drop_log = 0.0
+            full_snapshot_counter = 0
+
+            # Send full snapshot every N updates (for recovery/sync)
+            FULL_SNAPSHOT_INTERVAL = 30  # Send full every 30 incremental updates
 
             while not self._publisher_stop.is_set():
                 now = time.time()
@@ -226,66 +232,95 @@ class PyQtGraphSink(BaseSink):
                     next_emit = now + interval
                     continue
 
-                # Only send if data has changed (check versions)
-                has_new_data = False
-                for sid, snap in snapshot.items():
-                    if sid not in last_versions or last_versions[sid] != snap.version:
-                        has_new_data = True
-                        last_versions[sid] = snap.version
+                # Decide: full or incremental update
+                full_snapshot_counter += 1
+                send_full = (full_snapshot_counter >= FULL_SNAPSHOT_INTERVAL)
+                if send_full:
+                    full_snapshot_counter = 0
 
-                if not has_new_data:
+                # Build payload - INCREMENTAL by default, FULL occasionally
+                payload: dict[str, Any] = {"_update_type": "full" if send_full else "incremental"}
+                has_data = False
+
+                for sid, snap in snapshot.items():
+                    if snap.timestamps.size == 0:
+                        continue
+
+                    if send_full:
+                        # Send complete decimated dataset
+                        payload[sid] = {
+                            "timestamps": snap.timestamps.tolist(),
+                            "values": snap.values.tolist() if snap.values.ndim == 1 else snap.values.tolist(),
+                            "version": snap.version
+                        }
+                        last_sent_indices[sid] = snap.timestamps.size
+                        has_data = True
+                    else:
+                        # Send only NEW points since last update
+                        last_idx = last_sent_indices.get(sid, 0)
+                        current_size = snap.timestamps.size
+
+                        if current_size > last_idx:
+                            # New data available
+                            new_timestamps = snap.timestamps[last_idx:].tolist()
+                            if snap.values.ndim == 1:
+                                new_values = snap.values[last_idx:].tolist()
+                            else:
+                                new_values = snap.values[last_idx:].tolist()
+
+                            payload[sid] = {
+                                "timestamps": new_timestamps,
+                                "values": new_values,
+                                "version": snap.version,
+                                "append": True  # Flag for incremental append
+                            }
+                            last_sent_indices[sid] = current_size
+                            has_data = True
+
+                if not has_data:
                     next_emit = now + interval
                     continue
 
-                # Build payload - convert numpy arrays to lists for IPC
-                payload: dict[str, tuple[list[float], list[Any]]] = {}
-                for sid, snap in snapshot.items():
-                    timestamps_list = snap.timestamps.tolist()
-                    # Handle both 1D and 2D arrays
-                    if snap.values.ndim == 2:
-                        values_list = snap.values.tolist()
-                    else:
-                        values_list = snap.values.tolist()
-                    payload[sid] = (timestamps_list, values_list)
-
+                # Try to send - with backpressure handling
                 try:
-                    self._snapshot_queue.put_nowait(payload)
-                    drop_count = 0
-                except queue.Full:
-                    # Flush old frames from queue to stay current
-                    discarded = 0
-                    while not self._snapshot_queue.empty():
+                    # CRITICAL: Use small safety limit to prevent queue flush death spiral
+                    flushed = 0
+                    while not self._snapshot_queue.full():
                         try:
                             self._snapshot_queue.get_nowait()
-                            discarded += 1
+                            flushed += 1
+                            if flushed >= 5:  # Limit flush to 5 items max
+                                break
                         except queue.Empty:
                             break
 
-                    # Now put the latest data
-                    try:
-                        self._snapshot_queue.put_nowait(payload)
-                        if now - last_drop_log > 2.0:
+                    if flushed > 0:
+                        drop_count += flushed
+                        now = time.time()
+                        if now - last_drop_log > 5.0:
                             self._backpressure_logger.warning(
-                                "UI behind real-time, flushed %d old frames to catch up", discarded
+                                "UI queue backlog flushed %d old snapshots (total dropped: %d)",
+                                flushed, drop_count
                             )
                             last_drop_log = now
-                    except queue.Full:
-                        # Still full after flush? Log and skip
-                        drop_count += 1
-                        if now - last_drop_log > 2.0:
-                            self._backpressure_logger.warning(
-                                "UI queue still full after flush; dropped %d frames", drop_count
-                            )
-                            drop_count = 0
-                            last_drop_log = now
-                except (EOFError, OSError, ValueError):
-                    break
 
-                next_emit = now + interval
+                    self._snapshot_queue.put_nowait(payload)
+                    next_emit = now + interval
+
+                except queue.Full:
+                    drop_count += 1
+                    now = time.time()
+                    if now - last_drop_log > 5.0:
+                        self._backpressure_logger.warning(
+                            "UI queue full, dropped update (total: %d)", drop_count
+                        )
+                        last_drop_log = now
+                    next_emit = now + interval
 
         self._publisher_stop.clear()
-        self._publisher_thread = threading.Thread(target=publish_loop, name="ui-publisher", daemon=True)
+        self._publisher_thread = threading.Thread(target=publish_loop, daemon=True, name="ui-publisher")
         self._publisher_thread.start()
+        logger.info("PyQtGraphSink publisher started for group '%s'", self._group_id)
 
     def _start_monitor(self) -> None:
         if not self._status_queue:
