@@ -4,6 +4,58 @@ Data acquisition system for laboratory instrumentation with high-speed buffered 
 
 #### Author: Matej Konopik (matej.konopik@cern.ch, matejkonopik@gmail.com), CERN, 2025-2026
 
+## Architecture (Pub/Sub Data Flow)
+
+The system is organized as a pub/sub pipeline where signals are the “wires” connecting devices, plugins, and sinks. Devices publish data as signals, plugins subscribe/publish derived signals, and sinks consume signals for storage or live UI. Each block is extensible and can be instantiated multiple times.
+
+```mermaid
+flowchart LR
+  %% Devices publish signals
+  subgraph Devices[Device Drivers (N)]
+    D1[Driver A]
+    D2[Driver B]
+    Dn[Driver ...]
+  end
+
+  %% Signals as topics on the bus
+  subgraph Bus[Message Bus / Pub-Sub]
+    S1((signal: A.ch1))
+    S2((signal: A.ch2))
+    S3((signal: B.ch1))
+    Sn((signal: ...))
+  end
+
+  %% Plugins subscribe/emit derived signals
+  subgraph Plugins[Plugins (M)]
+    P1[Plugin X]
+    P2[Plugin Y]
+    Pm[Plugin ...]
+  end
+
+  %% Sinks consume signals
+  subgraph Sinks[Sinks (K)]
+    C1[CSV Sink]
+    U1[UI Sink]
+    L1[Log Sink]
+  end
+
+  D1 --> S1
+  D1 --> S2
+  D2 --> S3
+  Dn --> Sn
+
+  S1 --> P1
+  S2 --> P1
+  P1 --> S3
+  S3 --> P2
+  P2 --> Sn
+
+  S1 --> C1
+  S2 --> C1
+  S3 --> U1
+  Sn --> L1
+```
+
 ## Installation
 
 ### Requirements
@@ -101,9 +153,38 @@ ui:
 | Option | Default | Description |
 |--------|---------|-------------|
 | `refresh_hz` | 30 | UI redraw rate (higher = more CPU/GPU) |
-| `window_seconds` | 60 | Rolling history in memory |
-| `queue_size` | 2000 | IPC queue depth |
-| `decimation` | minmax | Use `minmax` for high-speed data, `raw` for slow signals |
+| `window_seconds` | 30 | Rolling history displayed (max 259200s = 72h) |
+| `max_points` | 10000 | Max points stored in memory (max 500000) |
+| `display_points` | 2000 | Points actually rendered (decimated from max_points) |
+| `ingest_nth` | 1 | Subsample factor on ingest (1=all, 10=every 10th) |
+| `queue_size` | 2 | IPC queue depth (1-10, small for stability) |
+| `decimation` | minmax | Decimation algorithm (see below) |
+
+#### Decimation Modes
+
+| Mode | Best For | Description |
+|------|----------|-------------|
+| `minmax` | Noisy/fast signals | Preserves envelope (min/max per bucket) |
+| `lttb` | Visual fidelity | Largest Triangle Three Buckets algorithm |
+| `average` | Smooth trends | Mean per bucket |
+| `nth` | Simple downsampling | Every Nth point |
+| `raw` | Slow signals | No decimation (< 100 points total) |
+
+#### Long-Running Experiments (24-72h)
+
+For experiments running 24-72 hours at 1Hz:
+
+```yaml
+ui:
+  enabled: true
+  window_seconds: 86400      # 24 hours displayed
+  max_points: 100000         # Store 100k points
+  display_points: 2000       # Render only 2000 points
+  ingest_nth: 1              # Keep all (or 5-10 for very long runs)
+  decimation: lttb           # Best visual quality
+  refresh_hz: 10             # Lower refresh saves CPU
+  queue_size: 2              # Prevents queue buildup
+```
 
 ### Plugin Configuration
 
@@ -196,6 +277,38 @@ Device Workers → Local Bus → Plugin Workers → Sinks (CSV/UI)
 ### Thread Model
 
 Device acquisition runs in isolated daemon threads. Processing runs in separate threads. The UI runs in a separate process to avoid GIL contention.
+
+```mermaid
+flowchart LR
+  subgraph MainProc[Main Process]
+    Orchestrator[Acquisition Orchestrator]
+    subgraph DevThreads[Device Worker Threads]
+      DW1[DeviceWorker 1]
+      DW2[DeviceWorker 2]
+    end
+    subgraph PlugThreads[Plugin Worker Threads]
+      PW1[PluginWorker 1]
+      PW2[PluginWorker 2]
+    end
+    Bus[Local Bus<br/>Topic: data.*]
+    CSV[CSV Sink]
+  end
+
+  subgraph UIProc[UI Process]
+    UI[Live Plot UI]
+  end
+
+  Orchestrator --> DW1 & DW2
+  Orchestrator --> PW1 & PW2
+
+  DW1 --> Bus
+  DW2 --> Bus
+  PW1 --> Bus
+  PW2 --> Bus
+
+  Bus --> CSV
+  Bus -.->|queue| UI
+```
 
 ### Data Flow
 
