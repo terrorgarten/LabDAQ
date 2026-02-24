@@ -24,6 +24,7 @@ class DeviceWorker(threading.Thread):
 
     MAX_CONSECUTIVE_ERRORS = 5
     FAULT_BACKOFF_SECONDS = 2.0
+    MAX_BACKOFF_SECONDS = 10.0
 
     def __init__(
         self,
@@ -62,20 +63,19 @@ class DeviceWorker(threading.Thread):
 
         try:
             while not self.stop_event.is_set():
-                if self._is_faulted:
-                    logger.error(
-                        "Device %s in FAULT state after %d errors. Stopping worker.",
-                        self.device.id,
-                        self._consecutive_errors,
-                    )
-                    break
-
                 try:
                     start = time.perf_counter()
                     chunks = self.device.read()
                     elapsed = time.perf_counter() - start
 
                     if chunks:
+                        if self._is_faulted:
+                            logger.warning(
+                                "Device %s recovered after %d consecutive errors",
+                                self.device.id,
+                                self._consecutive_errors,
+                            )
+                            self._is_faulted = False
                         self._publish(chunks)
                         self._consecutive_errors = 0
 
@@ -92,11 +92,17 @@ class DeviceWorker(threading.Thread):
                         self.MAX_CONSECUTIVE_ERRORS,
                         exc,
                     )
-                    if self._consecutive_errors >= self.MAX_CONSECUTIVE_ERRORS:
+                    if self._consecutive_errors >= self.MAX_CONSECUTIVE_ERRORS and not self._is_faulted:
                         self._is_faulted = True
-                        logger.error("Device %s entered FAULT state due to timeouts", self.device.id)
-                    else:
-                        time.sleep(self.FAULT_BACKOFF_SECONDS)
+                        logger.error(
+                            "Device %s entered FAULT state due to repeated timeouts; will keep retrying",
+                            self.device.id,
+                        )
+                    backoff = min(
+                        self.MAX_BACKOFF_SECONDS,
+                        self.FAULT_BACKOFF_SECONDS * (2 ** max(0, self._consecutive_errors - 1)),
+                    )
+                    self.stop_event.wait(timeout=max(0.0, backoff))
 
                 except SessionError as exc:
                     self._consecutive_errors += 1
@@ -107,19 +113,35 @@ class DeviceWorker(threading.Thread):
                         self.MAX_CONSECUTIVE_ERRORS,
                         exc,
                     )
-                    if self._consecutive_errors >= self.MAX_CONSECUTIVE_ERRORS:
+                    if self._consecutive_errors >= self.MAX_CONSECUTIVE_ERRORS and not self._is_faulted:
                         self._is_faulted = True
-                        logger.error("Device %s entered FAULT state due to session errors", self.device.id)
-                    else:
-                        time.sleep(self.FAULT_BACKOFF_SECONDS)
+                        logger.error(
+                            "Device %s entered FAULT state due to session errors; will keep retrying",
+                            self.device.id,
+                        )
+                    backoff = min(
+                        self.MAX_BACKOFF_SECONDS,
+                        self.FAULT_BACKOFF_SECONDS * (2 ** max(0, self._consecutive_errors - 1)),
+                    )
+                    self.stop_event.wait(timeout=max(0.0, backoff))
 
                 except ValueError as exc:
                     logger.error("Data validation error for %s: %s", self.device.id, exc)
-                    self._is_faulted = True
+                    self._consecutive_errors += 1
+                    backoff = min(
+                        self.MAX_BACKOFF_SECONDS,
+                        self.FAULT_BACKOFF_SECONDS * (2 ** max(0, self._consecutive_errors - 1)),
+                    )
+                    self.stop_event.wait(timeout=max(0.0, backoff))
 
                 except Exception as exc:
                     logger.exception("Unexpected error in read loop for %s: %s", self.device.id, exc)
-                    self._is_faulted = True
+                    self._consecutive_errors += 1
+                    backoff = min(
+                        self.MAX_BACKOFF_SECONDS,
+                        self.FAULT_BACKOFF_SECONDS * (2 ** max(0, self._consecutive_errors - 1)),
+                    )
+                    self.stop_event.wait(timeout=max(0.0, backoff))
 
         finally:
             try:

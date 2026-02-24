@@ -2270,6 +2270,133 @@ class CsvConfigWidget(QtWidgets.QWidget):
         # flush_every is no longer user-configurable, it's auto-optimized
 
 
+class DebugUiConfigWidget(QtWidgets.QWidget):
+    config_changed = QtCore.pyqtSignal()
+
+    def __init__(self, config: Dict[str, Any], parent=None):
+        super().__init__(parent)
+        self.config = config
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QtWidgets.QFormLayout(self)
+
+        self.enabled_cb = QtWidgets.QCheckBox("Enable Debug Monitor Window")
+        self.enabled_cb.setStyleSheet("QCheckBox { background: transparent; }")
+        self.enabled_cb.setChecked(self.config.get("debug_monitor", False))
+        self.enabled_cb.toggled.connect(self._on_value_changed)
+        layout.addRow("", self.enabled_cb)
+
+        self.refresh_hz_spin = FormattedDoubleSpinBox()
+        self.refresh_hz_spin.setRange(0.1, 30.0)
+        self.refresh_hz_spin.setValue(float(self.config.get("debug_monitor_refresh_hz", 2.0)))
+        self.refresh_hz_spin.setSuffix(" Hz")
+        self.refresh_hz_spin.setToolTip("Refresh rate for debug monitor metrics.")
+        self.refresh_hz_spin.valueChanged.connect(self._on_value_changed)
+        layout.addRow("Refresh Rate:", self.refresh_hz_spin)
+
+        self.lag_warn_spin = FormattedDoubleSpinBox()
+        self.lag_warn_spin.setRange(0.1, 120.0)
+        self.lag_warn_spin.setValue(float(self.config.get("debug_lag_warn_s", 1.0)))
+        self.lag_warn_spin.setSuffix(" s")
+        self.lag_warn_spin.setToolTip("Warn when UI lag exceeds this threshold.")
+        self.lag_warn_spin.valueChanged.connect(self._on_value_changed)
+        layout.addRow("Lag Warn:", self.lag_warn_spin)
+
+        self.lag_critical_spin = FormattedDoubleSpinBox()
+        self.lag_critical_spin.setRange(0.1, 120.0)
+        self.lag_critical_spin.setValue(float(self.config.get("debug_lag_critical_s", 3.0)))
+        self.lag_critical_spin.setSuffix(" s")
+        self.lag_critical_spin.setToolTip("Critical when UI lag exceeds this threshold.")
+        self.lag_critical_spin.valueChanged.connect(self._on_value_changed)
+        layout.addRow("Lag Critical:", self.lag_critical_spin)
+
+        self.queue_warn_spin = FormattedDoubleSpinBox()
+        self.queue_warn_spin.setRange(1.0, 100.0)
+        self.queue_warn_spin.setValue(float(self.config.get("debug_queue_warn_percent", 80.0)))
+        self.queue_warn_spin.setSuffix(" %")
+        self.queue_warn_spin.setToolTip("Warn when UI queue utilization exceeds this percentage.")
+        self.queue_warn_spin.valueChanged.connect(self._on_value_changed)
+        layout.addRow("Queue Warn:", self.queue_warn_spin)
+
+        self.dropped_warn_spin = FormattedSpinBox()
+        self.dropped_warn_spin.setRange(0, 1000000)
+        self.dropped_warn_spin.setValue(int(self.config.get("debug_dropped_warn", 1)))
+        self.dropped_warn_spin.setToolTip("Warn when dropped updates total reaches this count.")
+        self.dropped_warn_spin.valueChanged.connect(self._on_value_changed)
+        layout.addRow("Dropped Warn:", self.dropped_warn_spin)
+
+        self.stale_warn_spin = FormattedDoubleSpinBox()
+        self.stale_warn_spin.setRange(0.5, 300.0)
+        self.stale_warn_spin.setValue(float(self.config.get("debug_stale_warn_s", 3.0)))
+        self.stale_warn_spin.setSuffix(" s")
+        self.stale_warn_spin.setToolTip("Critical when debug data is stale for longer than this.")
+        self.stale_warn_spin.valueChanged.connect(self._on_value_changed)
+        layout.addRow("Stale Warn:", self.stale_warn_spin)
+
+        self.metrics_csv_cb = QtWidgets.QCheckBox("Write Debug Metrics CSV")
+        self.metrics_csv_cb.setStyleSheet("QCheckBox { background: transparent; }")
+        self.metrics_csv_cb.setChecked(bool(self.config.get("debug_metrics_csv", True)))
+        self.metrics_csv_cb.setToolTip("Store debug monitor metrics to CSV alongside run data.")
+        self.metrics_csv_cb.toggled.connect(self._on_value_changed)
+        layout.addRow("", self.metrics_csv_cb)
+
+        self.metrics_filename_edit = QtWidgets.QLineEdit()
+        self.metrics_filename_edit.setText(str(self.config.get("debug_metrics_filename", "ui_debug_metrics.csv")))
+        self.metrics_filename_edit.setToolTip("Filename used for debug metrics CSV output.")
+        self.metrics_filename_edit.textChanged.connect(self._on_value_changed)
+        layout.addRow("Metrics CSV File:", self.metrics_filename_edit)
+
+        self.metrics_directory_edit = QtWidgets.QLineEdit()
+        self.metrics_directory_edit.setText(str(self.config.get("debug_metrics_directory", "") or ""))
+        self.metrics_directory_edit.setPlaceholderText("Leave empty to use CSV output directory")
+        self.metrics_directory_edit.setToolTip("Optional debug metrics directory. Leave empty to use csv_sink.directory.")
+        self.metrics_directory_edit.textChanged.connect(self._on_value_changed)
+        layout.addRow("Metrics CSV Dir:", self.metrics_directory_edit)
+
+        help_label = create_help_label(
+            "Controls the optional runtime debug monitor window. "
+            "Use this to track UI lag, queue pressure, dropped updates, and process health during long runs. "
+            "You can also persist these metrics to CSV for post-run analysis."
+        )
+        layout.addRow(help_label)
+
+    def _on_value_changed(self, *args):
+        # Keep thresholds internally consistent.
+        if self.lag_critical_spin.value() < self.lag_warn_spin.value():
+            self.lag_critical_spin.blockSignals(True)
+            self.lag_critical_spin.setValue(self.lag_warn_spin.value())
+            self.lag_critical_spin.blockSignals(False)
+        self.config_changed.emit()
+
+    def get_config(self) -> Dict[str, Any]:
+        return {
+            "debug_monitor": self.enabled_cb.isChecked(),
+            "debug_monitor_refresh_hz": self.refresh_hz_spin.value(),
+            "debug_lag_warn_s": self.lag_warn_spin.value(),
+            "debug_lag_critical_s": self.lag_critical_spin.value(),
+            "debug_queue_warn_percent": self.queue_warn_spin.value(),
+            "debug_dropped_warn": self.dropped_warn_spin.value(),
+            "debug_stale_warn_s": self.stale_warn_spin.value(),
+            "debug_metrics_csv": self.metrics_csv_cb.isChecked(),
+            "debug_metrics_filename": self.metrics_filename_edit.text().strip() or "ui_debug_metrics.csv",
+            "debug_metrics_directory": self.metrics_directory_edit.text().strip() or None,
+        }
+
+    def set_config(self, config: Dict[str, Any]):
+        self.config = config
+        self.enabled_cb.setChecked(config.get("debug_monitor", False))
+        self.refresh_hz_spin.setValue(float(config.get("debug_monitor_refresh_hz", 2.0)))
+        self.lag_warn_spin.setValue(float(config.get("debug_lag_warn_s", 1.0)))
+        self.lag_critical_spin.setValue(float(config.get("debug_lag_critical_s", 3.0)))
+        self.queue_warn_spin.setValue(float(config.get("debug_queue_warn_percent", 80.0)))
+        self.dropped_warn_spin.setValue(int(config.get("debug_dropped_warn", 1)))
+        self.stale_warn_spin.setValue(float(config.get("debug_stale_warn_s", 3.0)))
+        self.metrics_csv_cb.setChecked(bool(config.get("debug_metrics_csv", True)))
+        self.metrics_filename_edit.setText(str(config.get("debug_metrics_filename", "ui_debug_metrics.csv")))
+        self.metrics_directory_edit.setText(str(config.get("debug_metrics_directory", "") or ""))
+
+
 
 class ConfigEditorWidget(QtWidgets.QWidget):
     config_changed = QtCore.pyqtSignal()
@@ -2664,6 +2791,15 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # --- CSV Output Tab ---
         self.csv_widget = CsvConfigWidget(self.csv_config)
         self.tabs.addTab(self.csv_widget, "CSV Output")
+        self.csv_widget.enabled_cb.toggled.connect(lambda _: self.config_changed.emit())
+        self.csv_widget.dir_edit.textChanged.connect(lambda _: self.config_changed.emit())
+        self.csv_widget.file_edit.textChanged.connect(lambda _: self.config_changed.emit())
+        self.csv_widget.auto_timestamp_cb.toggled.connect(lambda _: self.config_changed.emit())
+
+        # --- Debug Tab ---
+        self.debug_ui_widget = DebugUiConfigWidget({})
+        self.debug_ui_widget.config_changed.connect(lambda: self.config_changed.emit())
+        self.tabs.addTab(self.debug_ui_widget, "Debug")
 
         # Setup shortcuts for tables
         setup_table_shortcuts(self.device_table, self._edit_device, self._remove_device)
@@ -3761,6 +3897,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                             read_opts[k] = v
             processed_signals.append(sig_copy)
 
+        debug_ui_cfg = self.debug_ui_widget.get_config()
         return {
             "devices": self.devices,
             "signals": processed_signals,
@@ -3774,6 +3911,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "ingest_nth": self.ingest_nth_spin.value(),
                 "queue_size": self.queue_size_spin.value(),
                 "decimation": self.decimation_combo.currentData(),
+                "debug_monitor": debug_ui_cfg["debug_monitor"],
+                "debug_monitor_refresh_hz": debug_ui_cfg["debug_monitor_refresh_hz"],
+                "debug_lag_warn_s": debug_ui_cfg["debug_lag_warn_s"],
+                "debug_lag_critical_s": debug_ui_cfg["debug_lag_critical_s"],
+                "debug_queue_warn_percent": debug_ui_cfg["debug_queue_warn_percent"],
+                "debug_dropped_warn": debug_ui_cfg["debug_dropped_warn"],
+                "debug_stale_warn_s": debug_ui_cfg["debug_stale_warn_s"],
+                "debug_metrics_csv": debug_ui_cfg["debug_metrics_csv"],
+                "debug_metrics_filename": debug_ui_cfg["debug_metrics_filename"],
+                "debug_metrics_directory": debug_ui_cfg["debug_metrics_directory"],
                 "plots": self.plots,
                 "groups": self.plot_groups
             },
@@ -3796,6 +3943,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.display_points_spin.setValue(ui_config.get("display_points", 2000))
         self.ingest_nth_spin.setValue(ui_config.get("ingest_nth", 1))
         self.queue_size_spin.setValue(ui_config.get("queue_size", 2))
+        self.debug_ui_widget.set_config(ui_config)
 
         # Load decimation
         decimation = ui_config.get("decimation", "minmax")

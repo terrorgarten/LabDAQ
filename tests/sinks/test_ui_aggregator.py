@@ -170,3 +170,55 @@ def test_aggregator_long_run_simulation() -> None:
     assert snapshot.timestamps.size <= 2000
     assert snapshot.values.size == snapshot.timestamps.size
 
+
+def test_aggregator_synthetic_24h_time_scaled() -> None:
+    """Simulate a 24h window with time-scaled inputs (1 sample/minute)."""
+    now = time.time()
+    samples = 24 * 60  # 1 sample per minute
+    dt_seconds = 60.0
+    agg = DataAggregator(
+        ["sig"],
+        window_seconds=24 * 60 * 60.0,
+        max_points=2000,
+        ingest_nth=1,
+        display_points=2000,
+    )
+
+    values = list(range(samples))
+    agg.ingest(_batch("sig", values, t0=now, dt=dt_seconds))
+    snapshot = agg.snapshot()["sig"]
+
+    assert snapshot.timestamps.size == samples
+    assert snapshot.values.size == snapshot.timestamps.size
+
+    span = snapshot.timestamps[-1] - snapshot.timestamps[0]
+    assert span >= (24 * 60 * 60.0) - dt_seconds
+
+
+def test_aggregator_bounds_decimator_input_on_large_series() -> None:
+    class SpyDecimator:
+        def __init__(self) -> None:
+            self.last_input_size = 0
+
+        def apply(self, timestamps: np.ndarray, values: np.ndarray, target_points: int):
+            self.last_input_size = int(timestamps.size)
+            if timestamps.size <= target_points:
+                return timestamps, values
+            idx = np.linspace(0, timestamps.size - 1, target_points, dtype=int)
+            return timestamps[idx], values[idx]
+
+    now = time.time()
+    spy = SpyDecimator()
+    display_points = 1000
+    agg = DataAggregator(
+        ["sig"],
+        window_seconds=86400.0,
+        max_points=100000,
+        decimator=spy,
+        display_points=display_points,
+    )
+    agg.ingest(_batch("sig", list(range(100000)), t0=now, dt=1.0))
+    snapshot = agg.snapshot()["sig"]
+
+    assert snapshot.timestamps.size <= display_points
+    assert spy.last_input_size <= display_points * 4 + 2

@@ -148,6 +148,17 @@ class LTTBDecimator:
             return timestamps, values
 
         n = timestamps.size
+        if n > target_points * 10:
+            pre_target = min(n, target_points * 4)
+            dec_t, dec_v = MinMaxDecimator().apply(timestamps, values, pre_target)
+            if dec_t.size >= 2:
+                dec_t[0] = timestamps[0]
+                dec_v[0] = values[0]
+                dec_t[-1] = timestamps[-1]
+                dec_v[-1] = values[-1]
+            timestamps, values = dec_t, dec_v
+            n = timestamps.size
+
         out_times = np.zeros(target_points, dtype=np.float64)
         out_values = np.zeros(target_points, dtype=np.float64)
 
@@ -308,6 +319,28 @@ class SignalSeries:
 
         self._mark_dirty()
 
+    def _sample_ring_indices(self, limit: int | None = None) -> np.ndarray:
+        """Return chronological ring indices, optionally downsampled to `limit`."""
+        size = self._size
+        if size <= 0:
+            return np.array([], dtype=np.int64)
+
+        if self._size < self._max_points:
+            start = 0
+        else:
+            start = self._write_idx % self._max_points
+
+        if limit is None or limit <= 0 or size <= limit:
+            offsets = np.arange(size, dtype=np.int64)
+        else:
+            step = max(1, size // limit)
+            offsets = np.arange(0, size, step, dtype=np.int64)
+            # Preserve tail fidelity for window cutoff and trend continuity.
+            if offsets.size == 0 or offsets[-1] != size - 1:
+                offsets = np.append(offsets, size - 1)
+
+        return (start + offsets) % self._max_points
+
     def snapshot(self, reference_time: float | None = None) -> SeriesSnapshot | None:
         if self._size == 0:
             return None
@@ -315,20 +348,25 @@ class SignalSeries:
         if not self._dirty and self._last_snapshot is not None:
             return self._last_snapshot
 
-        # RING BUFFER UNWRAP: Return data in chronological order
-        if self._size < self._max_points:
-            timestamps_view = self._timestamps[:self._size].copy()
-            if self._is_scatter and self._scatter_values is not None:
-                values_view: np.ndarray = self._scatter_values[:self._size, :].copy()
-            else:
-                values_view = self._values[:self._size].copy()
+        # Bound per-refresh extraction cost for very large rings in display-decimated mode.
+        # We keep a coarse chronological sample, then run the configured decimator as final pass.
+        should_pre_sample = (
+            not self._is_scatter
+            and self._display_points > 0
+            and self._size > (self._display_points * 6)
+        )
+
+        if should_pre_sample:
+            pre_limit = max(self._display_points * 4, self._display_points + 2)
+            ring_indices = self._sample_ring_indices(limit=pre_limit)
         else:
-            idx = self._write_idx % self._max_points
-            timestamps_view = np.concatenate([self._timestamps[idx:], self._timestamps[:idx]])
-            if self._is_scatter and self._scatter_values is not None:
-                values_view = np.concatenate([self._scatter_values[idx:, :], self._scatter_values[:idx, :]], axis=0)
-            else:
-                values_view = np.concatenate([self._values[idx:], self._values[:idx]])
+            ring_indices = self._sample_ring_indices(limit=None)
+
+        timestamps_view = self._timestamps[ring_indices].copy()
+        if self._is_scatter and self._scatter_values is not None:
+            values_view: np.ndarray = self._scatter_values[ring_indices, :].copy()
+        else:
+            values_view = self._values[ring_indices].copy()
 
         # Window trimming (use last sample as reference for deterministic behavior)
         if timestamps_view.size and self._window_seconds > 0:

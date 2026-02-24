@@ -20,7 +20,7 @@ from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.4.4"
+VERSION = "v0.6.1"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"

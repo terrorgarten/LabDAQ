@@ -107,6 +107,16 @@ class PlotGroupConfig(BaseModel):
     queue_size: int | None = None
     display_points: int | None = None  # Points actually rendered in UI
     ingest_nth: int | None = None  # Subsample every Nth point on ingest
+    debug_monitor: bool | None = None
+    debug_monitor_refresh_hz: float | None = None
+    debug_lag_warn_s: float | None = None
+    debug_lag_critical_s: float | None = None
+    debug_queue_warn_percent: float | None = None
+    debug_dropped_warn: int | None = None
+    debug_stale_warn_s: float | None = None
+    debug_metrics_csv: bool | None = None
+    debug_metrics_filename: str | None = None
+    debug_metrics_directory: str | None = None
 
 
 class UiConfig(BaseModel):
@@ -120,6 +130,16 @@ class UiConfig(BaseModel):
     decimation: Literal["minmax", "raw", "lttb", "average", "nth"] = "minmax"
     display_points: int = Field(default=2000, ge=100, le=10000)  # Points actually rendered
     ingest_nth: int = Field(default=1, ge=1)  # Subsample every Nth point on ingest (1=no subsampling)
+    debug_monitor: bool = False  # Launch debug monitor window in UI process
+    debug_monitor_refresh_hz: float = Field(default=2.0, gt=0.0, le=30.0)
+    debug_lag_warn_s: float = Field(default=1.0, gt=0.0, le=120.0)
+    debug_lag_critical_s: float = Field(default=3.0, gt=0.0, le=120.0)
+    debug_queue_warn_percent: float = Field(default=80.0, gt=0.0, le=100.0)
+    debug_dropped_warn: int = Field(default=1, ge=0)
+    debug_stale_warn_s: float = Field(default=3.0, gt=0.0, le=300.0)
+    debug_metrics_csv: bool = True
+    debug_metrics_filename: str = "ui_debug_metrics.csv"
+    debug_metrics_directory: str | None = None
     plots: list[UiPlotConfig] = Field(default_factory=list)
     groups: list[PlotGroupConfig] = Field(default_factory=list)
 

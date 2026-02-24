@@ -6,6 +6,8 @@ from src.plugins.pt100 import Pt100ResistancePlugin, Pt100TempPlugin
 from src.plugins.resistance_temp import ResistanceTempPlugin
 from src.plugins.scale import ScalePlugin
 from src.plugins.scatter import VoltageCurrentScatterPlugin
+from src.plugins.cryofan_rpm import CryofanRpmPlugin
+from src.plugins.pt_100_current import Pt100CurrentPlugin
 
 # Import plugins to ensure they are registered
 from src.plugins.shunt import ShuntCurrentPlugin
@@ -20,5 +22,6 @@ __all__ = [
     "TvoTempPlugin",
     "ResistanceTempPlugin",
     "Pt100ResistancePlugin",
+    "CryofanRpmPlugin",
+    "Pt100CurrentPlugin",
 ]
-

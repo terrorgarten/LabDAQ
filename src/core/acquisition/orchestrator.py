@@ -159,6 +159,32 @@ class AcquisitionOrchestrator:
                             group_ui_cfg.max_points = group.max_points
                         if group.queue_size is not None:
                             group_ui_cfg.queue_size = group.queue_size
+                        if group.display_points is not None:
+                            group_ui_cfg.display_points = group.display_points
+                        if group.ingest_nth is not None:
+                            group_ui_cfg.ingest_nth = group.ingest_nth
+                        if group.debug_monitor is not None:
+                            group_ui_cfg.debug_monitor = group.debug_monitor
+                        if group.debug_monitor_refresh_hz is not None:
+                            group_ui_cfg.debug_monitor_refresh_hz = group.debug_monitor_refresh_hz
+                        if group.debug_lag_warn_s is not None:
+                            group_ui_cfg.debug_lag_warn_s = group.debug_lag_warn_s
+                        if group.debug_lag_critical_s is not None:
+                            group_ui_cfg.debug_lag_critical_s = group.debug_lag_critical_s
+                        if group.debug_queue_warn_percent is not None:
+                            group_ui_cfg.debug_queue_warn_percent = group.debug_queue_warn_percent
+                        if group.debug_dropped_warn is not None:
+                            group_ui_cfg.debug_dropped_warn = group.debug_dropped_warn
+                        if group.debug_stale_warn_s is not None:
+                            group_ui_cfg.debug_stale_warn_s = group.debug_stale_warn_s
+                        if group.debug_metrics_csv is not None:
+                            group_ui_cfg.debug_metrics_csv = group.debug_metrics_csv
+                        if group.debug_metrics_filename is not None:
+                            group_ui_cfg.debug_metrics_filename = group.debug_metrics_filename
+                        if group.debug_metrics_directory is not None:
+                            group_ui_cfg.debug_metrics_directory = group.debug_metrics_directory
+                        if not group_ui_cfg.debug_metrics_directory:
+                            group_ui_cfg.debug_metrics_directory = self.config.csv_sink.directory
                         group_ui_cfg.plots = group.plots
 
                         logger.info(f"Creating UI sink for plot group '{group.id}' with {len(group.plots)} plots and {len(group_signal_ids)} signals")
@@ -172,6 +198,9 @@ class AcquisitionOrchestrator:
                         )
                 else:
                     logger.info("Creating single UI window")
+                    if not ui_cfg.debug_metrics_directory:
+                        ui_cfg = ui_cfg.model_copy()
+                        ui_cfg.debug_metrics_directory = self.config.csv_sink.directory
                     self._sinks.append(
                         PyQtGraphSink(
                             ui_cfg,

@@ -142,3 +142,36 @@ def test_ui_can_reference_plugin_outputs(tmp_path: Path) -> None:
     assert cfg.ui.plots[0].curves[1].signal_id == "scaled_signal"
     assert len(cfg.plugins.global_plugins) == 1
     assert cfg.plugins.global_plugins[0].outputs[0].id == "scaled_signal"
+
+
+def test_ui_debug_monitor_fields_load(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+    ui:
+      enabled: true
+      debug_monitor: true
+      debug_monitor_refresh_hz: 4.0
+      debug_lag_warn_s: 0.8
+      debug_lag_critical_s: 2.5
+      debug_queue_warn_percent: 70
+      debug_dropped_warn: 5
+      debug_stale_warn_s: 4.0
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    cfg = load_system_config(file_path)
+    assert cfg.ui.debug_monitor is True
+    assert cfg.ui.debug_monitor_refresh_hz == 4.0
+    assert cfg.ui.debug_lag_warn_s == 0.8
+    assert cfg.ui.debug_lag_critical_s == 2.5
+    assert cfg.ui.debug_queue_warn_percent == 70
+    assert cfg.ui.debug_dropped_warn == 5
+    assert cfg.ui.debug_stale_warn_s == 4.0

@@ -52,7 +52,7 @@ class _NoopBus:
         pass
 
 
-def test_device_worker_enters_fault_and_exits(monkeypatch) -> None:
+def test_device_worker_fault_state_retries_and_recovers(monkeypatch) -> None:
     # Avoid slow backoff sleeps in tests.
     monkeypatch.setattr(DeviceWorker, "MAX_CONSECUTIVE_ERRORS", 3)
     monkeypatch.setattr(DeviceWorker, "FAULT_BACKOFF_SECONDS", 0.0)
@@ -69,8 +69,13 @@ def test_device_worker_enters_fault_and_exits(monkeypatch) -> None:
     )
 
     worker.start()
+    # Allow worker to pass the timeout streak and eventually read successfully.
+    time.sleep(0.05)
+    stop_event.set()
     worker.join(timeout=2.0)
 
     assert not worker.is_alive()
     assert device.started is True
     assert device.stopped is True
+    # Worker should have continued reading after initial fault instead of exiting.
+    assert device._reads > 3

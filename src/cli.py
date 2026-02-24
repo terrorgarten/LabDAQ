@@ -119,8 +119,8 @@ def main() -> None:
     bench_parser.add_argument(
         "--out",
         type=Path,
-        default=Path("data") / "bench-metrics.csv",
-        help="Output CSV path for metrics",
+        default=Path("data") / "benchmarks",
+        help="Output directory for benchmark results",
     )
     bench_parser.add_argument(
         "--tracemalloc",
@@ -141,7 +141,7 @@ def main() -> None:
             args.config,
             duration_s=float(args.duration),
             interval_s=float(args.interval),
-            out_csv=args.out,
+            out_dir=args.out,
             enable_tracemalloc=bool(args.tracemalloc),
         )
     elif args.command == "gui":

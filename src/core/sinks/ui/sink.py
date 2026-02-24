@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import logging
 import multiprocessing as mp
+import os
 import queue
 import signal
 import threading
 import time
+import csv
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 try:
@@ -19,10 +22,10 @@ from src.core.config.models import UiConfig
 from src.core.models import SampleBatch
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
-from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
 from src.core.sinks.ui.view import (
     ConstantLine,
     CurveDescriptor,
+    DebugMonitorWindow,
     LivePlotWindow,
     PlotDescriptor,
     UiApp,
@@ -30,16 +33,88 @@ from src.core.sinks.ui.view import (
 
 logger = logging.getLogger(__name__)
 
+try:
+    import psutil
+except Exception:  # pragma: no cover - optional dependency
+    psutil = None  # type: ignore[assignment]
+
+
+def _build_ui_payload(
+    snapshot: dict[str, Any],
+    last_versions: dict[str, int],
+    last_sent_timestamps: dict[str, float] | None,
+    full_every: int,
+    full_counter: int,
+) -> tuple[dict[str, Any] | None, int, str | None, float, int]:
+    """Legacy helper retained for unit tests and optional tooling."""
+    if last_sent_timestamps is None:
+        last_sent_timestamps = {}
+
+    changed_ids = [sid for sid, snap in snapshot.items() if last_versions.get(sid) != snap.version]
+    if not changed_ids:
+        return None, full_counter, None, 0.0, 0
+
+    force_full = full_counter >= full_every or not last_versions
+    update_type = "full" if force_full else "incremental"
+    payload_signal_ids = snapshot.keys() if force_full else changed_ids
+    next_full_counter = 0 if force_full else (full_counter + 1)
+
+    payload: dict[str, Any] = {"_update_type": update_type}
+    payload_size_estimate = 0
+    latest_ts = 0.0
+    for sid in payload_signal_ids:
+        snap = snapshot[sid]
+        timestamps = snap.timestamps
+        values = snap.values
+        if timestamps.size == 0:
+            continue
+        append = False
+        send_timestamps = timestamps
+        send_values = values
+        if not force_full:
+            prev_ts = last_sent_timestamps.get(sid)
+            if prev_ts is not None and float(timestamps[-1]) >= float(prev_ts):
+                idx = int(timestamps.searchsorted(prev_ts, side="right"))
+                if idx >= timestamps.size:
+                    continue
+                send_timestamps = timestamps[idx:]
+                send_values = values[idx:] if values.ndim == 1 else values[idx:, :]
+                append = True
+        payload[sid] = {
+            "timestamps": send_timestamps,
+            "values": send_values,
+            "version": snap.version,
+            "append": append,
+        }
+        payload_size_estimate += int(send_timestamps.size) * 16
+        latest_ts = max(latest_ts, float(timestamps[-1]))
+        last_sent_timestamps[sid] = float(timestamps[-1])
+
+    if len(payload) == 1:
+        return None, full_counter, None, 0.0, 0
+    for sid, snap in snapshot.items():
+        last_versions[sid] = snap.version
+    return payload, next_full_counter, update_type, latest_ts, payload_size_estimate
+
 
 def _ui_process_entry(
     plots: list[PlotDescriptor],
     refresh_ms: int,
     snapshot_queue: mp.Queue[Any],
+    metrics_queue: mp.Queue[Any] | None,
     control_queue: mp.Queue[str],
     status_queue: mp.Queue[str],
     ready: MpEvent,
     stop_flag: MpEvent,
     window_title: str = "LabDAQ Live Plot",
+    display_points: int | None = None,
+    window_seconds: float = 60.0,
+    max_points: int = 10000,
+    decimation: str = "minmax",
+    ingest_nth: int = 1,
+    debug_monitor: bool = False,
+    debug_monitor_refresh_ms: int = 500,
+    debug_thresholds: dict[str, float | int] | None = None,
 ) -> None:
     try:
         try:
@@ -47,10 +122,31 @@ def _ui_process_entry(
         except (ValueError, AttributeError):  # pragma: no cover - platform specific
             pass
         app = UiApp([])
-        window = LivePlotWindow(plots, refresh_ms, stop_flag)
+        window = LivePlotWindow(
+            plots,
+            refresh_ms,
+            stop_flag,
+            display_points=display_points,
+            window_seconds=window_seconds,
+            max_points=max_points,
+            decimation=decimation,
+            ingest_nth=ingest_nth,
+        )
         window.setWindowTitle(window_title)
         window.bind_snapshot_queue(snapshot_queue)
         window.show()
+
+        debug_window: DebugMonitorWindow | None = None
+        if debug_monitor and metrics_queue is not None:
+            debug_window = DebugMonitorWindow(
+                stop_event=stop_flag,
+                refresh_ms=max(100, int(debug_monitor_refresh_ms)),
+                title=f"{window_title} - Debug Monitor",
+                thresholds=debug_thresholds or {},
+            )
+            debug_window.bind_metrics_queue(metrics_queue)
+            debug_window.show()
+
         ready.set()
 
         from PyQt5 import QtCore  # Local import confined to UI process
@@ -99,46 +195,66 @@ class PyQtGraphSink(BaseSink):
         self._window_title = window_title
         self._subscription: Optional[Subscription] = None
         self._bus: Optional[AbstractBus] = None
-        decimator = create_decimator(config.decimation)
-        self._aggregator = DataAggregator(
-            signal_ids=self._signal_ids,
-            window_seconds=config.window_seconds,
-            max_points=config.max_points,
-            decimator=decimator,
-            ingest_nth=config.ingest_nth,
-            display_points=config.display_points,
-        )
         self._ready_event = mp.Event()
         self._stop_event = mp.Event()
         self._snapshot_queue: Optional[mp.Queue[Any]] = None
+        self._metrics_queue: Optional[mp.Queue[Any]] = None
         self._control_queue: Optional[mp.Queue[str]] = None
         self._status_queue: Optional[mp.Queue[str]] = None
         self._ui_service: SubprocessService | None = None
         self._backpressure_logger = logging.getLogger(f"{__name__}.queue")
-        self._publisher_thread: Optional[threading.Thread] = None
-        self._publisher_stop = threading.Event()
-        self._last_payload: dict[str, tuple[list[float], list[float]]] | None = None
+        self._metrics_thread: Optional[threading.Thread] = None
+        self._metrics_stop = threading.Event()
         self._monitor_thread: Optional[threading.Thread] = None
         self._monitor_stop = threading.Event()
+        self._stats_lock = threading.Lock()
+        self._transport_queue_size = max(256, int(self._config.queue_size) * 64)
+
+        # Performance monitoring
+        self._perf_monitor: Optional[Any] = None  # PerformanceMonitor instance
+        self._stats_updates_sent = 0
+        self._stats_updates_dropped = 0
+        self._stats_incremental_updates = 0
+        self._stats_full_updates = 0
+        self._stats_bytes_sent = 0
+        self._stats_last_data_timestamp = 0.0
+        self._stats_last_batch_arrival_ts = 0.0
+        self._started_at = time.time()
+        self._proc = None
+        if psutil is not None:
+            try:
+                self._proc = psutil.Process(os.getpid())
+                # Prime cpu_percent for non-blocking delta-based reads.
+                self._proc.cpu_percent(interval=None)
+            except Exception:
+                self._proc = None
+        self._debug_metrics_fh: Any | None = None
+        self._debug_metrics_writer: csv.DictWriter | None = None
 
     def attach(self, bus: AbstractBus) -> None:
         self._bus = bus
-        # Initialize queues here to ensure they are fresh on every attach
-        self._snapshot_queue = mp.Queue(maxsize=self._config.queue_size)
+        # Raw batch transport needs deeper queue than mailbox snapshots.
+        self._snapshot_queue = mp.Queue(maxsize=self._transport_queue_size)
+        self._metrics_queue = mp.Queue(maxsize=2)
         self._control_queue = mp.Queue(maxsize=8)
+        self._open_debug_metrics_csv()
 
         self._subscription = bus.subscribe(self._config.topic_prefix, self._handle_batch)
         logger.info("PyQtGraph sink subscribed to %s", self._config.topic_prefix)
         self._start_ui()
-        self._start_publisher()
+        self._start_metrics()
+
+    def set_performance_monitor(self, monitor: Any) -> None:
+        """Set the performance monitor for metrics collection."""
+        self._perf_monitor = monitor
 
     def detach(self) -> None:
         if self._subscription:
             self._subscription.unsubscribe()
             self._subscription = None
-        self._publisher_stop.set()
-        if self._publisher_thread and self._publisher_thread.is_alive():
-            self._publisher_thread.join(timeout=1.0)
+        self._metrics_stop.set()
+        if self._metrics_thread and self._metrics_thread.is_alive():
+            self._metrics_thread.join(timeout=1.0)
         self._stop_event.set()
 
         if self._control_queue:
@@ -168,6 +284,14 @@ class PyQtGraphSink(BaseSink):
                 pass
             self._control_queue = None
 
+        if self._metrics_queue:
+            try:
+                self._metrics_queue.cancel_join_thread()
+                self._metrics_queue.close()
+            except Exception:
+                pass
+            self._metrics_queue = None
+
         if self._status_queue:
             try:
                 self._status_queue.cancel_join_thread()
@@ -176,11 +300,62 @@ class PyQtGraphSink(BaseSink):
                 pass
             self._status_queue = None
 
+        if self._debug_metrics_fh:
+            try:
+                self._debug_metrics_fh.flush()
+                self._debug_metrics_fh.close()
+            except Exception:
+                pass
+            self._debug_metrics_fh = None
+            self._debug_metrics_writer = None
+
         self._ui_service = None
         self._bus = None
 
     def _handle_batch(self, topic: str, batch: SampleBatch) -> None:
-        self._aggregator.ingest(batch)
+        if self._snapshot_queue is None:
+            return
+        values = batch.values
+        latest_ts = float(batch.t0)
+        if batch.dt is not None and batch.dt > 0:
+            try:
+                count = int(values.shape[0]) if hasattr(values, "shape") and len(values.shape) > 0 else int(values.size)
+            except Exception:
+                count = int(values.size)
+            if count > 0:
+                latest_ts = float(batch.t0) + (float(batch.dt) * float(max(0, count - 1)))
+
+        payload = {
+            "_kind": "sample_batch",
+            "signal_id": batch.signal_id,
+            "t0": float(batch.t0),
+            "dt": float(batch.dt) if batch.dt is not None else None,
+            "mode": batch.mode.value,
+            "kind": batch.kind,
+            "rtt_ms": float(batch.rtt_ms) if batch.rtt_ms is not None else None,
+            "values": values,
+        }
+
+        dropped = False
+        if self._snapshot_queue.full():
+            try:
+                self._snapshot_queue.get_nowait()
+                dropped = True
+            except queue.Empty:
+                pass
+        try:
+            self._snapshot_queue.put_nowait(payload)
+            with self._stats_lock:
+                self._stats_updates_sent += 1
+                self._stats_incremental_updates += 1
+                self._stats_bytes_sent += int(values.size) * 8
+                self._stats_last_data_timestamp = latest_ts
+                self._stats_last_batch_arrival_ts = time.time()
+                if dropped:
+                    self._stats_updates_dropped += 1
+        except queue.Full:
+            with self._stats_lock:
+                self._stats_updates_dropped += 1
 
     def _start_ui(self) -> None:
         plots = list(self._build_plots())
@@ -194,11 +369,26 @@ class PyQtGraphSink(BaseSink):
                 plots,
                 self._refresh_interval_ms,
                 self._snapshot_queue,
+                self._metrics_queue,
                 self._control_queue,
                 self._status_queue,
                 self._ready_event,
                 self._stop_event,
                 self._window_title,
+                self._config.display_points,
+                self._config.window_seconds,
+                self._config.max_points,
+                self._config.decimation,
+                self._config.ingest_nth,
+                self._config.debug_monitor,
+                max(100, int(1000.0 / max(0.1, self._config.debug_monitor_refresh_hz))),
+                {
+                    "lag_warn_s": float(self._config.debug_lag_warn_s),
+                    "lag_critical_s": float(self._config.debug_lag_critical_s),
+                    "queue_warn_percent": float(self._config.debug_queue_warn_percent),
+                    "dropped_warn": int(self._config.debug_dropped_warn),
+                    "stale_warn_s": float(self._config.debug_stale_warn_s),
+                },
             ),
         )
         self._ui_service.start()
@@ -206,121 +396,133 @@ class PyQtGraphSink(BaseSink):
             raise RuntimeError(f"UI process for group '{self._group_id}' failed to initialize")
         self._start_monitor()
 
-    def _start_publisher(self) -> None:
-        if self._publisher_thread and self._publisher_thread.is_alive():
+    def _start_metrics(self) -> None:
+        if self._metrics_thread and self._metrics_thread.is_alive():
             return
 
-        def publish_loop() -> None:
-            interval = 1.0 / max(1.0, self._config.refresh_hz)
-            next_emit = time.time()
-            last_sent_indices: dict[str, int] = {}  # Track last sent index per signal
-            drop_count = 0
-            last_drop_log = 0.0
-            full_snapshot_counter = 0
-
-            # Send full snapshot every N updates (for recovery/sync)
-            FULL_SNAPSHOT_INTERVAL = 30  # Send full every 30 incremental updates
-
-            while not self._publisher_stop.is_set():
+        def metrics_loop() -> None:
+            metrics_interval = 1.0 / max(0.1, self._config.debug_monitor_refresh_hz)
+            while not self._metrics_stop.is_set():
                 now = time.time()
-                if now < next_emit:
-                    time.sleep(min(0.01, next_emit - now))
-                    continue
-
-                snapshot = self._aggregator.snapshot()
-                if not snapshot:
-                    next_emit = now + interval
-                    continue
-
-                # Decide: full or incremental update
-                full_snapshot_counter += 1
-                send_full = (full_snapshot_counter >= FULL_SNAPSHOT_INTERVAL)
-                if send_full:
-                    full_snapshot_counter = 0
-
-                # Build payload - INCREMENTAL by default, FULL occasionally
-                payload: dict[str, Any] = {"_update_type": "full" if send_full else "incremental"}
-                has_data = False
-
-                for sid, snap in snapshot.items():
-                    if snap.timestamps.size == 0:
-                        continue
-
-                    if send_full:
-                        # Send complete decimated dataset
-                        payload[sid] = {
-                            "timestamps": snap.timestamps.tolist(),
-                            "values": snap.values.tolist() if snap.values.ndim == 1 else snap.values.tolist(),
-                            "version": snap.version
-                        }
-                        last_sent_indices[sid] = snap.timestamps.size
-                        has_data = True
-                    else:
-                        # Send only NEW points since last update
-                        last_idx = last_sent_indices.get(sid, 0)
-                        current_size = snap.timestamps.size
-
-                        if current_size > last_idx:
-                            # New data available
-                            new_timestamps = snap.timestamps[last_idx:].tolist()
-                            if snap.values.ndim == 1:
-                                new_values = snap.values[last_idx:].tolist()
-                            else:
-                                new_values = snap.values[last_idx:].tolist()
-
-                            payload[sid] = {
-                                "timestamps": new_timestamps,
-                                "values": new_values,
-                                "version": snap.version,
-                                "append": True  # Flag for incremental append
-                            }
-                            last_sent_indices[sid] = current_size
-                            has_data = True
-
-                if not has_data:
-                    next_emit = now + interval
-                    continue
-
-                # Try to send - with backpressure handling
-                try:
-                    # CRITICAL: Use small safety limit to prevent queue flush death spiral
-                    flushed = 0
-                    while not self._snapshot_queue.full():
-                        try:
-                            self._snapshot_queue.get_nowait()
-                            flushed += 1
-                            if flushed >= 5:  # Limit flush to 5 items max
-                                break
-                        except queue.Empty:
-                            break
-
-                    if flushed > 0:
-                        drop_count += flushed
-                        now = time.time()
-                        if now - last_drop_log > 5.0:
-                            self._backpressure_logger.warning(
-                                "UI queue backlog flushed %d old snapshots (total dropped: %d)",
-                                flushed, drop_count
-                            )
-                            last_drop_log = now
-
-                    self._snapshot_queue.put_nowait(payload)
-                    next_emit = now + interval
-
-                except queue.Full:
-                    drop_count += 1
-                    now = time.time()
-                    if now - last_drop_log > 5.0:
-                        self._backpressure_logger.warning(
-                            "UI queue full, dropped update (total: %d)", drop_count
+                queue_size = 0
+                if self._snapshot_queue is not None and hasattr(self._snapshot_queue, "qsize"):
+                    try:
+                        queue_size = int(self._snapshot_queue.qsize())
+                    except Exception:
+                        queue_size = 0
+                with self._stats_lock:
+                    sent = int(self._stats_updates_sent)
+                    dropped = int(self._stats_updates_dropped)
+                    inc = int(self._stats_incremental_updates)
+                    full = int(self._stats_full_updates)
+                    bytes_sent = int(self._stats_bytes_sent)
+                    last_ts = float(self._stats_last_data_timestamp)
+                    last_batch_arrival_ts = float(self._stats_last_batch_arrival_ts)
+                sample_age = now - last_ts if last_ts > 0 else 0.0
+                transport_idle = now - last_batch_arrival_ts if last_batch_arrival_ts > 0 else 0.0
+                proc_cpu = None
+                proc_mem_mb = None
+                if self._proc is not None:
+                    try:
+                        proc_cpu = float(self._proc.cpu_percent(interval=None))
+                        proc_mem_mb = float(self._proc.memory_info().rss / (1024 * 1024))
+                    except Exception:
+                        proc_cpu = None
+                        proc_mem_mb = None
+                if self._perf_monitor:
+                    try:
+                        self._perf_monitor.update_ui_metrics(
+                            queue_size=queue_size,
+                            queue_max=self._transport_queue_size,
+                            updates_sent=sent,
+                            updates_dropped=dropped,
+                            incremental_updates=inc,
+                            full_updates=full,
+                            bytes_sent=bytes_sent,
+                            lag_seconds=sample_age,
                         )
-                        last_drop_log = now
-                    next_emit = now + interval
+                    except Exception:
+                        pass
+                if self._config.debug_monitor and self._metrics_queue is not None:
+                    payload = {
+                        "timestamp": now,
+                        "uptime_s": now - self._started_at,
+                        "queue_size": int(queue_size),
+                        "queue_max": int(self._transport_queue_size),
+                        "updates_sent": sent,
+                        "updates_dropped": dropped,
+                        "incremental_updates": inc,
+                        "full_updates": full,
+                        "bytes_sent": bytes_sent,
+                        "lag_s": float(sample_age),
+                        "sample_age_s": float(sample_age),
+                        "transport_idle_s": float(transport_idle),
+                        "backend_cpu_percent": proc_cpu,
+                        "backend_memory_mb": proc_mem_mb,
+                    }
+                    try:
+                        if self._metrics_queue.full():
+                            try:
+                                self._metrics_queue.get_nowait()
+                            except queue.Empty:
+                                pass
+                        self._metrics_queue.put_nowait(payload)
+                    except Exception:
+                        pass
+                    self._write_debug_metrics_row(payload)
+                self._metrics_stop.wait(timeout=metrics_interval)
 
-        self._publisher_stop.clear()
-        self._publisher_thread = threading.Thread(target=publish_loop, daemon=True, name="ui-publisher")
-        self._publisher_thread.start()
-        logger.info("PyQtGraphSink publisher started for group '%s'", self._group_id)
+        self._metrics_stop.clear()
+        self._metrics_thread = threading.Thread(target=metrics_loop, daemon=True, name="ui-metrics")
+        self._metrics_thread.start()
+        logger.info("PyQtGraphSink metrics started for group '%s'", self._group_id)
+
+    def _open_debug_metrics_csv(self) -> None:
+        if not self._config.debug_metrics_csv:
+            return
+        try:
+            directory = Path(self._config.debug_metrics_directory or "data")
+            directory.mkdir(parents=True, exist_ok=True)
+            filename = self._config.debug_metrics_filename
+            if self._group_id != "default":
+                stem, ext = os.path.splitext(filename)
+                ext = ext or ".csv"
+                filename = f"{stem}_{self._group_id}{ext}"
+            path = directory / filename
+            self._debug_metrics_fh = open(path, "a", newline="", encoding="utf-8")
+            fieldnames = [
+                "timestamp",
+                "uptime_s",
+                "queue_size",
+                "queue_max",
+                "updates_sent",
+                "updates_dropped",
+                "incremental_updates",
+                "full_updates",
+                "bytes_sent",
+                "lag_s",
+                "sample_age_s",
+                "transport_idle_s",
+                "backend_cpu_percent",
+                "backend_memory_mb",
+            ]
+            self._debug_metrics_writer = csv.DictWriter(self._debug_metrics_fh, fieldnames=fieldnames)
+            if self._debug_metrics_fh.tell() == 0:
+                self._debug_metrics_writer.writeheader()
+            self._debug_metrics_fh.flush()
+        except Exception as exc:
+            logger.warning("Failed to initialize debug metrics CSV: %s", exc)
+            self._debug_metrics_fh = None
+            self._debug_metrics_writer = None
+
+    def _write_debug_metrics_row(self, payload: dict[str, Any]) -> None:
+        if not self._debug_metrics_writer or not self._debug_metrics_fh:
+            return
+        try:
+            self._debug_metrics_writer.writerow(payload)
+            self._debug_metrics_fh.flush()
+        except Exception:
+            pass
 
     def _start_monitor(self) -> None:
         if not self._status_queue:

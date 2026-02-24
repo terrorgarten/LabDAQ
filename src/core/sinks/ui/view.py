@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import logging
 import queue
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Mapping
 
 import numpy as np
+from src.core.models import ReadMode, SampleBatch
+from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
 
 try:
     import pyqtgraph as pg
@@ -15,7 +19,12 @@ except ImportError as exc:  # pragma: no cover - optional dependency
 
 logger = logging.getLogger(__name__)
 
-SnapshotPayload = Mapping[str, tuple[Any, Any]]
+SnapshotPayload = Mapping[str, Any]
+
+try:
+    import psutil
+except Exception:  # pragma: no cover - optional dependency
+    psutil = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -96,11 +105,22 @@ class HoverablePlotWidget(pg.PlotWidget):
 
 
 class LivePlotWindow(QtWidgets.QMainWindow):
-    def __init__(self, plots: Iterable[PlotDescriptor], refresh_ms: int, stop_event: Any | None = None) -> None:
+    def __init__(
+        self,
+        plots: Iterable[PlotDescriptor],
+        refresh_ms: int,
+        stop_event: Any | None = None,
+        display_points: int | None = None,
+        window_seconds: float = 60.0,
+        max_points: int = 10000,
+        decimation: str = "minmax",
+        ingest_nth: int = 1,
+    ) -> None:
         super().__init__()
         self.setWindowTitle("LabDAQ Live Plots")
         self._plots_config = list(plots)
         self._refresh_ms = refresh_ms
+        self._display_points = max(100, int(display_points)) if display_points else 2000
         self._curves: Dict[str, list[pg.PlotDataItem]] = {}  # signal_id -> list of curves
         self._widgets: Dict[str, pg.PlotWidget] = {}
         self._value_labels: Dict[str, pg.LabelItem] = {}
@@ -138,6 +158,16 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._timer.timeout.connect(self._on_tick)
         self._timer.start()
         self._latest_payload: SnapshotPayload | None = None
+        self._last_versions: Dict[str, int] = {}
+        signal_ids = sorted({curve.signal_id for plot in self._plots_config for curve in plot.curves})
+        self._local_aggregator = DataAggregator(
+            signal_ids=signal_ids,
+            window_seconds=float(window_seconds),
+            max_points=int(max_points),
+            decimator=create_decimator(decimation),
+            ingest_nth=int(max(1, ingest_nth)),
+            display_points=int(self._display_points),
+        )
 
         # UX: Add toolbar for controls
         self._setup_toolbar()
@@ -283,7 +313,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                     data = self._latest_payload.get(curve_desc.signal_id)
                     if not data: continue
-                    timestamps, values = data
+                    timestamps, values = self._extract_signal_data(data)
                     ts_array = np.asarray(timestamps, dtype=float)
                     val_array = np.asarray(values, dtype=float)
                     if ts_array.size == 0: continue
@@ -333,7 +363,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                         if h_line: h_line.setVisible(False)
                         continue
 
-                    timestamps, values = data
+                    timestamps, values = self._extract_signal_data(data)
                     ts_array = np.asarray(timestamps, dtype=float)
                     val_array = np.asarray(values, dtype=float)
 
@@ -410,7 +440,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             data = self._latest_payload.get(curve_desc.signal_id)
             if not data:
                 continue
-            timestamps, values = data
+            timestamps, values = self._extract_signal_data(data)
             ts_array = np.asarray(timestamps, dtype=float)
             val_array = np.asarray(values, dtype=float)
 
@@ -665,68 +695,64 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         if self._stop_event and self._stop_event.is_set():
             QtWidgets.QApplication.instance().quit()
             return
-        payload = self._drain_queue()
+        queue_items = self._drain_queue_items()
+        payload = None
+        ingested = False
+        for item in queue_items:
+            if isinstance(item, dict) and item.get("_kind") == "sample_batch":
+                self._ingest_batch_payload(item)
+                ingested = True
+            else:
+                payload = item
 
         # If paused, we still drain the queue to prevent overflow, but we don't update the plots
         if self._pause_action.isChecked():
             return
+
+        if ingested:
+            snapshot = self._local_aggregator.snapshot()
+            if snapshot:
+                self._latest_payload = {
+                    sid: {
+                        "timestamps": snap.timestamps,
+                        "values": snap.values,
+                        "version": snap.version,
+                    }
+                    for sid, snap in snapshot.items()
+                }
 
         if payload is None:
             payload = self._latest_payload
         if payload is None:
             return
 
-        # Check if this is an incremental or full update
-        update_type = payload.get("_update_type", "full")
-
-        if update_type == "full":
-            # Full snapshot - replace all data
-            self._latest_payload = payload
-        else:
-            # Incremental update - append to existing data
-            if self._latest_payload is None:
-                # No previous data, treat as full
-                self._latest_payload = payload
+        # Normalize payload and merge incremental updates
+        if isinstance(payload, dict):
+            update_type = payload.get("_update_type", "full")
+            if update_type == "incremental":
+                self._merge_incremental_payload(payload)
             else:
-                # Merge new data with existing
-                for signal_id, data in payload.items():
-                    if signal_id == "_update_type":
-                        continue
-                    if isinstance(data, dict) and data.get("append"):
-                        # Incremental append
-                        existing = self._latest_payload.get(signal_id)
-                        if existing:
-                            # Append new timestamps and values
-                            if isinstance(existing, dict):
-                                existing["timestamps"].extend(data["timestamps"])
-                                existing["values"].extend(data["values"])
-                                existing["version"] = data["version"]
-                            else:
-                                # Legacy tuple format
-                                old_ts, old_vals = existing
-                                old_ts.extend(data["timestamps"])
-                                old_vals.extend(data["values"])
-                                self._latest_payload[signal_id] = (old_ts, old_vals)
-                        else:
-                            # First data for this signal
-                            self._latest_payload[signal_id] = data
-                    else:
-                        # Full replacement for this signal
-                        self._latest_payload[signal_id] = data
+                self._latest_payload = self._normalize_payload(payload)
+        else:
+            # Legacy tuple payloads
+            self._latest_payload = payload
 
-        # Now update curves from the accumulated payload
+        if not isinstance(self._latest_payload, dict):
+            return
+
+        # 1. Update all curves with new data
         for signal_id, curves in self._curves.items():
             data = self._latest_payload.get(signal_id)
             if not data:
                 continue
 
-            # Handle both dict (new) and tuple (legacy) formats
             if isinstance(data, dict):
-                timestamps = data.get("timestamps", [])
-                values = data.get("values", [])
-            else:
-                timestamps, values = data
+                version = int(data.get("version", -1))
+                if self._last_versions.get(signal_id) == version:
+                    continue
+                self._last_versions[signal_id] = version
 
+            timestamps, values = self._extract_signal_data(data)
             ts_array = np.asarray(timestamps, dtype=float)
             val_array = np.asarray(values, dtype=float)
             if ts_array.size == 0:
@@ -774,7 +800,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                 # PERFORMANCE CRITICAL: Limit rendered points
                 # PyQtGraph can handle more, but for 24h@1Hz we need aggressive decimation
-                max_render_points = 2000  # Match display_points config
+                max_render_points = self._display_points
 
                 if len(relative_time) > max_render_points:
                     # Use PyQtGraph's built-in downsampling
@@ -807,19 +833,480 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
             self._update_plot_label(plot.id, hover_x=None)
 
+    def _normalize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Strip meta keys and return only signal data."""
+        return {k: v for k, v in payload.items() if k != "_update_type"}
+
+    def _merge_incremental_payload(self, payload: dict[str, Any]) -> None:
+        """Merge incremental updates into the cached payload."""
+        if self._latest_payload is None or not isinstance(self._latest_payload, dict):
+            self._latest_payload = {}
+
+        for signal_id, data in payload.items():
+            if signal_id == "_update_type":
+                continue
+
+            if not isinstance(data, dict):
+                self._latest_payload[signal_id] = data
+                continue
+
+            append = bool(data.get("append", False))
+            existing = self._latest_payload.get(signal_id)
+            if not append or not isinstance(existing, dict):
+                self._latest_payload[signal_id] = data
+                continue
+
+            try:
+                old_t = np.asarray(existing.get("timestamps", []), dtype=np.float64)
+                old_v = np.asarray(existing.get("values", []))
+                new_t = np.asarray(data.get("timestamps", []), dtype=np.float64)
+                new_v = np.asarray(data.get("values", []))
+
+                if new_t.size == 0:
+                    continue
+
+                if old_t.size == 0:
+                    merged_t = new_t
+                    merged_v = new_v
+                else:
+                    merged_t = np.concatenate([old_t, new_t])
+                    if old_v.ndim == 2 and new_v.ndim == 2:
+                        merged_v = np.concatenate([old_v, new_v], axis=0)
+                    else:
+                        merged_v = np.concatenate([old_v.ravel(), new_v.ravel()])
+
+                limit = int(self._display_points)
+                if merged_t.size > limit:
+                    merged_t = merged_t[-limit:]
+                    merged_v = merged_v[-limit:] if merged_v.ndim == 1 else merged_v[-limit:, :]
+
+                self._latest_payload[signal_id] = {
+                    "timestamps": merged_t,
+                    "values": merged_v,
+                    "version": data.get("version", existing.get("version", -1)),
+                    "append": False,
+                }
+            except Exception:
+                self._latest_payload[signal_id] = data
+
+    def _extract_signal_data(self, data: Any) -> tuple[Any, Any]:
+        """Extract timestamps and values from payload data (dict or tuple)."""
+        if isinstance(data, dict):
+            timestamps = data.get("timestamps", [])
+            values = data.get("values", [])
+        else:
+            timestamps, values = data
+
+        # Trim to display_points (keep most recent points) to avoid UI cache growth
+        try:
+            limit = self._display_points
+            if limit and len(timestamps) > limit:
+                timestamps = timestamps[-limit:]
+                values = values[-limit:]
+        except Exception:
+            pass
+
+        return timestamps, values
+
     def _drain_queue(self) -> SnapshotPayload | None:
+        items = self._drain_queue_items()
+        return items[-1] if items else None
+
+    def _drain_queue_items(self) -> list[Any]:
         if not self._data_queue:
-            return None
-        latest: SnapshotPayload | None = None
+            return []
+        items: list[Any] = []
         while True:
             try:
-                latest = self._data_queue.get_nowait()
+                items.append(self._data_queue.get_nowait())
             except queue.Empty:
                 break
             except Exception as exc:  # pragma: no cover - defensive
                 logger.warning("Snapshot queue error: %s", exc)
                 break
+        return items
+
+    def _ingest_batch_payload(self, payload: dict[str, Any]) -> None:
+        signal_id = payload.get("signal_id")
+        if not signal_id:
+            return
+        try:
+            mode = ReadMode(payload.get("mode", "single"))
+        except Exception:
+            mode = ReadMode.SINGLE
+        batch = SampleBatch(
+            signal_id=str(signal_id),
+            t0=float(payload.get("t0", 0.0)),
+            dt=float(payload["dt"]) if payload.get("dt") is not None else None,
+            values=np.asarray(payload.get("values", []), dtype=float),
+            mode=mode,
+            meta={},
+            rtt_ms=float(payload["rtt_ms"]) if payload.get("rtt_ms") is not None else None,
+            kind=str(payload.get("kind", "time_series")),
+        )
+        self._local_aggregator.ingest(batch)
+
+
+class DebugMonitorWindow(QtWidgets.QMainWindow):
+    """Secondary window showing runtime health/diagnostics for long runs."""
+
+    def __init__(
+        self,
+        stop_event: Any | None = None,
+        refresh_ms: int = 500,
+        title: str = "LabDAQ Debug Monitor",
+        thresholds: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle(title)
+        self.resize(920, 760)
+        self.setStyleSheet("background-color: #0b0f16; color: #e6edf3;")
+        self._stop_event = stop_event
+        self._refresh_ms = max(100, int(refresh_ms))
+        self._metrics_queue: Any = None
+        self._latest_metrics: dict[str, Any] = {}
+        self._status_value = QtWidgets.QLabel("WAITING")
+        self._status_value.setStyleSheet("font-weight: 700; color: #ffd166;")
+        self._status_reason = QtWidgets.QLabel("Waiting for metrics...")
+        self._status_reason.setStyleSheet("font-size: 10px; color: #9aa0a6;")
+        self._metric_labels: dict[str, QtWidgets.QLabel] = {}
+        self._history_len = 600
+        self._history_t: deque[float] = deque(maxlen=self._history_len)
+        self._history_lag: deque[float] = deque(maxlen=self._history_len)
+        self._history_sample_age: deque[float] = deque(maxlen=self._history_len)
+        self._history_transport_idle: deque[float] = deque(maxlen=self._history_len)
+        self._history_queue: deque[float] = deque(maxlen=self._history_len)
+        self._history_drop_rate: deque[float] = deque(maxlen=self._history_len)
+        self._history_backend_cpu: deque[float] = deque(maxlen=self._history_len)
+        self._history_ui_cpu: deque[float] = deque(maxlen=self._history_len)
+        self._history_backend_mem: deque[float] = deque(maxlen=self._history_len)
+        self._history_ui_mem: deque[float] = deque(maxlen=self._history_len)
+        self._prev_updates_dropped = 0
+        self._prev_ts = 0.0
+        thresholds = thresholds or {}
+        self._thresholds = {
+            "lag_warn_s": float(thresholds.get("lag_warn_s", 1.0)),
+            "lag_critical_s": float(thresholds.get("lag_critical_s", 3.0)),
+            "queue_warn_percent": float(thresholds.get("queue_warn_percent", 80.0)),
+            "dropped_warn": int(thresholds.get("dropped_warn", 1)),
+            "stale_warn_s": float(thresholds.get("stale_warn_s", 3.0)),
+        }
+        if self._thresholds["lag_critical_s"] < self._thresholds["lag_warn_s"]:
+            self._thresholds["lag_critical_s"] = self._thresholds["lag_warn_s"]
+        self._ui_proc = None
+        if psutil is not None:
+            try:
+                self._ui_proc = psutil.Process()
+                self._ui_proc.cpu_percent(interval=None)
+            except Exception:
+                self._ui_proc = None
+        self._setup_ui()
+        self._timer = QtCore.QTimer()
+        self._timer.setInterval(self._refresh_ms)
+        self._timer.timeout.connect(self._on_tick)
+        self._timer.start()
+
+    def bind_metrics_queue(self, metrics_queue: Any) -> None:
+        self._metrics_queue = metrics_queue
+
+    def _setup_ui(self) -> None:
+        central = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout()
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        layout.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+
+        header = QtWidgets.QHBoxLayout()
+        title = QtWidgets.QLabel("System Health")
+        title.setStyleSheet("font-size: 14px; font-weight: 700;")
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(QtWidgets.QLabel("Status:"))
+        header.addWidget(self._status_value)
+        layout.addLayout(header)
+        layout.addWidget(self._status_reason)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        grid.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
+        grid.setColumnStretch(0, 0)
+        grid.setColumnStretch(1, 0)
+        grid.setColumnMinimumWidth(0, 180)
+        grid.setColumnMinimumWidth(1, 140)
+        rows = [
+            ("Uptime", "uptime"),
+            ("Lag (s)", "lag_s"),
+            ("Sample Age (s)", "sample_age_s"),
+            ("Transport Idle (s)", "transport_idle_s"),
+            ("Queue", "queue"),
+            ("Dropped", "dropped"),
+            ("Update Rate (Hz)", "update_rate"),
+            ("Inc/Full", "ratio"),
+            ("IPC (KB/s)", "ipc_kb_s"),
+            ("Backend CPU (%)", "backend_cpu"),
+            ("Backend Mem (MB)", "backend_mem"),
+            ("UI CPU (%)", "ui_cpu"),
+            ("UI Mem (MB)", "ui_mem"),
+        ]
+        for idx, (label, key) in enumerate(rows):
+            lbl = QtWidgets.QLabel(f"{label}:")
+            lbl.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+            val = QtWidgets.QLabel("--")
+            val.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
+            val.setStyleSheet("font-family: Consolas, monospace; min-width: 120px;")
+            self._metric_labels[key] = val
+            grid.addWidget(lbl, idx, 0)
+            grid.addWidget(val, idx, 1)
+        layout.addLayout(grid)
+
+        plots_group = QtWidgets.QGroupBox("Live Metrics")
+        plots_layout = QtWidgets.QVBoxLayout(plots_group)
+        plots_layout.setContentsMargins(8, 8, 8, 8)
+        plots_layout.setSpacing(6)
+
+        plots_grid = QtWidgets.QGridLayout()
+        plots_grid.setHorizontalSpacing(8)
+        plots_grid.setVerticalSpacing(8)
+
+        self._plot_lag = pg.PlotWidget(title="Lag (s)")
+        self._plot_lag.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_lag.setLabel("bottom", "Time (s)")
+        self._curve_lag = self._plot_lag.plot(pen=pg.mkPen("#ffdd57", width=1.8))
+
+        self._plot_sample_age = pg.PlotWidget(title="Sample Age (s)")
+        self._plot_sample_age.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_sample_age.setLabel("bottom", "Time (s)")
+        self._curve_sample_age = self._plot_sample_age.plot(pen=pg.mkPen("#ffd166", width=1.8))
+
+        self._plot_transport_idle = pg.PlotWidget(title="Transport Idle (s)")
+        self._plot_transport_idle.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_transport_idle.setLabel("bottom", "Time (s)")
+        self._curve_transport_idle = self._plot_transport_idle.plot(pen=pg.mkPen("#f9844a", width=1.8))
+
+        self._plot_queue = pg.PlotWidget(title="Queue Utilization (%)")
+        self._plot_queue.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_queue.setLabel("bottom", "Time (s)")
+        self._curve_queue = self._plot_queue.plot(pen=pg.mkPen("#209cee", width=1.8))
+
+        self._plot_drop = pg.PlotWidget(title="Dropped Updates Rate (/s)")
+        self._plot_drop.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_drop.setLabel("bottom", "Time (s)")
+        self._curve_drop_rate = self._plot_drop.plot(pen=pg.mkPen("#ff3860", width=1.8))
+
+        self._plot_backend_cpu = pg.PlotWidget(title="Backend CPU (%)")
+        self._plot_backend_cpu.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_backend_cpu.setLabel("bottom", "Time (s)")
+        self._curve_backend_cpu = self._plot_backend_cpu.plot(pen=pg.mkPen("#48c774", width=1.8))
+
+        self._plot_ui_cpu = pg.PlotWidget(title="UI CPU (%)")
+        self._plot_ui_cpu.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_ui_cpu.setLabel("bottom", "Time (s)")
+        self._curve_ui_cpu = self._plot_ui_cpu.plot(pen=pg.mkPen("#b86bff", width=1.8))
+
+        self._plot_backend_mem = pg.PlotWidget(title="Backend Memory (MB)")
+        self._plot_backend_mem.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_backend_mem.setLabel("bottom", "Time (s)")
+        self._curve_backend_mem = self._plot_backend_mem.plot(pen=pg.mkPen("#ff9f1c", width=1.8))
+
+        self._plot_ui_mem = pg.PlotWidget(title="UI Memory (MB)")
+        self._plot_ui_mem.showGrid(x=True, y=True, alpha=0.2)
+        self._plot_ui_mem.setLabel("bottom", "Time (s)")
+        self._curve_ui_mem = self._plot_ui_mem.plot(pen=pg.mkPen("#00d1b2", width=1.8))
+
+        plots_grid.addWidget(self._plot_lag, 0, 0)
+        plots_grid.addWidget(self._plot_sample_age, 0, 1)
+        plots_grid.addWidget(self._plot_transport_idle, 1, 0)
+        plots_grid.addWidget(self._plot_queue, 1, 1)
+        plots_grid.addWidget(self._plot_drop, 2, 0)
+        plots_grid.addWidget(self._plot_backend_cpu, 2, 1)
+        plots_grid.addWidget(self._plot_ui_cpu, 3, 0)
+        plots_grid.addWidget(self._plot_backend_mem, 3, 1)
+        plots_grid.addWidget(self._plot_ui_mem, 4, 0, 1, 2)
+        plots_layout.addLayout(plots_grid)
+
+        layout.addWidget(plots_group)
+
+        central.setLayout(layout)
+        self.setCentralWidget(central)
+
+    def _on_tick(self) -> None:
+        if self._stop_event and self._stop_event.is_set():
+            QtWidgets.QApplication.instance().quit()
+            return
+
+        try:
+            payload = self._drain_metrics_queue()
+            if payload is not None:
+                self._latest_metrics = payload
+            if not self._latest_metrics:
+                return
+            self._update_labels(self._latest_metrics)
+        except Exception as exc:
+            logger.exception("Debug monitor tick failed: %s", exc)
+
+    def _drain_metrics_queue(self) -> dict[str, Any] | None:
+        if not self._metrics_queue:
+            return None
+        latest = None
+        while True:
+            try:
+                latest = self._metrics_queue.get_nowait()
+            except queue.Empty:
+                break
+            except Exception:
+                break
         return latest
+
+    def _set_metric_severity(self, key: str, severity: str) -> None:
+        label = self._metric_labels.get(key)
+        if not label:
+            return
+        if severity == "critical":
+            label.setStyleSheet("font-family: Consolas, monospace; color: #ef476f; font-weight: 700;")
+        elif severity == "warn":
+            label.setStyleSheet("font-family: Consolas, monospace; color: #ffd166; font-weight: 700;")
+        else:
+            label.setStyleSheet("font-family: Consolas, monospace; color: #f5f7fa;")
+
+    def _update_labels(self, metrics: dict[str, Any]) -> None:
+        now = time.time()
+        last_ts = float(metrics.get("timestamp", now))
+        age = max(0.0, now - last_ts)
+
+        sent = int(metrics.get("updates_sent", 0))
+        dropped = int(metrics.get("updates_dropped", 0))
+        inc = int(metrics.get("incremental_updates", 0))
+        full = int(metrics.get("full_updates", 0))
+        lag = float(metrics.get("lag_s", 0.0))
+        sample_age = float(metrics.get("sample_age_s", lag))
+        transport_idle = float(metrics.get("transport_idle_s", 0.0))
+        queue_size = int(metrics.get("queue_size", 0))
+        queue_max = max(1, int(metrics.get("queue_max", 1)))
+        queue_percent = (queue_size / queue_max) * 100.0 if queue_max > 0 else 0.0
+        bytes_sent = int(metrics.get("bytes_sent", 0))
+        uptime = float(metrics.get("uptime_s", 0.0))
+
+        update_rate = sent / max(1.0, uptime)
+        ipc_kb_s = (bytes_sent / 1024.0) / max(1.0, uptime)
+        ratio = f"{inc}:{full}" if full > 0 else f"{inc}:0"
+
+        backend_cpu = metrics.get("backend_cpu_percent")
+        backend_mem = metrics.get("backend_memory_mb")
+        ui_cpu = None
+        ui_mem = None
+        if self._ui_proc is not None:
+            try:
+                ui_cpu = float(self._ui_proc.cpu_percent(interval=None))
+                ui_mem = float(self._ui_proc.memory_info().rss / (1024 * 1024))
+            except Exception:
+                ui_cpu = None
+                ui_mem = None
+
+        delta_t = max(1e-6, now - self._prev_ts) if self._prev_ts > 0 else 1.0
+        dropped_delta = max(0, dropped - self._prev_updates_dropped)
+        drop_rate = dropped_delta / delta_t
+        self._prev_updates_dropped = dropped
+        self._prev_ts = now
+
+        self._metric_labels["uptime"].setText(f"{uptime:.1f}")
+        self._metric_labels["lag_s"].setText(f"{lag:.3f}")
+        self._metric_labels["sample_age_s"].setText(f"{sample_age:.3f}")
+        self._metric_labels["transport_idle_s"].setText(f"{transport_idle:.3f}")
+        self._metric_labels["queue"].setText(f"{queue_size}/{queue_max}")
+        self._metric_labels["dropped"].setText(str(dropped))
+        self._metric_labels["update_rate"].setText(f"{update_rate:.2f}")
+        self._metric_labels["ratio"].setText(ratio)
+        self._metric_labels["ipc_kb_s"].setText(f"{ipc_kb_s:.2f}")
+        self._metric_labels["backend_cpu"].setText("--" if backend_cpu is None else f"{float(backend_cpu):.1f}")
+        self._metric_labels["backend_mem"].setText("--" if backend_mem is None else f"{float(backend_mem):.1f}")
+        self._metric_labels["ui_cpu"].setText("--" if ui_cpu is None else f"{ui_cpu:.1f}")
+        self._metric_labels["ui_mem"].setText("--" if ui_mem is None else f"{ui_mem:.1f}")
+
+        t_rel = uptime
+        self._history_t.append(t_rel)
+        self._history_lag.append(lag)
+        self._history_sample_age.append(sample_age)
+        self._history_transport_idle.append(transport_idle)
+        self._history_queue.append(queue_percent)
+        self._history_drop_rate.append(drop_rate)
+        self._history_backend_cpu.append(float(backend_cpu) if backend_cpu is not None else 0.0)
+        self._history_ui_cpu.append(float(ui_cpu) if ui_cpu is not None else 0.0)
+        self._history_backend_mem.append(float(backend_mem) if backend_mem is not None else 0.0)
+        self._history_ui_mem.append(float(ui_mem) if ui_mem is not None else 0.0)
+        self._update_plots()
+
+        warn_reasons: list[str] = []
+        crit_reasons: list[str] = []
+
+        stale_warn_s = self._thresholds["stale_warn_s"]
+        lag_warn_s = self._thresholds["lag_warn_s"]
+        lag_critical_s = self._thresholds["lag_critical_s"]
+        queue_warn_percent = self._thresholds["queue_warn_percent"]
+        dropped_warn = self._thresholds["dropped_warn"]
+
+        if age >= stale_warn_s:
+            crit_reasons.append(f"metrics stale ({age:.1f}s)")
+        if sample_age >= lag_critical_s:
+            crit_reasons.append(f"sample age {sample_age:.2f}s")
+        elif sample_age >= lag_warn_s:
+            warn_reasons.append(f"sample age {sample_age:.2f}s")
+        if transport_idle >= lag_critical_s:
+            crit_reasons.append(f"transport idle {transport_idle:.2f}s")
+        elif transport_idle >= lag_warn_s:
+            warn_reasons.append(f"transport idle {transport_idle:.2f}s")
+        if queue_percent >= 100.0:
+            crit_reasons.append(f"queue full ({queue_size}/{queue_max})")
+        elif queue_percent >= queue_warn_percent:
+            warn_reasons.append(f"queue {queue_percent:.0f}%")
+        if dropped >= max(0, dropped_warn):
+            # dropped_warn=0 means any run starts in warn immediately; keep it useful by requiring >0 in that case.
+            if dropped_warn == 0 and dropped > 0:
+                warn_reasons.append(f"dropped {dropped}")
+            elif dropped_warn > 0 and dropped >= dropped_warn:
+                warn_reasons.append(f"dropped {dropped}")
+
+        lag_severity = "critical" if sample_age >= lag_critical_s else ("warn" if sample_age >= lag_warn_s else "ok")
+        idle_severity = "critical" if transport_idle >= lag_critical_s else ("warn" if transport_idle >= lag_warn_s else "ok")
+        self._set_metric_severity("lag_s", lag_severity)
+        self._set_metric_severity("sample_age_s", lag_severity)
+        self._set_metric_severity("transport_idle_s", idle_severity)
+        self._set_metric_severity("queue", "critical" if queue_percent >= 100.0 else ("warn" if queue_percent >= queue_warn_percent else "ok"))
+        if dropped_warn == 0:
+            dropped_sev = "warn" if dropped > 0 else "ok"
+        else:
+            dropped_sev = "warn" if dropped >= dropped_warn else "ok"
+        self._set_metric_severity("dropped", dropped_sev)
+
+        if crit_reasons:
+            self._status_value.setText("CRITICAL")
+            self._status_value.setStyleSheet("font-weight: 700; color: #ef476f;")
+            self._status_reason.setText("; ".join(crit_reasons[:3]))
+            self._status_reason.setStyleSheet("font-size: 10px; color: #ef476f;")
+        elif warn_reasons:
+            self._status_value.setText("WARN")
+            self._status_value.setStyleSheet("font-weight: 700; color: #ffd166;")
+            self._status_reason.setText("; ".join(warn_reasons[:3]))
+            self._status_reason.setStyleSheet("font-size: 10px; color: #ffd166;")
+        else:
+            self._status_value.setText("OK")
+            self._status_value.setStyleSheet("font-weight: 700; color: #06d6a0;")
+            self._status_reason.setText("Within configured thresholds")
+            self._status_reason.setStyleSheet("font-size: 10px; color: #9aa0a6;")
+
+    def _update_plots(self) -> None:
+        if not self._history_t:
+            return
+        x = np.asarray(self._history_t, dtype=float)
+        self._curve_lag.setData(x, np.asarray(self._history_lag, dtype=float))
+        self._curve_sample_age.setData(x, np.asarray(self._history_sample_age, dtype=float))
+        self._curve_transport_idle.setData(x, np.asarray(self._history_transport_idle, dtype=float))
+        self._curve_queue.setData(x, np.asarray(self._history_queue, dtype=float))
+        self._curve_drop_rate.setData(x, np.asarray(self._history_drop_rate, dtype=float))
+        self._curve_backend_cpu.setData(x, np.asarray(self._history_backend_cpu, dtype=float))
+        self._curve_ui_cpu.setData(x, np.asarray(self._history_ui_cpu, dtype=float))
+        self._curve_backend_mem.setData(x, np.asarray(self._history_backend_mem, dtype=float))
+        self._curve_ui_mem.setData(x, np.asarray(self._history_ui_mem, dtype=float))
 
 
 class UiApp(QtWidgets.QApplication):
