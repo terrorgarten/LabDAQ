@@ -20,8 +20,28 @@ class ScalePlugin(BaseSignalPlugin):
         output_signal: str - ID for output
     """
 
+    @classmethod
+    def describe(cls) -> Dict[str, Any]:
+        return {
+            "description": "Scale a signal with output = input * scale + offset.",
+            "inputs": [
+                {"label": "Input Signal", "type": "signal"}
+            ],
+            "outputs": [
+                {"label": "Scaled Output", "type": "signal"}
+            ],
+            "params": [
+                {"name": "scale", "type": "float", "default": 1.0, "label": "Scale"},
+                {"name": "offset", "type": "float", "default": 0.0, "label": "Offset"},
+            ],
+        }
+
     def __init__(self, config: Dict[str, Any]) -> None:
         super().__init__(config)
+        if not config.get("inputs"):
+            raise ValueError("scale plugin requires one input signal")
+        if not config.get("outputs"):
+            raise ValueError("scale plugin requires one output signal")
         self._input_signal = config["inputs"][0]
         self._output_signal = config["outputs"][0]["id"]
         self._scale = float(self.params.get("scale", 1.0))
@@ -42,18 +62,14 @@ class ScalePlugin(BaseSignalPlugin):
 
         scaled_values = chunk.values * self._scale + self._offset
 
-        output_chunk = SampleChunk(
-            signal_id=self._output_signal,
-            t0=chunk.t0,
-            dt=chunk.dt,
+        output_chunk = self.create_output_chunk(
             values=scaled_values,
-            mode=chunk.mode,
-            meta={
-                **chunk.meta,
-                "derived_from": chunk.signal_id,
+            source_chunk=chunk,
+            signal_id=self._output_signal,
+            extra_meta={
+                "plugin": "scale",
                 "scale": self._scale,
                 "offset": self._offset,
             },
-            rtt_ms=chunk.rtt_ms,
         )
         return [output_chunk]

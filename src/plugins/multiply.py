@@ -14,17 +14,36 @@ logger = logging.getLogger(__name__)
 
 @register_plugin("multiply")
 class MultiplyPlugin(BaseSignalPlugin):
-    """Multiply two signals together (e.g., V * I = P for power calculation).
+    """Multiply two signals together (e.g., V * I = P for power calculation)."""
 
-    Config params:
-        match_tolerance_s: float - max time delta for pairing (default 0.02)
-    """
+    @classmethod
+    def describe(cls) -> Dict[str, Any]:
+        return {
+            "description": "Multiply two signals together (e.g., V * I = P).",
+            "inputs": [
+                {"label": "Signal A", "type": "signal"},
+                {"label": "Signal B", "type": "signal"},
+            ],
+            "outputs": [
+                {"label": "Product Output", "type": "signal"}
+            ],
+            "params": [
+                {
+                    "name": "match_tolerance_s",
+                    "type": "float",
+                    "default": 0.02,
+                    "label": "Match tolerance (s)",
+                }
+            ],
+        }
 
     def __init__(self, config: Dict[str, Any]) -> None:
         super().__init__(config)
-        self._inputs = config["inputs"]
+        self._inputs = config.get("inputs", [])
         if len(self._inputs) != 2:
             raise ValueError("multiply plugin requires exactly 2 inputs")
+        if not config.get("outputs"):
+            raise ValueError("multiply plugin requires one output signal")
         self._signal_a = self._inputs[0]
         self._signal_b = self._inputs[1]
         self._output_signal = config["outputs"][0]["id"]
@@ -38,6 +57,28 @@ class MultiplyPlugin(BaseSignalPlugin):
     @property
     def output_signals(self) -> List[str]:
         return [self._output_signal]
+
+    def _make_timestamps(self, chunk: SampleChunk) -> np.ndarray:
+        count = chunk.values.size if chunk.values.ndim == 1 else chunk.values.shape[0]
+        if chunk.dt and chunk.dt > 0:
+            return chunk.t0 + np.arange(count, dtype=float) * chunk.dt
+        return np.full(count, chunk.t0, dtype=float)
+
+    def _build_output_chunk(
+        self,
+        source_chunk: SampleChunk,
+        values: np.ndarray,
+    ) -> SampleChunk:
+        return self.create_output_chunk(
+            values=values,
+            source_chunk=source_chunk,
+            signal_id=self._output_signal,
+            extra_meta={
+                "plugin": "multiply",
+                "derived_from": [self._signal_a, self._signal_b],
+                "operation": "multiply",
+            },
+        )
 
     def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
         for sig_id, chunk in inputs.items():
@@ -56,7 +97,6 @@ class MultiplyPlugin(BaseSignalPlugin):
         times_a = self._make_timestamps(chunk_a)
         times_b = self._make_timestamps(chunk_b)
 
-        # OPTIMIZATION: For high-speed data (>100 samples), downsample before matching
         max_match_points = 200
         if times_a.size > max_match_points:
             step_a = max(1, times_a.size // max_match_points)
@@ -72,45 +112,21 @@ class MultiplyPlugin(BaseSignalPlugin):
         else:
             values_b = chunk_b.values
 
-        matched_times = []
         matched_values = []
 
         for i, ta in enumerate(times_a):
             deltas = np.abs(times_b - ta)
             min_idx = int(np.argmin(deltas))
             if deltas[min_idx] <= self._tolerance:
-                matched_times.append(ta)
                 product = float(values_a[i]) * float(values_b[min_idx])
                 matched_values.append(product)
 
-        if not matched_times:
+        if not matched_values:
             return []
 
         output_values = np.array(matched_values, dtype=float)
-        output_times = np.array(matched_times, dtype=float)
-
-        if len(output_times) > 1:
-            dts = np.diff(output_times)
-            dt = float(np.mean(dts)) if np.std(dts) < 0.001 else None
-        else:
-            dt = None
-
-        output_chunk = SampleChunk(
-            signal_id=self._output_signal,
-            t0=output_times[0],
-            dt=dt,
-            values=output_values,
-            mode=ReadMode.SINGLE,
-            meta={
-                "derived_from": [self._signal_a, self._signal_b],
-                "operation": "multiply",
-            },
-            rtt_ms=None,
-        )
+        output_chunk = self._build_output_chunk(chunk_a, output_values)
+        output_chunk.t0 = chunk_a.t0
+        output_chunk.dt = chunk_a.dt
+        output_chunk.mode = ReadMode.SINGLE
         return [output_chunk]
-
-    def _make_timestamps(self, chunk: SampleChunk) -> np.ndarray:
-        count = chunk.values.size if chunk.values.ndim == 1 else chunk.values.shape[0]
-        if chunk.dt and chunk.dt > 0:
-            return chunk.t0 + np.arange(count, dtype=float) * chunk.dt
-        return np.full(count, chunk.t0, dtype=float)
