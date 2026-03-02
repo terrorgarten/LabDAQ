@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 # Global registry mapping plugin type names to plugin classes
 _PLUGIN_REGISTRY: Dict[str, Type["BaseSignalPlugin"]] = {}
+_BUILTINS_LOADED = False
 
 
 def register_plugin(plugin_type: str):
@@ -30,13 +31,27 @@ def register_plugin(plugin_type: str):
     return decorator
 
 
+def _ensure_builtin_plugins() -> None:
+    global _BUILTINS_LOADED
+    if _BUILTINS_LOADED:
+        return
+    try:
+        # Import triggers decorator-based registration.
+        import src.plugins.builtin  # noqa: F401
+    except Exception as exc:
+        logger.error("Failed to load built-in plugins: %s", exc)
+    _BUILTINS_LOADED = True
+
+
 def get_plugin_class(plugin_type: str) -> Type["BaseSignalPlugin"] | None:
     """Retrieve a plugin class by type name."""
+    _ensure_builtin_plugins()
     return _PLUGIN_REGISTRY.get(plugin_type)
 
 
 def list_registered_plugins() -> List[str]:
     """Return list of all registered plugin type names."""
+    _ensure_builtin_plugins()
     return list(_PLUGIN_REGISTRY.keys())
 
 
@@ -44,6 +59,7 @@ def create_plugin_instance(
     plugin_type: str, config: Dict[str, Any]
 ) -> "BaseSignalPlugin":
     """Factory: instantiate a plugin from config."""
+    _ensure_builtin_plugins()
     cls = get_plugin_class(plugin_type)
     if cls is None:
         available = list_registered_plugins()
@@ -51,4 +67,3 @@ def create_plugin_instance(
             f"Unknown plugin type: '{plugin_type}'. Available: {available}"
         )
     return cls(config)
-

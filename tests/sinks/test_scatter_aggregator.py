@@ -17,11 +17,11 @@ def test_aggregator_handles_scatter_data():
         decimator=MinMaxDecimator(),
     )
 
-    # Create scatter data: shape (N, 3) for [timestamp, voltage, current]
+    # Create scatter data: shape (N, 3) for [timestamp, current, voltage]
     scatter_data = np.array([
-        [1.0, 0.5, 0.1],
-        [2.0, 1.0, 0.2],
-        [3.0, 1.5, 0.3],
+        [1.0, 0.1, 0.5],
+        [2.0, 0.2, 1.0],
+        [3.0, 0.3, 1.5],
     ], dtype=float)
 
     batch = SampleBatch(
@@ -70,8 +70,8 @@ def test_aggregator_handles_mixed_time_series_and_scatter():
 
     # Scatter data (2D)
     scatter_data = np.array([
-        [1.0, 0.5, 0.1],
-        [2.0, 1.0, 0.2],
+        [1.0, 0.1, 0.5],
+        [2.0, 0.2, 1.0],
     ], dtype=float)
 
     scatter_batch = SampleBatch(
