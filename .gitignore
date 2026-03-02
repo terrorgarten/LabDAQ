@@ -7,6 +7,8 @@ __pycache__/
 .pytest_cache/
 .tmp/
 .tmp_pytest/
+.tmp_pytest_local/
+pytest_tmp_run_refactor/
 pytest-cache-files-*/
 data/pytest_tmp/
 data/pytest_tmp_run_supervisor/
