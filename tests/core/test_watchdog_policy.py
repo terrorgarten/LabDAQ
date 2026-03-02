@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.core.watchdog_policy import (
     HealthState,
     WatchdogThresholds,

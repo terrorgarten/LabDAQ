@@ -1,6 +1,8 @@
+import datetime
+
 import numpy as np
 from scipy.optimize import brentq
-import datetime
+
 
 def generate_pt100_table():
     # --- Configuration ---

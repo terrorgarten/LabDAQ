@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-
 from src.core.models import ReadMode, SampleChunk
 from src.plugins.scatter import VoltageCurrentScatterPlugin
 

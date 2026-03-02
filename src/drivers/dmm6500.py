@@ -234,12 +234,10 @@ class Dmm6500Driver(BaseReadDevice):
             func = _MEASUREMENT_MODES[friendly_mode]
         else:
             # Reverse lookup for SCPI
-            found = False
             for k, v in _MEASUREMENT_MODES.items():
                 if v == m_type_input:
                     friendly_mode = k
                     func = v
-                    found = True
                     break
 
         measurement_type = friendly_mode

@@ -7,12 +7,16 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from src.core.models import ReadMode, ReadSettings, SampleChunk
-from src.drivers.schema import DeviceGlobalConfigDefinition, DeviceSignalConfigDefinition, DriverParameter, ParameterOption
+from src.drivers.schema import (
+    DeviceGlobalConfigDefinition,
+    DeviceSignalConfigDefinition,
+    DriverParameter,
+    ParameterOption,
+)
 
 from .base import BaseReadDevice
 from .registry import register_driver
 from .session.base import InstrumentSession
-from .session.exceptions import SessionError
 
 logger = logging.getLogger(__name__)
 
