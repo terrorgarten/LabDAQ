@@ -54,6 +54,7 @@ _AUTZERO_OPTIONS = ["ON", "OFF", "ONCE"]
 
 # Conservative upper bound for standard trace buffer
 _MAX_TRACE_POINTS = 27000
+_LOG_RESPONSE_PREVIEW_CHARS = 200
 
 @register_driver("dmm7510")
 class Dmm7510Driver(BaseReadDevice):
@@ -423,5 +424,8 @@ class Dmm7510Driver(BaseReadDevice):
     def _query(self, cmd: str) -> str:
         logger.info("%s ?? %s", self._log_prefix, cmd)
         resp = self.session.query(cmd)
-        logger.info("%s << %s", self._log_prefix, resp)
+        preview = resp.strip()
+        if len(preview) > _LOG_RESPONSE_PREVIEW_CHARS:
+            preview = f"{preview[:_LOG_RESPONSE_PREVIEW_CHARS]}... [len={len(resp)}]"
+        logger.info("%s << %s", self._log_prefix, preview)
         return resp

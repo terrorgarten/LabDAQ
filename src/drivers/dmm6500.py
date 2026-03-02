@@ -51,6 +51,7 @@ _AUTZERO_OPTIONS = ["ON", "OFF", "ONCE"]
 _MAX_TRACE_POINTS = 1000000
 _DEFAULT_BUFFER_MULTIPLIER = 5
 _POWER_LINE_FREQ = 60.0
+_LOG_RESPONSE_PREVIEW_CHARS = 200
 
 
 @register_driver("dmm6500")
@@ -598,5 +599,8 @@ class Dmm6500Driver(BaseReadDevice):
     def _query(self, cmd: str) -> str:
         logger.info("%s ?? %s", self._log_prefix, cmd)
         resp = self.session.query(cmd)
-        logger.info("%s << %s", self._log_prefix, resp)
+        preview = resp.strip()
+        if len(preview) > _LOG_RESPONSE_PREVIEW_CHARS:
+            preview = f"{preview[:_LOG_RESPONSE_PREVIEW_CHARS]}... [len={len(resp)}]"
+        logger.info("%s << %s", self._log_prefix, preview)
         return resp

@@ -151,3 +151,5 @@ def _ensure_default_drivers() -> None:
         from . import demo_complex  # noqa: F401
     if "src.drivers.keysight34970a" not in modules:
         from . import keysight34970a  # noqa: F401
+    if "src.drivers.hp34401a" not in modules:
+        from . import hp34401a  # noqa: F401
