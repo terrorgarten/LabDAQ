@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import time
+from pathlib import Path
+from typing import Any
+
+import pyvisa
+
+from src.core.acquisition.orchestrator import AcquisitionOrchestrator
+from src.core.bus.local_bus import LocalBus
+from src.core.config.loader import load_system_config
+from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
+
+logger = logging.getLogger(__name__)
+
+
+def check_ni_visa_available() -> tuple[bool, str]:
+    """Best-effort NI-VISA preflight for Windows deployments.
+
+    By default, this performs a fast library-load check only.
+    Set ``LABDAQ_VISA_PREFLIGHT_STRICT=1`` to also execute
+    ``list_resources()`` (slower on some setups).
+    """
+    strict = os.getenv("LABDAQ_VISA_PREFLIGHT_STRICT", "0").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    started = time.perf_counter()
+    try:
+        rm = pyvisa.ResourceManager()
+        try:
+            if strict:
+                rm.list_resources()
+        finally:
+            try:
+                rm.close()
+            except Exception:
+                pass
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        mode = "strict" if strict else "fast"
+        return True, f"ok:{mode}:{elapsed_ms:.1f}ms"
+    except Exception as exc:
+        return False, f"NI-VISA preflight failed: {exc}"
+
+
+def _emit_heartbeat(heartbeat_queue: Any | None, payload: dict[str, Any]) -> int:
+    """Best-effort latest-only heartbeat delivery.
+
+    Never blocks acquisition loop. Returns number of dropped queued heartbeat
+    messages during this emission.
+    """
+    if heartbeat_queue is None:
+        return 0
+    dropped = 0
+    while True:
+        try:
+            heartbeat_queue.put_nowait(payload)
+            return dropped
+        except queue.Full:
+            try:
+                heartbeat_queue.get_nowait()
+                dropped += 1
+            except queue.Empty:
+                return dropped
+        except Exception:
+            return dropped
+
+
+def run_acquisition_service(
+    *,
+    config_path: str,
+    stop_event: Any,
+    run_context_fields: dict[str, Any],
+    heartbeat_queue: Any | None = None,
+    heartbeat_interval_s: float = 1.0,
+) -> None:
+    """Process entrypoint for acquisition owned by supervisor."""
+    set_runtime_log_context(**run_context_fields)
+    logger.info("Acquisition service starting with config: %s", config_path)
+
+    bus = LocalBus()
+    orchestrator = None
+    started_monotonic = time.monotonic()
+    last_heartbeat_monotonic = 0.0
+    heartbeat_drop_count = 0
+    try:
+        cfg = load_system_config(Path(config_path))
+        orchestrator = AcquisitionOrchestrator(cfg, bus)
+        orchestrator.start()
+        logger.info("Acquisition service started")
+
+        while not stop_event.is_set():
+            now_monotonic = time.monotonic()
+            if now_monotonic - last_heartbeat_monotonic >= max(0.2, heartbeat_interval_s):
+                bus_stats = bus.stats()
+                heartbeat_payload = {
+                    "kind": "acq_heartbeat",
+                    "timestamp_s": time.time(),
+                    "uptime_s": max(0.0, now_monotonic - started_monotonic),
+                    "run_id": run_context_fields.get("run_id"),
+                    "session_id": run_context_fields.get("session_id"),
+                    "restart_attempt": run_context_fields.get("restart_attempt"),
+                    "progress_counter": int(bus_stats.published),
+                    "bus_published": int(bus_stats.published),
+                    "bus_enqueued": int(bus_stats.enqueued),
+                    "bus_dropped": int(bus_stats.dropped),
+                    "bus_subscribers": int(bus_stats.subscriber_count),
+                    "heartbeat_drop_count": int(heartbeat_drop_count),
+                }
+                heartbeat_drop_count += _emit_heartbeat(heartbeat_queue, heartbeat_payload)
+                last_heartbeat_monotonic = now_monotonic
+            time.sleep(0.2)
+    except Exception:
+        logger.exception("Acquisition service failed")
+        raise
+    finally:
+        try:
+            if orchestrator is not None:
+                orchestrator.stop()
+        except Exception:
+            logger.exception("Failed stopping acquisition orchestrator")
+        try:
+            bus.close()
+        except Exception:
+            logger.exception("Failed closing local bus")
+        clear_runtime_log_context()
+        logger.info("Acquisition service stopped")

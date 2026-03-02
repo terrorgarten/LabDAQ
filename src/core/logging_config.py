@@ -5,6 +5,7 @@ import logging
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 
 class ColoredFormatter(logging.Formatter):
@@ -24,6 +25,7 @@ class ColoredFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         """Format the log record with colors."""
+        self._ensure_context_fields(record)
         original_levelname = record.levelname
 
         if record.levelname in self.COLORS:
@@ -34,6 +36,79 @@ class ColoredFormatter(logging.Formatter):
         record.levelname = original_levelname
 
         return result
+
+    @staticmethod
+    def _ensure_context_fields(record: logging.LogRecord) -> None:
+        if not hasattr(record, "run_id"):
+            record.run_id = "-"  # type: ignore[attr-defined]
+        if not hasattr(record, "session_id"):
+            record.session_id = "-"  # type: ignore[attr-defined]
+        if not hasattr(record, "restart_attempt"):
+            record.restart_attempt = "-"  # type: ignore[attr-defined]
+
+
+class ContextAwareFormatter(logging.Formatter):
+    """Formatter variant that tolerates missing runtime context fields."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if not hasattr(record, "run_id"):
+            record.run_id = "-"  # type: ignore[attr-defined]
+        if not hasattr(record, "session_id"):
+            record.session_id = "-"  # type: ignore[attr-defined]
+        if not hasattr(record, "restart_attempt"):
+            record.restart_attempt = "-"  # type: ignore[attr-defined]
+        return super().format(record)
+
+
+class RuntimeContextFilter(logging.Filter):
+    """Inject runtime identifiers into every log record."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._context: dict[str, Any] = {
+            "run_id": "-",
+            "session_id": "-",
+            "restart_attempt": "-",
+        }
+
+    def update(self, **kwargs: Any) -> None:
+        for key in ("run_id", "session_id", "restart_attempt"):
+            if key in kwargs and kwargs[key] is not None:
+                self._context[key] = kwargs[key]
+
+    def clear(self) -> None:
+        self._context = {
+            "run_id": "-",
+            "session_id": "-",
+            "restart_attempt": "-",
+        }
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        for key, value in self._context.items():
+            setattr(record, key, value)
+        return True
+
+
+_runtime_context_filter = RuntimeContextFilter()
+
+
+def set_runtime_log_context(
+    *,
+    run_id: str | None = None,
+    session_id: str | None = None,
+    restart_attempt: int | None = None,
+) -> None:
+    """Update contextual identifiers included in all log records."""
+    _runtime_context_filter.update(
+        run_id=run_id,
+        session_id=session_id,
+        restart_attempt=restart_attempt,
+    )
+
+
+def clear_runtime_log_context() -> None:
+    """Clear contextual identifiers from logs."""
+    _runtime_context_filter.clear()
 
 
 def get_log_directory() -> Path:
@@ -70,8 +145,8 @@ def setup_file_logging(level: int = logging.DEBUG) -> Path:
     log_file = log_dir / f"labdaq_{timestamp}.log"
 
     # Create a plain text formatter for file (no ANSI colors)
-    file_formatter = logging.Formatter(
-        fmt='%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s: %(message)s',
+    file_formatter = ContextAwareFormatter(
+        fmt='%(asctime)s.%(msecs)03d [%(levelname)s] [run=%(run_id)s sess=%(session_id)s att=%(restart_attempt)s] %(name)s: %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
 
@@ -114,7 +189,7 @@ def setup_colored_logging(level: int = logging.DEBUG, enable_file_logging: bool 
             pass
 
     formatter = ColoredFormatter(
-        fmt='%(asctime)s.%(msecs)03d [%(levelname)s] %(name)s: %(message)s',
+        fmt='%(asctime)s.%(msecs)03d [%(levelname)s] [run=%(run_id)s sess=%(session_id)s att=%(restart_attempt)s] %(name)s: %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
 
@@ -127,6 +202,8 @@ def setup_colored_logging(level: int = logging.DEBUG, enable_file_logging: bool 
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
     root_logger.addHandler(console_handler)
+    if _runtime_context_filter not in root_logger.filters:
+        root_logger.addFilter(_runtime_context_filter)
 
     log_file = None
     if enable_file_logging:

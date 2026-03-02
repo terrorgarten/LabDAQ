@@ -8,8 +8,10 @@ from typing import Optional
 from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.bus.local_bus import LocalBus
 from src.core.config.loader import load_system_config
+from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.models import SampleBatch
 from src.core.monitor import PerformanceMonitor
+from src.core.runtime_context import RunContext
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,15 @@ def run_bench(
         out_dir: Directory for output CSV files (default: data/benchmarks)
         enable_tracemalloc: Enable Python memory profiling
     """
+
+    run_context = RunContext.create(prefix="bench")
+    set_runtime_log_context(**run_context.as_log_fields())
+    logger.info(
+        "Benchmark runtime context initialized (run_id=%s session_id=%s restart_attempt=%s)",
+        run_context.run_id,
+        run_context.session_id,
+        run_context.restart_attempt,
+    )
 
     if out_dir is None:
         out_dir = Path("data/benchmarks")
@@ -94,4 +105,5 @@ def run_bench(
             bus.close()
 
         monitor.stop()
+        clear_runtime_log_context()
         logger.info("Benchmark stopped")

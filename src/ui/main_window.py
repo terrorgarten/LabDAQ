@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+import os
 import sys
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -11,20 +11,32 @@ from typing import Optional
 
 import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
-from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
-from src.core.bus.local_bus import LocalBus
-from src.core.config.loader import load_system_config
+from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
+from src.services.protocol import (
+    SupervisorClientError,
+    build_labdaq_command,
+    ensure_supervisor_running,
+    send_supervisor_command,
+)
 from src.ui.config_editor import ConfigEditorWidget
 from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.6.1"
+VERSION = "v0.7.3"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
 DESCRIPTION = "Data acquisition system for EP Magnet R&D team at CERN"
+MAX_UI_LOG_LINES = 5000
+MAX_UI_LOG_MESSAGE_CHARS = 400
+UI_SUPERVISOR_CALL_TIMEOUT_S = 0.15
+UI_SUPERVISOR_BACKOFF_BASE_S = 2.0
+UI_SUPERVISOR_BACKOFF_MAX_S = 15.0
+UI_START_RUN_TIMEOUT_S = 20.0
+UI_START_RECONCILE_TIMEOUT_S = 12.0
+UI_START_RECONCILE_POLL_S = 0.3
 
 
 class LogHandler(logging.Handler):
@@ -36,53 +48,6 @@ class LogHandler(logging.Handler):
     def emit(self, record):
         msg = self.format(record)
         self.signal.emit(msg)
-
-
-class AcquisitionThread(QtCore.QThread):
-    """Thread for running the acquisition orchestrator."""
-    finished_signal = QtCore.pyqtSignal(str)
-    error_signal = QtCore.pyqtSignal(str)
-
-    def __init__(self, config_path: Path):
-        super().__init__()
-        self.config_path = config_path
-        self.orchestrator: Optional[AcquisitionOrchestrator] = None
-        self.bus: Optional[LocalBus] = None
-        self._stop_event = threading.Event()
-
-    def run(self):
-        try:
-            cfg = load_system_config(self.config_path)
-            self.bus = LocalBus()
-            self.orchestrator = AcquisitionOrchestrator(cfg, self.bus)
-
-            self.orchestrator.start()
-
-            # Keep thread alive until stopped
-            while not self._stop_event.is_set():
-                time.sleep(0.1)
-
-        except Exception as e:
-            logger.exception("Acquisition error")
-            self.error_signal.emit(str(e))
-        finally:
-            self.stop_acquisition()
-            self.finished_signal.emit("Acquisition stopped")
-
-    def stop(self):
-        self._stop_event.set()
-
-    def stop_acquisition(self):
-        if self.orchestrator:
-            try:
-                self.orchestrator.stop()
-            except Exception as e:
-                logger.error(f"Error stopping orchestrator: {e}")
-        if self.bus:
-            try:
-                self.bus.close()
-            except Exception as e:
-                logger.error(f"Error closing bus: {e}")
 
 
 class DeviceScanThread(QtCore.QThread):
@@ -144,12 +109,25 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(1200, 800)
 
         self.scanner = DeviceScanner()
-        self.acquisition_thread: Optional[AcquisitionThread] = None
         self.scan_thread: Optional[DeviceScanThread] = None
         self.current_config: dict = {"devices": [], "signals": []}
 
         self.config_dirty = False
         self.current_config_path: Optional[Path] = None
+        self._active_run_context: Optional[dict] = None
+        self._acquisition_active = False
+        self._last_lease_warning_s = 0.0
+        self._status_probe_backoff_s = 0.0
+        self._next_status_probe_s = 0.0
+
+        self._lease_timer = QtCore.QTimer(self)
+        self._lease_timer.setInterval(1000)
+        self._lease_timer.timeout.connect(self._send_ui_lease)
+
+        self._status_timer = QtCore.QTimer(self)
+        self._status_timer.setInterval(1500)
+        self._status_timer.timeout.connect(self._poll_supervisor_status)
+        self._status_timer.start()
 
         self._setup_ui()
         self._setup_logging()
@@ -214,16 +192,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_stop.setCursor(QtCore.Qt.PointingHandCursor)  # Hand cursor on hover
         self.btn_stop.setStyle(self.btn_stop.style())  # Force style update
 
-        self.btn_show_plots = QtWidgets.QPushButton("Show Plot Window")
-        self.btn_show_plots.clicked.connect(self._show_plot_window)
-        self.btn_show_plots.setProperty("class", "primary")
-        self.btn_show_plots.setMinimumHeight(40)
-        self.btn_show_plots.setEnabled(False)  # Disabled until acquisition starts
-        self.btn_show_plots.setStyle(self.btn_show_plots.style())  # Force style update
-
         control_layout.addWidget(self.btn_start)
         control_layout.addWidget(self.btn_stop)
-        control_layout.addWidget(self.btn_show_plots)
         control_group.setLayout(control_layout)
         layout.addWidget(control_group)
 
@@ -252,6 +222,8 @@ class MainWindow(QtWidgets.QMainWindow):
         log_layout.setContentsMargins(8, 8, 8, 8)
         self.log_view = QtWidgets.QTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setUndoRedoEnabled(False)
+        self.log_view.document().setMaximumBlockCount(MAX_UI_LOG_LINES)
         self.log_view.setMinimumHeight(200)
         log_layout.addWidget(self.log_view)
         log_group.setLayout(log_layout)
@@ -300,13 +272,178 @@ class MainWindow(QtWidgets.QMainWindow):
         self.log_signal.connect(self.append_log)
 
     def append_log(self, msg):
+        if len(msg) > MAX_UI_LOG_MESSAGE_CHARS:
+            msg = f"{msg[:MAX_UI_LOG_MESSAGE_CHARS]} ... [truncated]"
         self.log_view.append(msg)
         # Auto-scroll to bottom to show latest logs
         scrollbar = self.log_view.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
+    def _ensure_supervisor(self) -> bool:
+        try:
+            ensure_supervisor_running()
+            return True
+        except SupervisorClientError as exc:
+            QtWidgets.QMessageBox.critical(self, "Supervisor Error", str(exc))
+            logger.error("Failed to ensure supervisor: %s", exc)
+            return False
+
+    def _supervisor_command(
+        self,
+        command: str,
+        *,
+        payload: dict | None = None,
+        timeout_s: float = 4.0,
+        ensure_running: bool = True,
+        quiet: bool = False,
+    ) -> dict | None:
+        if ensure_running:
+            if not self._ensure_supervisor():
+                return None
+        effective_timeout = timeout_s
+        if quiet and not ensure_running:
+            effective_timeout = min(timeout_s, UI_SUPERVISOR_CALL_TIMEOUT_S)
+        try:
+            return send_supervisor_command(
+                command,
+                payload=payload,
+                timeout_s=effective_timeout,
+            )
+        except SupervisorClientError as exc:
+            if not quiet:
+                logger.error("Supervisor command '%s' failed: %s", command, exc)
+            return None
+
+    def _wait_for_running_status(self, timeout_s: float) -> dict | None:
+        deadline = time.time() + max(0.0, float(timeout_s))
+        while time.time() < deadline:
+            response = self._supervisor_command(
+                "status",
+                timeout_s=max(0.5, UI_SUPERVISOR_CALL_TIMEOUT_S),
+                ensure_running=False,
+                quiet=True,
+            )
+            if response and response.get("ok"):
+                status = response.get("status", {})
+                if isinstance(status, dict):
+                    is_running = bool(
+                        status.get("acq_alive") and status.get("acq_state") == "running"
+                    )
+                    if is_running:
+                        return status
+            QtWidgets.QApplication.processEvents()
+            time.sleep(UI_START_RECONCILE_POLL_S)
+        return None
+
+    def _is_acquisition_running(self) -> bool:
+        response = self._supervisor_command(
+            "status",
+            timeout_s=0.25,
+            ensure_running=False,
+            quiet=True,
+        )
+        if not response or not response.get("ok"):
+            return self._acquisition_active
+        status = response.get("status", {})
+        return bool(status.get("acq_alive") and status.get("acq_state") == "running")
+
+    def _send_ui_lease(self) -> None:
+        if not self._acquisition_active:
+            return
+        response = self._supervisor_command(
+            "ui_lease",
+            payload={"ui_pid": os.getpid()},
+            timeout_s=UI_SUPERVISOR_CALL_TIMEOUT_S,
+            ensure_running=False,
+            quiet=True,
+        )
+        if response and response.get("ok"):
+            self._last_lease_warning_s = 0.0
+            return
+        now_s = time.time()
+        if now_s - self._last_lease_warning_s >= 10.0:
+            logger.warning("UI lease heartbeat not acknowledged by supervisor")
+            self._last_lease_warning_s = now_s
+
+    def _apply_runtime_context_from_status(self, status: dict) -> None:
+        run_id = status.get("run_id")
+        session_id = status.get("session_id")
+        restart_attempt_raw = status.get("restart_attempt")
+        try:
+            restart_attempt = int(restart_attempt_raw)
+        except (TypeError, ValueError):
+            restart_attempt = None
+
+        if not run_id or not session_id or restart_attempt is None:
+            clear_runtime_log_context()
+            self._active_run_context = None
+            return
+
+        set_runtime_log_context(
+            run_id=str(run_id),
+            session_id=str(session_id),
+            restart_attempt=restart_attempt,
+        )
+        self._active_run_context = {
+            "run_id": str(run_id),
+            "session_id": str(session_id),
+            "restart_attempt": restart_attempt,
+        }
+
+    def _poll_supervisor_status(self) -> None:
+        now_s = time.time()
+        if (not self._acquisition_active) and now_s < self._next_status_probe_s:
+            return
+
+        response = self._supervisor_command(
+            "status",
+            timeout_s=UI_SUPERVISOR_CALL_TIMEOUT_S,
+            ensure_running=False,
+            quiet=True,
+        )
+        if not response or not response.get("ok"):
+            if not self._acquisition_active:
+                if self._status_probe_backoff_s <= 0.0:
+                    self._status_probe_backoff_s = UI_SUPERVISOR_BACKOFF_BASE_S
+                else:
+                    self._status_probe_backoff_s = min(
+                        UI_SUPERVISOR_BACKOFF_MAX_S,
+                        self._status_probe_backoff_s * 2.0,
+                    )
+                self._next_status_probe_s = now_s + self._status_probe_backoff_s
+            return
+
+        self._status_probe_backoff_s = 0.0
+        self._next_status_probe_s = 0.0
+        status = response.get("status", {})
+        acq_running = bool(status.get("acq_alive") and status.get("acq_state") == "running")
+        self._acquisition_active = acq_running
+        self.btn_start.setEnabled(not acq_running and bool(self.config_editor.devices) and bool(self.config_editor.signals))
+        self.btn_stop.setEnabled(acq_running)
+
+        if acq_running:
+            if self._active_run_context is None:
+                self._apply_runtime_context_from_status(status)
+            if not self._lease_timer.isActive():
+                self._lease_timer.start()
+        else:
+            if self._lease_timer.isActive():
+                self._lease_timer.stop()
+            if self._active_run_context is not None:
+                clear_runtime_log_context()
+                self._active_run_context = None
+
+    def _write_run_snapshot(self, config_dict: dict) -> Path:
+        run_dir = Path("data") / "run_configs"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = run_dir / f"run_snapshot_{stamp}.yaml"
+        with open(path, "w", encoding="utf-8") as fh:
+            yaml.dump(config_dict, fh, sort_keys=False)
+        return path
+
     def scan_devices(self):
-        if self.acquisition_thread and self.acquisition_thread.isRunning():
+        if self._acquisition_active:
             QtWidgets.QMessageBox.warning(self, "Busy", "Please stop acquisition before scanning for devices.")
             return
 
@@ -359,7 +496,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Check runnable state and update Start button
         has_devices = bool(self.config_editor.devices)
         has_signals = bool(self.config_editor.signals)
-        can_run = has_devices and has_signals
+        can_run = has_devices and has_signals and not self._acquisition_active
 
         self.btn_start.setEnabled(can_run)
         if not can_run:
@@ -371,13 +508,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.btn_start.setToolTip("Start data acquisition")
 
     def closeEvent(self, event):
-        # Ensure acquisition is stopped to release resources
-        if self.acquisition_thread and self.acquisition_thread.isRunning():
-            logger.info("Stopping acquisition on exit...")
-            self.stop_acquisition()
-            if not self.acquisition_thread.wait(3000): # Wait up to 3s
-                 logger.warning("Acquisition thread did not stop in time, forcing exit")
-
         if self.config_dirty:
             reply = QtWidgets.QMessageBox.question(
                 self,
@@ -388,16 +518,43 @@ class MainWindow(QtWidgets.QMainWindow):
             )
 
             if reply == QtWidgets.QMessageBox.Save:
-                if self._save_on_exit():
-                    event.accept()
-                else:
+                if not self._save_on_exit():
                     event.ignore()
-            elif reply == QtWidgets.QMessageBox.Discard:
-                event.accept()
-            else:
+                    return
+            elif reply == QtWidgets.QMessageBox.Cancel:
                 event.ignore()
-        else:
-            event.accept()
+                return
+
+        if self._is_acquisition_running():
+            reply = QtWidgets.QMessageBox.question(
+                self,
+                "Acquisition Running",
+                "Acquisition is running. Closing Main UI will stop acquisition.\nDo you want to stop and exit?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No,
+            )
+            if reply != QtWidgets.QMessageBox.Yes:
+                event.ignore()
+                return
+
+            logger.info("Stopping acquisition due to intentional UI close")
+            self.stop_acquisition(reason="ui_intentional_close")
+
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                QtWidgets.QApplication.processEvents()
+                if not self._is_acquisition_running():
+                    break
+                time.sleep(0.1)
+            if self._is_acquisition_running():
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Stop Pending",
+                    "Acquisition did not confirm stop yet. Try again in a few seconds.",
+                )
+                event.ignore()
+                return
+        event.accept()
 
     def _save_on_exit(self) -> bool:
         """
@@ -464,131 +621,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 return False
         return False
 
-    def _show_plot_window(self):
-        """Show/spawn all configured plot group windows."""
-        # Check if acquisition is running
-        if not self.acquisition_thread or not self.acquisition_thread.isRunning():
-            QtWidgets.QMessageBox.information(
-                self,
-                "Info",
-                "Acquisition is not running. Start acquisition first."
-            )
-            return
-
-        orch = self.acquisition_thread.orchestrator
-        if not orch:
-            logger.error("Orchestrator not available")
-            return
-
-        # Find all PyQtGraphSink instances
-        ui_sinks = []
-        for sink in orch._sinks:
-            if sink.__class__.__name__ == "PyQtGraphSink":
-                ui_sinks.append(sink)
-
-        if not ui_sinks:
-            QtWidgets.QMessageBox.warning(
-                self,
-                "Warning",
-                "UI Sink is not enabled in configuration.\n"
-                "Please configure plot groups in the Configurator."
-            )
-            return
-
-        # Check status of all UI windows
-        running_windows = []
-        dead_windows = []
-
-        for sink in ui_sinks:
-            window_title = getattr(sink, '_window_title', 'Unknown')
-            group_id = getattr(sink, '_group_id', 'unknown')
-
-            # Check if UI process is alive
-            if (hasattr(sink, '_ui_service') and
-                sink._ui_service and
-                hasattr(sink._ui_service, 'process') and
-                sink._ui_service.process and
-                sink._ui_service.process.is_alive()):
-                running_windows.append(window_title)
-            else:
-                dead_windows.append((sink, window_title, group_id))
-
-        # If all windows are running, notify user
-        if not dead_windows:
-            QtWidgets.QMessageBox.information(
-                self,
-                "Info",
-                f"All {len(ui_sinks)} plot window(s) are already running:\n" +
-                "\n".join(f"  • {w}" for w in running_windows)
-            )
-            return
-
-        # Respawn dead windows
-        bus = self.acquisition_thread.bus
-        if not bus:
-            logger.error("Bus not available")
-            return
-
-        respawned = []
-        failed = []
-
-        for sink, window_title, group_id in dead_windows:
-            try:
-                logger.info(f"Respawning plot window: {window_title} (group: {group_id})")
-
-                # Detach and reattach to respawn the process
-                sink.detach()
-                sink.attach(bus)
-
-                # Verify it started
-                if (hasattr(sink, '_ui_service') and
-                    sink._ui_service and
-                    hasattr(sink._ui_service, 'process') and
-                    sink._ui_service.process and
-                    sink._ui_service.process.is_alive()):
-                    respawned.append(window_title)
-                else:
-                    failed.append(window_title)
-
-            except Exception as e:
-                logger.error(f"Failed to respawn {window_title}: {e}")
-                failed.append(window_title)
-
-        # Show result to user
-        if respawned and not failed:
-            QtWidgets.QMessageBox.information(
-                self,
-                "Success",
-                f"Spawned {len(respawned)} plot window(s):\n" +
-                "\n".join(f"  • {w}" for w in respawned)
-            )
-        elif respawned and failed:
-            QtWidgets.QMessageBox.warning(
-                self,
-                "Partial Success",
-                f"Spawned {len(respawned)} window(s):\n" +
-                "\n".join(f"  • {w}" for w in respawned) +
-                f"\n\nFailed to spawn {len(failed)} window(s):\n" +
-                "\n".join(f"  • {w}" for w in failed)
-            )
-        else:
-            QtWidgets.QMessageBox.critical(
-                self,
-                "Error",
-                f"Failed to spawn {len(failed)} plot window(s):\n" +
-                "\n".join(f"  • {w}" for w in failed)
-            )
 
     def start_acquisition(self):
-        # Save current config to temp file
-        temp_config = Path("temp_run_config.yaml")
-
-        # Update UI config based on checkbox
         try:
-            # Always get fresh config from editor
             config_dict = self.config_editor.get_full_config()
-
-            # Validation: Ensure devices and signals exist
             if not config_dict.get("devices"):
                 QtWidgets.QMessageBox.warning(self, "Config Error", "No devices configured. Please add a device.")
                 return
@@ -600,49 +636,82 @@ class MainWindow(QtWidgets.QMainWindow):
                 config_dict["ui"] = {}
             config_dict["ui"]["enabled"] = True
 
-            # Ensure we are not carrying over stale state
-            # The config_editor.get_full_config() returns the current state of the lists
-            # so if items were removed from self.signals, they should be gone.
-
-            with open(temp_config, 'w') as f:
-                yaml.dump(config_dict, f, sort_keys=False)
-
-            logger.info(f"Saved temporary config to {temp_config.absolute()}")
-
+            snapshot_path = self._write_run_snapshot(config_dict)
+            logger.info("Saved run config snapshot to %s", snapshot_path)
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Config Error", f"Invalid configuration: {e}")
             return
 
-        self.acquisition_thread = AcquisitionThread(temp_config)
-        self.acquisition_thread.finished_signal.connect(self.on_acquisition_finished)
-        self.acquisition_thread.error_signal.connect(self.on_acquisition_error)
+        if not self._ensure_supervisor():
+            return
 
-        self.acquisition_thread.start()
+        self.btn_start.setEnabled(False)
+        self.status_bar.showMessage("Starting acquisition...")
+
+        response = self._supervisor_command(
+            "start_run",
+            payload={
+                "config_path": str(snapshot_path),
+                "ui_pid": os.getpid(),
+                "ui_command": build_labdaq_command("gui"),
+            },
+            timeout_s=UI_START_RUN_TIMEOUT_S,
+            ensure_running=False,
+        )
+        if not response or not response.get("ok"):
+            status = self._wait_for_running_status(UI_START_RECONCILE_TIMEOUT_S)
+            if isinstance(status, dict):
+                logger.warning(
+                    "start_run acknowledgement missing, but acquisition is running; reconciling UI state"
+                )
+                self._apply_runtime_context_from_status(status)
+                self._acquisition_active = True
+                self.btn_start.setEnabled(False)
+                self.btn_stop.setEnabled(True)
+                self.status_bar.showMessage("Acquisition running...")
+                if not self._lease_timer.isActive():
+                    self._lease_timer.start()
+                return
+
+            error = response.get("error") if isinstance(response, dict) else "supervisor_unreachable"
+            QtWidgets.QMessageBox.critical(
+                self,
+                "Acquisition Error",
+                f"Failed to start acquisition: {error}",
+            )
+            clear_runtime_log_context()
+            self._active_run_context = None
+            self.btn_start.setEnabled(bool(self.config_editor.devices) and bool(self.config_editor.signals))
+            self.btn_stop.setEnabled(False)
+            self.status_bar.showMessage("Failed to start acquisition")
+            return
+
+        status = response.get("status", {})
+        if isinstance(status, dict):
+            self._apply_runtime_context_from_status(status)
+
+        self._acquisition_active = True
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
-        self.btn_show_plots.setEnabled(True)  # Enable plot window button
         self.status_bar.showMessage("Acquisition running...")
+        if not self._lease_timer.isActive():
+            self._lease_timer.start()
 
-    def stop_acquisition(self):
-        if self.acquisition_thread:
-            self.acquisition_thread.stop()
+    def stop_acquisition(self, *, reason: str = "ui_stop") -> None:
+        response = self._supervisor_command(
+            "stop_run",
+            payload={"reason": reason},
+            timeout_s=5.0,
+        )
+        if response and response.get("ok"):
+            self._acquisition_active = False
             self.btn_stop.setEnabled(False)
-            self.btn_show_plots.setEnabled(False)  # Disable plot window button
-            self.status_bar.showMessage("Stopping...")
-
-    def on_acquisition_finished(self, msg):
-        self.btn_start.setEnabled(True)
-        self.btn_stop.setEnabled(False)
-        self.btn_show_plots.setEnabled(False)  # Disable plot window button
-        self.status_bar.showMessage(msg)
-        logger.info(msg)
-
-    def on_acquisition_error(self, msg):
-        self.btn_start.setEnabled(True)
-        self.btn_stop.setEnabled(False)
-        self.btn_show_plots.setEnabled(False)  # Disable plot window button
-        self.status_bar.showMessage(f"Error: {msg}")
-        QtWidgets.QMessageBox.critical(self, "Acquisition Error", msg)
+            self.btn_start.setEnabled(bool(self.config_editor.devices) and bool(self.config_editor.signals))
+            self.status_bar.showMessage("Acquisition stopped")
+        else:
+            self.status_bar.showMessage("Stop request sent; waiting for supervisor...")
+        clear_runtime_log_context()
+        self._active_run_context = None
 
     def spawn_tool(self, tool_name):
         QtWidgets.QMessageBox.information(self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)")

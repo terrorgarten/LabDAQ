@@ -1,0 +1,788 @@
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import multiprocessing as mp
+import os
+import queue
+import socketserver
+import subprocess
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from src.core.runtime_context import RunContext
+from src.core.watchdog_policy import WatchdogThresholds, evaluate_health
+from src.services.acquisition_service import check_ni_visa_available, run_acquisition_service
+from src.services.protocol import CONTROL_HOST, CONTROL_PORT, build_labdaq_command
+
+logger = logging.getLogger(__name__)
+
+
+def _read_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning("Invalid %s=%r; using default %.3f", name, raw, default)
+        return default
+    if value <= 0:
+        logger.warning("Non-positive %s=%.3f; using default %.3f", name, value, default)
+        return default
+    return value
+
+
+UI_LEASE_TIMEOUT_S = 15.0
+ACQ_RESTART_MAX = 5
+ACQ_RESTART_WINDOW_S = 600.0
+UI_RESTART_MAX = 10
+UI_RESTART_WINDOW_S = 300.0
+RESTART_BACKOFF_CAP_S = 60.0
+HEARTBEAT_TIMEOUT_S = 10.0
+PROGRESS_TIMEOUT_S = 20.0
+ACQ_STARTUP_HEARTBEAT_GRACE_S = _read_positive_float_env(
+    "LABDAQ_ACQ_STARTUP_HEARTBEAT_GRACE_S",
+    90.0,
+)
+METRICS_SAMPLING_INTERVAL_S = 1.0
+
+try:
+    import psutil  # type: ignore
+except Exception:  # pragma: no cover - optional at runtime
+    psutil = None  # type: ignore[assignment]
+
+
+@dataclass
+class RestartBudget:
+    max_attempts: int
+    window_s: float
+    attempts: deque[float]
+
+    @classmethod
+    def create(cls, max_attempts: int, window_s: float) -> "RestartBudget":
+        return cls(max_attempts=max_attempts, window_s=window_s, attempts=deque())
+
+    def can_attempt(self, now_s: float) -> bool:
+        self._prune(now_s)
+        return len(self.attempts) < self.max_attempts
+
+    def record(self, now_s: float) -> None:
+        self._prune(now_s)
+        self.attempts.append(now_s)
+
+    def _prune(self, now_s: float) -> None:
+        cutoff = now_s - self.window_s
+        while self.attempts and self.attempts[0] < cutoff:
+            self.attempts.popleft()
+
+
+class RunMetricsCsvWriter:
+    def __init__(self, *, run_id: str, base_dir: Path | None = None) -> None:
+        self.run_id = run_id
+        root = base_dir or (Path("data") / "metrics")
+        root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        self.path = root / f"{stamp}_{run_id}_supervisor_metrics.csv"
+        self._fh = open(self.path, "w", newline="", encoding="utf-8")
+        self._writer = csv.DictWriter(
+            self._fh,
+            fieldnames=[
+                "timestamp_utc",
+                "run_id",
+                "restart_attempt",
+                "acq_state",
+                "acq_alive",
+                "acq_pid",
+                "acq_failure_reason",
+                "acq_watchdog_heartbeat_age_s",
+                "acq_watchdog_progress_age_s",
+                "acq_bus_published",
+                "acq_bus_enqueued",
+                "acq_bus_dropped",
+                "acq_bus_subscribers",
+                "supervisor_cpu_pct",
+                "supervisor_rss_mb",
+                "acq_cpu_pct",
+                "acq_rss_mb",
+                "ui_cpu_pct",
+                "ui_rss_mb",
+                "ui_state",
+                "ui_pid",
+            ],
+        )
+        self._writer.writeheader()
+        self._fh.flush()
+
+    def write_row(self, row: dict[str, Any]) -> None:
+        self._writer.writerow(row)
+        self._fh.flush()
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+
+
+class SupervisorRuntime:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._shutdown = threading.Event()
+        self._watchdog_thresholds = WatchdogThresholds(
+            heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S,
+            progress_timeout_s=PROGRESS_TIMEOUT_S,
+        )
+
+        self._run_context: RunContext | None = None
+        self._run_started_at: float | None = None
+        self._config_path: str | None = None
+
+        self._acq_process: mp.Process | None = None
+        self._acq_stop_event: mp.Event | None = None
+        self._acq_heartbeat_queue: Any | None = None
+        self._acq_state = "idle"
+        self._acq_failure_reason: str | None = None
+        self._acq_restart_budget = RestartBudget.create(ACQ_RESTART_MAX, ACQ_RESTART_WINDOW_S)
+        self._acq_consecutive_restart_failures = 0
+        self._acq_next_restart_allowed_s = 0.0
+        self._acq_last_heartbeat: dict[str, Any] | None = None
+        self._acq_last_heartbeat_s: float | None = None
+        self._acq_last_progress_s: float | None = None
+        self._acq_last_progress_value: int | None = None
+        self._acq_watchdog_armed = False
+        self._acq_launch_started_s: float | None = None
+
+        self._ui_pid: int | None = None
+        self._ui_command: list[str] = build_labdaq_command("gui")
+        self._ui_lease_enabled = False
+        self._ui_last_lease_s: float | None = None
+        self._ui_state = "idle"
+        self._ui_restart_budget = RestartBudget.create(UI_RESTART_MAX, UI_RESTART_WINDOW_S)
+        self._ui_consecutive_restart_failures = 0
+        self._ui_next_restart_allowed_s = 0.0
+
+        self._metrics_writer: RunMetricsCsvWriter | None = None
+        self._last_metrics_write_s = 0.0
+        self._ps_supervisor = psutil.Process(os.getpid()) if psutil is not None else None
+
+        self._monitor_thread = threading.Thread(
+            target=self._monitor_loop,
+            name="supervisor-monitor",
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        self._monitor_thread.start()
+        logger.info("Supervisor runtime started on %s:%s", CONTROL_HOST, CONTROL_PORT)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutdown.set()
+            self._stop_acquisition_locked(reason="supervisor_shutdown")
+            self._close_metrics_writer_locked()
+        logger.info("Supervisor runtime shutdown complete")
+
+    def handle_command(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            if command == "ping":
+                return {"ok": True, "result": "pong", "status": self.status_snapshot()}
+            if command == "status":
+                return {"ok": True, "status": self.status_snapshot()}
+            if command == "start_run":
+                return self._handle_start_run(payload)
+            if command == "stop_run":
+                return self._handle_stop_run(payload)
+            if command == "ui_lease":
+                return self._handle_ui_lease(payload)
+            if command == "restart_ui":
+                return self._handle_restart_ui(payload)
+            if command == "shutdown_supervisor":
+                self.shutdown()
+                return {"ok": True, "result": "supervisor_stopping"}
+            return {"ok": False, "error": f"unknown_command:{command}"}
+        except Exception as exc:
+            logger.exception("Supervisor command failed: %s", command)
+            return {"ok": False, "error": str(exc)}
+
+    def status_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            now_s = time.time()
+            acq_alive = bool(self._acq_process and self._acq_process.is_alive())
+            heartbeat_age_s = (
+                (now_s - self._acq_last_heartbeat_s)
+                if self._acq_last_heartbeat_s is not None
+                else None
+            )
+            progress_age_s = (
+                (now_s - self._acq_last_progress_s)
+                if self._acq_last_progress_s is not None
+                else None
+            )
+            hb = self._acq_last_heartbeat or {}
+            return {
+                "acq_state": self._acq_state,
+                "acq_alive": acq_alive,
+                "acq_pid": self._acq_process.pid if self._acq_process else None,
+                "acq_failure_reason": self._acq_failure_reason,
+                "run_id": self._run_context.run_id if self._run_context else None,
+                "session_id": self._run_context.session_id if self._run_context else None,
+                "restart_attempt": self._run_context.restart_attempt if self._run_context else None,
+                "config_path": self._config_path,
+                "run_uptime_s": (now_s - self._run_started_at) if self._run_started_at else None,
+                "acq_last_heartbeat_age_s": heartbeat_age_s,
+                "acq_last_progress_age_s": progress_age_s,
+                "acq_watchdog_armed": self._acq_watchdog_armed,
+                "acq_startup_age_s": (
+                    (now_s - self._acq_launch_started_s)
+                    if self._acq_launch_started_s is not None
+                    else None
+                ),
+                "acq_startup_grace_s": ACQ_STARTUP_HEARTBEAT_GRACE_S,
+                "acq_bus_published": hb.get("bus_published"),
+                "acq_bus_enqueued": hb.get("bus_enqueued"),
+                "acq_bus_dropped": hb.get("bus_dropped"),
+                "acq_bus_subscribers": hb.get("bus_subscribers"),
+                "watchdog_heartbeat_timeout_s": self._watchdog_thresholds.heartbeat_timeout_s,
+                "watchdog_progress_timeout_s": self._watchdog_thresholds.progress_timeout_s,
+                "ui_state": self._ui_state,
+                "ui_lease_enabled": self._ui_lease_enabled,
+                "ui_pid": self._ui_pid,
+                "ui_last_lease_age_s": (
+                    (now_s - self._ui_last_lease_s) if self._ui_last_lease_s else None
+                ),
+                "ui_restart_attempts_window": len(self._ui_restart_budget.attempts),
+                "acq_restart_attempts_window": len(self._acq_restart_budget.attempts),
+                "metrics_csv_path": (
+                    str(self._metrics_writer.path) if self._metrics_writer else None
+                ),
+            }
+
+    def _handle_start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        started_s = time.perf_counter()
+        config_path = str(payload.get("config_path", "")).strip()
+        if not config_path:
+            return {"ok": False, "error": "missing_config_path"}
+        if not Path(config_path).exists():
+            return {"ok": False, "error": f"config_not_found:{config_path}"}
+
+        ui_pid = payload.get("ui_pid")
+        track_ui_lease = bool(payload.get("track_ui_lease", ui_pid is not None))
+        ui_command = payload.get("ui_command")
+        if isinstance(ui_command, list) and ui_command:
+            parsed_ui_command = [str(x) for x in ui_command]
+        else:
+            parsed_ui_command = build_labdaq_command("gui")
+
+        visa_started_s = time.perf_counter()
+        visa_ok, visa_msg = check_ni_visa_available()
+        visa_elapsed_ms = (time.perf_counter() - visa_started_s) * 1000.0
+        if not visa_ok:
+            logger.error("NI-VISA preflight failed in %.1f ms: %s", visa_elapsed_ms, visa_msg)
+            return {"ok": False, "error": visa_msg}
+        logger.info("NI-VISA preflight passed in %.1f ms (%s)", visa_elapsed_ms, visa_msg)
+
+        with self._lock:
+            if self._acq_process and self._acq_process.is_alive():
+                return {"ok": False, "error": "run_already_active"}
+
+            self._run_context = RunContext.create(prefix="acq-svc")
+            self._config_path = config_path
+            self._run_started_at = time.time()
+            self._acq_failure_reason = None
+            self._ui_pid = int(ui_pid) if ui_pid is not None else None
+            self._ui_command = parsed_ui_command
+            self._ui_lease_enabled = track_ui_lease
+            if track_ui_lease:
+                self._ui_last_lease_s = time.time()
+                self._ui_state = "connected" if self._ui_pid is not None else "awaiting_lease"
+            else:
+                self._ui_last_lease_s = None
+                self._ui_state = "detached"
+
+            # Restart budgets are scoped per active run.
+            self._acq_restart_budget = RestartBudget.create(ACQ_RESTART_MAX, ACQ_RESTART_WINDOW_S)
+            self._ui_restart_budget = RestartBudget.create(UI_RESTART_MAX, UI_RESTART_WINDOW_S)
+            self._ui_consecutive_restart_failures = 0
+            self._ui_next_restart_allowed_s = 0.0
+            self._acq_state = "starting"
+            self._acq_consecutive_restart_failures = 0
+            self._acq_next_restart_allowed_s = 0.0
+            self._acq_last_heartbeat = None
+            self._acq_last_heartbeat_s = None
+            self._acq_last_progress_s = None
+            self._acq_last_progress_value = None
+            self._acq_watchdog_armed = False
+            self._acq_launch_started_s = time.time()
+            self._open_metrics_writer_locked()
+            try:
+                process = self._start_acquisition_process_locked()
+            except Exception as exc:
+                self._close_metrics_writer_locked()
+                self._acq_process = None
+                self._acq_stop_event = None
+                self._acq_heartbeat_queue = None
+                self._acq_state = "idle"
+                self._acq_failure_reason = f"start_failed:{exc}"
+                self._run_context = None
+                self._run_started_at = None
+                self._config_path = None
+                self._ui_pid = None
+                self._ui_lease_enabled = False
+                self._ui_last_lease_s = None
+                self._ui_state = "idle"
+                self._acq_watchdog_armed = False
+                self._acq_launch_started_s = None
+                logger.exception("Failed to start acquisition process: %s", exc)
+                return {"ok": False, "error": f"start_failed:{exc}"}
+
+        total_elapsed_ms = (time.perf_counter() - started_s) * 1000.0
+        logger.info(
+            "Started acquisition service pid=%s config=%s total_start_ms=%.1f",
+            process.pid,
+            config_path,
+            total_elapsed_ms,
+        )
+        return {"ok": True, "status": self.status_snapshot()}
+
+    def _handle_stop_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        reason = str(payload.get("reason", "operator_stop"))
+        with self._lock:
+            self._stop_acquisition_locked(reason=reason)
+        return {"ok": True, "status": self.status_snapshot()}
+
+    def _handle_ui_lease(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._ui_lease_enabled = True
+            if payload.get("ui_pid") is not None:
+                self._ui_pid = int(payload["ui_pid"])
+            self._ui_last_lease_s = time.time()
+            self._ui_state = "connected"
+            self._ui_consecutive_restart_failures = 0
+            self._ui_next_restart_allowed_s = 0.0
+        return {"ok": True}
+
+    def _handle_restart_ui(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            ok, message = self._attempt_ui_restart_locked(reason="manual")
+        if ok:
+            return {"ok": True, "result": message, "status": self.status_snapshot()}
+        return {"ok": False, "error": message, "status": self.status_snapshot()}
+
+    def _start_acquisition_process_locked(self) -> mp.Process:
+        if self._config_path is None or self._run_context is None:
+            raise RuntimeError("Cannot start acquisition process without run context/config")
+
+        self._acq_stop_event = mp.Event()
+        self._acq_heartbeat_queue = mp.Queue(maxsize=8)
+        process = mp.Process(
+            name="labdaq-acquisition-service",
+            target=run_acquisition_service,
+            kwargs={
+                "config_path": self._config_path,
+                "stop_event": self._acq_stop_event,
+                "run_context_fields": self._run_context.as_log_fields(),
+                "heartbeat_queue": self._acq_heartbeat_queue,
+                "heartbeat_interval_s": 1.0,
+            },
+            daemon=False,
+        )
+        process.start()
+        self._acq_process = process
+        self._acq_state = "running"
+        self._acq_watchdog_armed = False
+        self._acq_launch_started_s = time.time()
+        return process
+
+    def _monitor_loop(self) -> None:
+        while not self._shutdown.is_set():
+            with self._lock:
+                now_s = time.time()
+                self._monitor_acquisition_locked(now_s=now_s)
+                self._monitor_ui_lease_locked()
+                self._write_metrics_locked(now_s=now_s)
+            self._shutdown.wait(1.0)
+
+    def _monitor_acquisition_locked(self, *, now_s: float) -> None:
+        self._drain_acq_heartbeats_locked(now_s=now_s)
+
+        process = self._acq_process
+        if process is None:
+            return
+        if process.is_alive():
+            if not self._acq_watchdog_armed:
+                launch_started_s = self._acq_launch_started_s
+                startup_age_s = (
+                    now_s - launch_started_s if launch_started_s is not None else None
+                )
+                if startup_age_s is None or startup_age_s <= ACQ_STARTUP_HEARTBEAT_GRACE_S:
+                    return
+                reason = "watchdog:startup_heartbeat_timeout"
+                logger.error(
+                    "Watchdog restart requested (%s startup_age=%.3f grace_s=%.3f)",
+                    reason,
+                    startup_age_s,
+                    ACQ_STARTUP_HEARTBEAT_GRACE_S,
+                )
+                self._attempt_acq_restart_locked(reason=reason, now_s=now_s)
+                return
+            decision = evaluate_health(
+                now_s,
+                last_heartbeat_s=self._acq_last_heartbeat_s,
+                last_progress_s=self._acq_last_progress_s,
+                hard_failure=False,
+                thresholds=self._watchdog_thresholds,
+            )
+            if decision.restart_recommended:
+                reason = f"watchdog:{decision.reason}"
+                logger.error(
+                    "Watchdog restart requested (%s heartbeat_age=%.3f progress_age=%.3f)",
+                    reason,
+                    decision.heartbeat_age_s or -1.0,
+                    decision.progress_age_s or -1.0,
+                )
+                self._attempt_acq_restart_locked(reason=reason, now_s=now_s)
+            return
+
+        exitcode = process.exitcode
+        self._acq_process = None
+        self._acq_stop_event = None
+        if self._acq_state in {"stopped", "idle"}:
+            return
+
+        self._acq_failure_reason = f"acquisition_process_exit:{exitcode}"
+        logger.error("Acquisition process exited unexpectedly (exitcode=%s)", exitcode)
+        self._attempt_acq_restart_locked(reason=self._acq_failure_reason, now_s=now_s)
+
+    def _drain_acq_heartbeats_locked(self, *, now_s: float) -> None:
+        q = self._acq_heartbeat_queue
+        if q is None:
+            return
+        while True:
+            try:
+                heartbeat = q.get_nowait()
+            except queue.Empty:
+                break
+            except Exception:
+                break
+            if not isinstance(heartbeat, dict):
+                continue
+            self._acq_last_heartbeat = heartbeat
+            self._acq_last_heartbeat_s = now_s
+            self._acq_watchdog_armed = True
+            self._acq_launch_started_s = None
+            progress_raw = heartbeat.get("progress_counter")
+            try:
+                progress_value = int(progress_raw)
+            except (TypeError, ValueError):
+                progress_value = None
+            if progress_value is None:
+                continue
+            if (
+                self._acq_last_progress_value is None
+                or progress_value > self._acq_last_progress_value
+            ):
+                self._acq_last_progress_value = progress_value
+                self._acq_last_progress_s = now_s
+
+    def _attempt_acq_restart_locked(self, *, reason: str, now_s: float) -> None:
+        if now_s < self._acq_next_restart_allowed_s:
+            return
+        if self._run_context is None or self._config_path is None:
+            self._acq_state = "failed"
+            self._acq_failure_reason = f"{reason}:missing_run_context"
+            return
+        if not self._acq_restart_budget.can_attempt(now_s):
+            self._acq_state = "failed"
+            self._acq_failure_reason = f"{reason}:restart_budget_exhausted"
+            logger.error("Acquisition restart budget exhausted")
+            if self._acq_process is not None and self._acq_process.is_alive():
+                if self._acq_stop_event is not None:
+                    self._acq_stop_event.set()
+                self._acq_process.join(timeout=2.0)
+                if self._acq_process.is_alive():
+                    self._acq_process.terminate()
+                    self._acq_process.join(timeout=1.0)
+            self._acq_process = None
+            self._acq_stop_event = None
+            self._acq_heartbeat_queue = None
+            self._close_metrics_writer_locked()
+            return
+
+        self._acq_restart_budget.record(now_s)
+        self._acq_state = "restarting"
+        self._run_context = self._run_context.with_restart_attempt(
+            self._run_context.restart_attempt + 1
+        )
+
+        try:
+            if self._acq_process and self._acq_process.is_alive():
+                if self._acq_stop_event is not None:
+                    self._acq_stop_event.set()
+                self._acq_process.join(timeout=2.0)
+                if self._acq_process.is_alive():
+                    self._acq_process.terminate()
+                    self._acq_process.join(timeout=1.0)
+            self._acq_process = None
+            self._acq_stop_event = None
+            self._acq_heartbeat_queue = None
+
+            self._acq_last_heartbeat = None
+            self._acq_last_heartbeat_s = None
+            self._acq_last_progress_s = None
+            self._acq_last_progress_value = None
+            self._acq_watchdog_armed = False
+            self._acq_launch_started_s = now_s
+
+            process = self._start_acquisition_process_locked()
+        except Exception as exc:
+            self._acq_consecutive_restart_failures += 1
+            delay_s = min(
+                RESTART_BACKOFF_CAP_S,
+                float(2 ** max(0, self._acq_consecutive_restart_failures - 1)),
+            )
+            self._acq_next_restart_allowed_s = now_s + delay_s
+            self._acq_state = "restarting"
+            self._acq_failure_reason = f"{reason}:restart_launch_failed:{exc}"
+            logger.exception("Failed to restart acquisition process: %s", exc)
+            return
+
+        self._acq_failure_reason = reason
+        self._acq_consecutive_restart_failures = 0
+        self._acq_next_restart_allowed_s = 0.0
+        logger.warning(
+            "Restarted acquisition process pid=%s reason=%s restart_attempt=%s",
+            process.pid,
+            reason,
+            self._run_context.restart_attempt,
+        )
+
+    def _monitor_ui_lease_locked(self) -> None:
+        if self._acq_state != "running":
+            return
+        if not self._ui_lease_enabled:
+            return
+        if self._ui_last_lease_s is None:
+            return
+        now_s = time.time()
+        if (now_s - self._ui_last_lease_s) <= UI_LEASE_TIMEOUT_S:
+            return
+
+        self._ui_state = "recovering"
+        if now_s < self._ui_next_restart_allowed_s:
+            return
+        self._attempt_ui_restart_locked(reason="lease_timeout")
+
+    def _attempt_ui_restart_locked(self, reason: str) -> tuple[bool, str]:
+        now_s = time.time()
+        if not self._ui_restart_budget.can_attempt(now_s):
+            self._ui_state = "unavailable"
+            return False, "ui_restart_budget_exhausted"
+
+        cmd = list(self._ui_command or build_labdaq_command("gui"))
+        try:
+            kwargs: dict[str, Any] = {
+                "close_fds": True,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "stdin": subprocess.DEVNULL,
+            }
+            if os.name == "nt":
+                creationflags = 0
+                creationflags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                creationflags |= getattr(subprocess, "DETACHED_PROCESS", 0)
+                creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                kwargs["creationflags"] = creationflags
+            proc = subprocess.Popen(cmd, **kwargs)
+        except Exception as exc:
+            self._ui_consecutive_restart_failures += 1
+            delay_s = min(
+                RESTART_BACKOFF_CAP_S,
+                float(2 ** max(0, self._ui_consecutive_restart_failures - 1)),
+            )
+            self._ui_next_restart_allowed_s = now_s + delay_s
+            self._ui_restart_budget.record(now_s)
+            self._ui_state = "recovering"
+            return False, f"ui_restart_failed:{exc}"
+
+        self._ui_restart_budget.record(now_s)
+        self._ui_pid = proc.pid
+        self._ui_consecutive_restart_failures += 1
+        delay_s = min(
+            RESTART_BACKOFF_CAP_S,
+            float(2 ** max(0, self._ui_consecutive_restart_failures - 1)),
+        )
+        self._ui_next_restart_allowed_s = now_s + delay_s
+        self._ui_state = "recovering"
+        logger.warning("Restarted UI pid=%s reason=%s", proc.pid, reason)
+        return True, "ui_restart_triggered"
+
+    def _open_metrics_writer_locked(self) -> None:
+        self._close_metrics_writer_locked()
+        if self._run_context is None:
+            return
+        try:
+            self._metrics_writer = RunMetricsCsvWriter(run_id=self._run_context.run_id)
+            self._last_metrics_write_s = 0.0
+        except Exception as exc:
+            logger.warning("Failed opening supervisor metrics CSV: %s", exc)
+            self._metrics_writer = None
+
+    def _close_metrics_writer_locked(self) -> None:
+        if self._metrics_writer is not None:
+            self._metrics_writer.close()
+            self._metrics_writer = None
+
+    def _sample_cpu_rss_mb(
+        self,
+        pid: int | None,
+        *,
+        supervisor: bool = False,
+    ) -> tuple[float | None, float | None]:
+        if pid is None or psutil is None:
+            return None, None
+        try:
+            process = self._ps_supervisor if supervisor else psutil.Process(pid)
+            if process is None:
+                return None, None
+            cpu_pct = float(process.cpu_percent(interval=None))
+            rss_mb = float(process.memory_info().rss) / (1024.0 * 1024.0)
+            return cpu_pct, rss_mb
+        except Exception:
+            return None, None
+
+    def _write_metrics_locked(self, *, now_s: float) -> None:
+        if self._metrics_writer is None or self._run_context is None:
+            return
+        if now_s - self._last_metrics_write_s < METRICS_SAMPLING_INTERVAL_S:
+            return
+
+        acq_pid = self._acq_process.pid if self._acq_process else None
+        acq_alive = bool(self._acq_process and self._acq_process.is_alive())
+        hb = self._acq_last_heartbeat or {}
+        heartbeat_age_s = (
+            (now_s - self._acq_last_heartbeat_s) if self._acq_last_heartbeat_s is not None else None
+        )
+        progress_age_s = (
+            (now_s - self._acq_last_progress_s) if self._acq_last_progress_s is not None else None
+        )
+
+        sup_cpu, sup_rss = self._sample_cpu_rss_mb(os.getpid(), supervisor=True)
+        acq_cpu, acq_rss = self._sample_cpu_rss_mb(acq_pid)
+        ui_cpu, ui_rss = self._sample_cpu_rss_mb(self._ui_pid)
+
+        row = {
+            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "run_id": self._run_context.run_id,
+            "restart_attempt": self._run_context.restart_attempt,
+            "acq_state": self._acq_state,
+            "acq_alive": acq_alive,
+            "acq_pid": acq_pid,
+            "acq_failure_reason": self._acq_failure_reason,
+            "acq_watchdog_heartbeat_age_s": heartbeat_age_s,
+            "acq_watchdog_progress_age_s": progress_age_s,
+            "acq_bus_published": hb.get("bus_published"),
+            "acq_bus_enqueued": hb.get("bus_enqueued"),
+            "acq_bus_dropped": hb.get("bus_dropped"),
+            "acq_bus_subscribers": hb.get("bus_subscribers"),
+            "supervisor_cpu_pct": sup_cpu,
+            "supervisor_rss_mb": sup_rss,
+            "acq_cpu_pct": acq_cpu,
+            "acq_rss_mb": acq_rss,
+            "ui_cpu_pct": ui_cpu,
+            "ui_rss_mb": ui_rss,
+            "ui_state": self._ui_state,
+            "ui_pid": self._ui_pid,
+        }
+        try:
+            self._metrics_writer.write_row(row)
+            self._last_metrics_write_s = now_s
+        except Exception as exc:
+            logger.warning("Failed writing supervisor metrics row: %s", exc)
+
+    def _stop_acquisition_locked(self, reason: str) -> None:
+        process = self._acq_process
+        stop_event = self._acq_stop_event
+        if stop_event is not None:
+            stop_event.set()
+
+        if process and process.is_alive():
+            process.join(timeout=8.0)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=3.0)
+
+        self._acq_process = None
+        self._acq_stop_event = None
+        self._acq_heartbeat_queue = None
+        self._acq_state = "stopped"
+        self._acq_failure_reason = reason
+        self._acq_consecutive_restart_failures = 0
+        self._acq_next_restart_allowed_s = 0.0
+        self._acq_last_heartbeat = None
+        self._acq_last_heartbeat_s = None
+        self._acq_last_progress_s = None
+        self._acq_last_progress_value = None
+        self._acq_watchdog_armed = False
+        self._acq_launch_started_s = None
+        self._run_started_at = None
+        self._run_context = None
+        self._config_path = None
+        self._ui_lease_enabled = False
+        self._ui_last_lease_s = None
+        self._ui_state = "idle"
+        self._close_metrics_writer_locked()
+        logger.info("Acquisition stopped reason=%s", reason)
+
+
+class _SupervisorTcpHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        runtime: SupervisorRuntime = self.server.runtime  # type: ignore[attr-defined]
+        line = self.rfile.readline()
+        if not line:
+            return
+        command = ""
+        try:
+            message = json.loads(line.decode("utf-8"))
+            command = str(message.get("command", ""))
+            payload = message.get("payload", {})
+            if not isinstance(payload, dict):
+                payload = {}
+        except Exception:
+            response = {"ok": False, "error": "invalid_request"}
+        else:
+            response = runtime.handle_command(command, payload)
+
+        shutdown_server = bool(command == "shutdown_supervisor" and response.get("ok"))
+        self.wfile.write((json.dumps(response) + "\n").encode("utf-8"))
+        self.wfile.flush()
+
+        if shutdown_server:
+            threading.Thread(
+                target=self.server.shutdown,
+                name="supervisor-server-shutdown",
+                daemon=True,
+            ).start()
+
+
+class _ThreadingTcpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def run_supervisor_server(host: str = CONTROL_HOST, port: int = CONTROL_PORT) -> None:
+    runtime = SupervisorRuntime()
+    runtime.start()
+    with _ThreadingTcpServer((host, port), _SupervisorTcpHandler) as server:
+        server.runtime = runtime  # type: ignore[attr-defined]
+        logger.info("Supervisor listening on %s:%s", host, port)
+        try:
+            server.serve_forever(poll_interval=0.5)
+        finally:
+            runtime.shutdown()

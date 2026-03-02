@@ -2,80 +2,115 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import multiprocessing
 import sys
 import time
 from pathlib import Path
 
-import yaml
-from pydantic import ValidationError
-
-from src.core.acquisition.discovery import DeviceDiscoveryError
-from src.core.acquisition.orchestrator import AcquisitionOrchestrator
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.bench import run_bench
-from src.core.bus.local_bus import LocalBus
-from src.core.config.loader import load_system_config
-from src.core.logging_config import setup_colored_logging
+from src.core.logging_config import (
+    clear_runtime_log_context,
+    set_runtime_log_context,
+    setup_colored_logging,
+)
+from src.services.protocol import (
+    SupervisorClientError,
+    build_labdaq_command,
+    ensure_supervisor_running,
+    send_supervisor_command,
+)
+from src.services.supervisor import run_supervisor_server
 
 logger = logging.getLogger(__name__)
 setup_colored_logging(level=logging.INFO)
+START_RUN_TIMEOUT_S = 20.0
 
 
 def run_acquisition(config_path: Path) -> None:
-    stop_requested = False
-    try:
-        cfg = load_system_config(config_path)
-    except FileNotFoundError:
+    config_path = config_path.expanduser().resolve()
+    if not config_path.exists():
         logger.error("Configuration file not found: %s", config_path)
         sys.exit(1)
-    except (IsADirectoryError, PermissionError, OSError) as exc:
-        logger.error("Unable to read configuration file %s: %s", config_path, exc)
-        sys.exit(1)
-    except yaml.YAMLError as exc:
-        logger.error("Invalid YAML in configuration file %s: %s", config_path, exc)
-        sys.exit(1)
-    except ValidationError as exc:
-        logger.error("Configuration validation failed for %s: %s", config_path, exc)
-        sys.exit(1)
-    except (TypeError, ValueError) as exc:
-        logger.error("Invalid configuration content in %s: %s", config_path, exc)
-        sys.exit(1)
 
-    bus = LocalBus()
-    orchestrator = AcquisitionOrchestrator(cfg, bus)
-
+    started = False
     try:
-        orchestrator.start()
-        logger.info("Acquisition started. Press Ctrl+C to stop.")
+        ensure_supervisor_running()
+        response = send_supervisor_command(
+            "start_run",
+            payload={
+                "config_path": str(config_path),
+                "ui_pid": None,
+                "track_ui_lease": False,
+            },
+            timeout_s=START_RUN_TIMEOUT_S,
+        )
+        if not response.get("ok"):
+            logger.error("Failed to start acquisition: %s", response.get("error", "unknown_error"))
+            sys.exit(2)
+
+        status = response.get("status", {})
+        if isinstance(status, dict):
+            run_id = status.get("run_id")
+            session_id = status.get("session_id")
+            restart_attempt = status.get("restart_attempt")
+            try:
+                restart_attempt_int = int(restart_attempt)
+            except (TypeError, ValueError):
+                restart_attempt_int = None
+            if run_id and session_id and restart_attempt_int is not None:
+                set_runtime_log_context(
+                    run_id=str(run_id),
+                    session_id=str(session_id),
+                    restart_attempt=restart_attempt_int,
+                )
+        started = True
+        logger.info("Acquisition started via supervisor. Press Ctrl+C to stop.")
+
         while True:
             try:
-                time.sleep(0.5)
+                time.sleep(1.0)
+                status_resp = send_supervisor_command("status", timeout_s=2.0)
+                if not status_resp.get("ok"):
+                    continue
+                current = status_resp.get("status", {})
+                if not isinstance(current, dict):
+                    continue
+                is_running = bool(
+                    current.get("acq_alive") and current.get("acq_state") == "running"
+                )
+                if is_running:
+                    continue
+                reason = current.get("acq_failure_reason") or current.get("acq_state")
+                logger.error("Acquisition stopped unexpectedly: %s", reason)
+                sys.exit(2)
             except KeyboardInterrupt:
-                stop_requested = True
                 logger.info("Stopping acquisition (Ctrl+C)...")
                 break
-    except DeviceDiscoveryError as exc:
-        logger.error("Device discovery failed: %s", exc)
-        sys.exit(1)
-    except ValueError as exc:
-        logger.error("Invalid configuration: %s", exc)
+    except SupervisorClientError as exc:
+        logger.error("%s", exc)
         sys.exit(1)
     except Exception as exc:
         logger.exception("Acquisition failed unexpectedly: %s", exc)
         sys.exit(1)
     finally:
-        try:
-            orchestrator.stop()
-        except Exception as exc:
-            logger.exception("Error during shutdown: %s", exc)
-        try:
-            bus.close()
-        except Exception as exc:
-            logger.exception("Error closing bus: %s", exc)
-        if stop_requested:
-            sys.exit(0)
+        if started:
+            try:
+                stop_response = send_supervisor_command(
+                    "stop_run",
+                    payload={"reason": "cli_ctrl_c"},
+                    timeout_s=5.0,
+                )
+                if not stop_response.get("ok"):
+                    logger.error(
+                        "Stop request failed: %s",
+                        stop_response.get("error", "unknown_error"),
+                    )
+            except SupervisorClientError as exc:
+                logger.error("Failed to send stop request: %s", exc)
+        clear_runtime_log_context()
 
 
 def scan_resources(output_path: Path) -> None:
@@ -88,15 +123,71 @@ def scan_resources(output_path: Path) -> None:
     logging.info("Device scaffold written to %s", output_path)
 
 
+def run_supervisor() -> None:
+    run_supervisor_server()
+
+
+def run_ctl(action: str, *, config: Path | None = None) -> None:
+    if action == "ensure-supervisor":
+        try:
+            ensure_supervisor_running()
+        except SupervisorClientError as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
+        logger.info("Supervisor is running")
+        return
+
+    try:
+        if action == "status":
+            try:
+                response = send_supervisor_command("status")
+            except SupervisorClientError:
+                response = {"ok": False, "error": "supervisor_not_running"}
+        elif action == "stop":
+            response = send_supervisor_command("stop_run", payload={"reason": "cli_stop"})
+        elif action == "restart-ui":
+            response = send_supervisor_command("restart_ui")
+        elif action == "shutdown-supervisor":
+            response = send_supervisor_command("shutdown_supervisor")
+        elif action == "start-run":
+            ensure_supervisor_running()
+            if config is None:
+                logger.error("ctl start-run requires --config")
+                sys.exit(1)
+            response = send_supervisor_command(
+                "start_run",
+                payload={
+                    "config_path": str(config),
+                    "ui_pid": None,
+                    "track_ui_lease": False,
+                    "ui_command": build_labdaq_command("gui"),
+                },
+                timeout_s=START_RUN_TIMEOUT_S,
+            )
+        else:
+            logger.error("Unknown ctl action: %s", action)
+            sys.exit(1)
+    except SupervisorClientError as exc:
+        logger.error("%s", exc)
+        sys.exit(1)
+
+    print(json.dumps(response, indent=2, sort_keys=True))
+    if not response.get("ok", False):
+        sys.exit(2)
+
+
 def main() -> None:
     # Required for PyInstaller multiprocessing support on Windows
     multiprocessing.freeze_support()
 
     parser = argparse.ArgumentParser(description="LabDAQ CLI")
 
-    # Default to GUI if no arguments provided (for double-click execution)
+    # For GUI executable, default no-arg launch to GUI.
+    # For console CLI executable, keep no-arg behavior as help output.
     if len(sys.argv) == 1:
-        sys.argv.append("gui")
+        exe_name = Path(sys.argv[0]).stem.lower()
+        if "labdaq-cli" not in exe_name:
+            sys.argv.append("gui")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -112,10 +203,18 @@ def main() -> None:
         help="Output YAML path",
     )
 
-    bench_parser = subparsers.add_parser("bench", help="Run a timed bench/stress test and record metrics")
+    bench_parser = subparsers.add_parser(
+        "bench",
+        help="Run a timed bench/stress test and record metrics",
+    )
     bench_parser.add_argument("config", type=Path, help="Path to system config YAML")
     bench_parser.add_argument("--duration", type=float, default=60.0, help="Duration in seconds")
-    bench_parser.add_argument("--interval", type=float, default=1.0, help="Metrics sampling interval in seconds")
+    bench_parser.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Metrics sampling interval in seconds",
+    )
     bench_parser.add_argument(
         "--out",
         type=Path,
@@ -128,7 +227,18 @@ def main() -> None:
         help="Enable tracemalloc memory tracking (adds overhead)",
     )
 
-    gui_parser = subparsers.add_parser("gui", help="Launch the graphical user interface")
+    subparsers.add_parser("gui", help="Launch the graphical user interface")
+    subparsers.add_parser("supervisor", help="Run supervisor service")
+
+    ctl_parser = subparsers.add_parser("ctl", help="Control/query supervisor")
+    ctl_subparsers = ctl_parser.add_subparsers(dest="ctl_action", required=True)
+    ctl_subparsers.add_parser("status", help="Get supervisor status")
+    ctl_subparsers.add_parser("stop", help="Stop active acquisition run")
+    ctl_subparsers.add_parser("restart-ui", help="Request UI restart through supervisor")
+    ctl_subparsers.add_parser("shutdown-supervisor", help="Shut down supervisor service")
+    ctl_subparsers.add_parser("ensure-supervisor", help="Ensure supervisor process is running")
+    ctl_start = ctl_subparsers.add_parser("start-run", help="Start acquisition run via supervisor")
+    ctl_start.add_argument("--config", type=Path, required=True, help="Path to run config snapshot")
 
     args = parser.parse_args()
 
@@ -151,6 +261,10 @@ def main() -> None:
         except ImportError as exc:
             logger.error("Failed to launch GUI. Ensure 'ui' dependencies are installed: %s", exc)
             sys.exit(1)
+    elif args.command == "supervisor":
+        run_supervisor()
+    elif args.command == "ctl":
+        run_ctl(args.ctl_action, config=getattr(args, "config", None))
 
 
 if __name__ == "__main__":

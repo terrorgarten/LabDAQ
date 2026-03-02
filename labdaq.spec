@@ -27,6 +27,12 @@ hiddenimports = [
     'src.core.sinks.ui.view',
     'src.core.sinks.ui.aggregator',
     'src.core.process.service',
+    'src.core.runtime_context',
+    'src.core.watchdog_policy',
+    # Services
+    'src.services.protocol',
+    'src.services.acquisition_service',
+    'src.services.supervisor',
     # Drivers
     'src.drivers.daq6510',
     'src.drivers.dmm6500',
@@ -93,7 +99,7 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-exe = EXE(
+exe_gui = EXE(
     pyz,
     a.scripts,
     [],
@@ -112,8 +118,28 @@ exe = EXE(
     icon='labdaq.ico',
 )
 
+exe_cli = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='labdaq-cli',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=True,  # Console binary for operator/dev ctl commands
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon='labdaq.ico',
+)
+
 coll = COLLECT(
-    exe,
+    exe_gui,
+    exe_cli,
     a.binaries,
     a.zipfiles,
     a.datas,

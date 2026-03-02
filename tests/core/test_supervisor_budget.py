@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import queue
+import time
+from pathlib import Path
+
+import pytest
+from src.services.supervisor import (
+    ACQ_STARTUP_HEARTBEAT_GRACE_S,
+    RestartBudget,
+    SupervisorRuntime,
+)
+
+
+def test_restart_budget_allows_until_limit() -> None:
+    budget = RestartBudget.create(max_attempts=3, window_s=10.0)
+    now = 100.0
+    assert budget.can_attempt(now)
+    budget.record(now)
+    assert budget.can_attempt(now + 1.0)
+    budget.record(now + 1.0)
+    assert budget.can_attempt(now + 2.0)
+    budget.record(now + 2.0)
+    assert not budget.can_attempt(now + 3.0)
+
+
+def test_restart_budget_prunes_old_attempts() -> None:
+    budget = RestartBudget.create(max_attempts=2, window_s=5.0)
+    budget.record(10.0)
+    budget.record(11.0)
+    assert not budget.can_attempt(12.0)
+    # First two attempts are outside window now.
+    assert budget.can_attempt(16.5)
+
+
+class _FakeEvent:
+    def __init__(self) -> None:
+        self._set = False
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def set(self) -> None:
+        self._set = True
+
+
+class _FakeProcess:
+    _next_pid = 5000
+
+    def __init__(self, **_: object) -> None:
+        self._alive = False
+        self.exitcode = 0
+        self.pid = _FakeProcess._next_pid
+        _FakeProcess._next_pid += 1
+
+    def start(self) -> None:
+        self._alive = True
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def join(self, timeout: float | None = None) -> None:
+        _ = timeout
+        self._alive = False
+
+    def terminate(self) -> None:
+        self._alive = False
+
+
+class _FailingStartProcess(_FakeProcess):
+    def start(self) -> None:
+        raise RuntimeError("start boom")
+
+
+@pytest.fixture()
+def supervisor_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> tuple[SupervisorRuntime, Path]:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
+
+    monkeypatch.setattr("src.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr("src.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr(
+        "src.services.supervisor.mp.Queue",
+        lambda maxsize=0: queue.Queue(maxsize=maxsize),
+    )
+    monkeypatch.setattr("src.services.supervisor.mp.Process", _FakeProcess)
+
+    runtime = SupervisorRuntime()
+    return runtime, config_path
+
+
+def test_start_run_without_ui_lease_marks_detached(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None, "track_ui_lease": False},
+    )
+    assert response["ok"] is True
+    status = response["status"]
+    assert status["ui_lease_enabled"] is False
+    assert status["ui_state"] == "detached"
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_start_run_with_ui_lease_marks_connected(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": 1234},
+    )
+    assert response["ok"] is True
+    status = response["status"]
+    assert status["ui_lease_enabled"] is True
+    assert status["ui_state"] == "connected"
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_restart_when_acquisition_process_exits(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+    first_pid = response["status"]["acq_pid"]
+    assert first_pid is not None
+
+    proc = runtime._acq_process  # type: ignore[attr-defined]
+    assert proc is not None
+    proc._alive = False  # type: ignore[attr-defined]
+    proc.exitcode = 33
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(now_s=time.time())
+
+    assert runtime._acq_state == "running"  # type: ignore[attr-defined]
+    assert runtime._run_context is not None  # type: ignore[attr-defined]
+    assert runtime._run_context.restart_attempt == 1  # type: ignore[attr-defined]
+    assert runtime._acq_process is not None  # type: ignore[attr-defined]
+    assert runtime._acq_process.pid != first_pid  # type: ignore[attr-defined]
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_restart_on_watchdog_heartbeat_timeout(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+
+    now_s = time.time()
+    with runtime._lock:  # type: ignore[attr-defined]
+        runtime._acq_watchdog_armed = True  # type: ignore[attr-defined]
+        runtime._acq_last_heartbeat_s = now_s - 20.0  # type: ignore[attr-defined]
+        runtime._acq_last_progress_s = now_s  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(now_s=now_s)
+
+    assert runtime._run_context is not None  # type: ignore[attr-defined]
+    assert runtime._run_context.restart_attempt == 1  # type: ignore[attr-defined]
+    assert runtime._acq_state == "running"  # type: ignore[attr-defined]
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_start_run_failure_rolls_back_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
+    monkeypatch.setattr("src.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr("src.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr(
+        "src.services.supervisor.mp.Queue",
+        lambda maxsize=0: queue.Queue(maxsize=maxsize),
+    )
+    monkeypatch.setattr("src.services.supervisor.mp.Process", _FailingStartProcess)
+
+    runtime = SupervisorRuntime()
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is False
+    status = runtime.status_snapshot()
+    assert status["acq_state"] == "idle"
+    assert status["acq_alive"] is False
+    assert status["run_id"] is None
+    assert status["metrics_csv_path"] is None
+
+
+def test_restart_budgets_reset_for_each_new_run(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    first = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": 1234},
+    )
+    assert first["ok"] is True
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        runtime._acq_restart_budget.record(time.time())  # type: ignore[attr-defined]
+        runtime._ui_restart_budget.record(time.time())  # type: ignore[attr-defined]
+    runtime.handle_command("stop_run", {"reason": "test_restart_budget_reset"})
+
+    second = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": 1234},
+    )
+    assert second["ok"] is True
+    status = second["status"]
+    assert status["acq_restart_attempts_window"] == 0
+    assert status["ui_restart_attempts_window"] == 0
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_restart_budget_exhaustion_terminates_acquisition_process(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        runtime._acq_restart_budget = RestartBudget.create(0, 600.0)  # type: ignore[attr-defined]
+        runtime._acq_watchdog_armed = True  # type: ignore[attr-defined]
+        runtime._acq_last_heartbeat_s = time.time() - 99.0  # type: ignore[attr-defined]
+        runtime._acq_last_progress_s = time.time()  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(now_s=time.time())
+
+    status = runtime.status_snapshot()
+    assert status["acq_state"] == "failed"
+    assert status["acq_alive"] is False
+    assert status["acq_failure_reason"] is not None
+    assert "restart_budget_exhausted" in status["acq_failure_reason"]
+
+
+def test_watchdog_does_not_restart_during_startup_grace(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+    first_pid = response["status"]["acq_pid"]
+    assert first_pid is not None
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        now_s = time.time()
+        runtime._acq_watchdog_armed = False  # type: ignore[attr-defined]
+        runtime._acq_launch_started_s = now_s - (ACQ_STARTUP_HEARTBEAT_GRACE_S - 1.0)  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(now_s=now_s)
+
+    status = runtime.status_snapshot()
+    assert status["acq_state"] == "running"
+    assert status["acq_pid"] == first_pid
+    assert status["restart_attempt"] == 0
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_watchdog_restarts_after_startup_grace_expires(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+    first_pid = response["status"]["acq_pid"]
+    assert first_pid is not None
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        now_s = time.time()
+        runtime._acq_watchdog_armed = False  # type: ignore[attr-defined]
+        runtime._acq_launch_started_s = now_s - (ACQ_STARTUP_HEARTBEAT_GRACE_S + 1.0)  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(now_s=now_s)
+
+    status = runtime.status_snapshot()
+    assert status["acq_state"] == "running"
+    assert status["acq_pid"] != first_pid
+    assert status["restart_attempt"] == 1
+    assert status["acq_failure_reason"] == "watchdog:startup_heartbeat_timeout"
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})

@@ -259,34 +259,39 @@ py-spy top --pid <PID>
 
 ### System Overview
 
-LabDAQ uses a message bus architecture. Device workers acquire data and publish to a local bus. Plugin workers process the data. Sinks save or display results.
+LabDAQ uses a supervisor-owned acquisition lifecycle. The Main UI is a control client and does not own device workers directly.
 
 ```
-Device Workers → Local Bus → Plugin Workers → Sinks (CSV/UI)
+Main UI / CLI -> Supervisor -> Acquisition Service -> Local Bus -> Plugins/Sinks (CSV/UI)
 ```
 
 ### Core Components
 
-- **AcquisitionOrchestrator**: Manages system startup from YAML config
-- **DeviceWorker**: Per-device acquisition loop (thread)
-- **PluginWorker**: Per-plugin processing loop (thread - calculations are kept very light)
-- **LocalBus**: In-process pub/sub with per-subscription queues
-- **CsvSink**: Writes data to CSV files
-- **PyQtGraphSink**: Live plotting UI (separate process - can spawn multiple instances to improve performance and to improve the UX with many plots)
+- **Supervisor Service**: Single authority for start/stop/state of acquisition runtime.
+- **Acquisition Service**: Owns `LocalBus`, `AcquisitionOrchestrator`, workers, and sinks.
+- **Main UI**: Edits config, starts/stops runs via supervisor commands, sends UI lease heartbeats.
+- **CsvSink**: Persists data to disk and remains the durable data path.
+- **Live Plot UI**: Consumes UI stream and applies local decimation for rendering.
 
-### Thread Model
+### Runtime Model
 
-Device acquisition runs in isolated daemon threads. Processing runs in separate threads. The UI runs in a separate process to avoid GIL contention.
+Acquisition service runs in a dedicated process for isolation. Unexpected Main UI crash does not stop acquisition; intentional Main UI close prompts for confirmation and then stops the run.
 
 ```mermaid
 flowchart LR
-  subgraph MainProc[Main Process]
-    Orchestrator[Acquisition Orchestrator]
-    subgraph DevThreads[Device Worker Threads]
+  subgraph Ctrl[Control Plane]
+    UI[Main UI]
+    CLI[CLI ctl]
+    SUP[Supervisor]
+  end
+
+  subgraph AcqProc[Acquisition Service Process]
+    ORCH[Acquisition Orchestrator]
+    subgraph DevThreads[Device Workers]
       DW1[DeviceWorker 1]
       DW2[DeviceWorker 2]
     end
-    subgraph PlugThreads[Plugin Worker Threads]
+    subgraph PlugThreads[Plugin Workers]
       PW1[PluginWorker 1]
       PW2[PluginWorker 2]
     end
@@ -294,12 +299,15 @@ flowchart LR
     CSV[CSV Sink]
   end
 
-  subgraph UIProc[UI Process]
-    UI[Live Plot UI]
+  subgraph UIP[UI Process]
+    PLOT[Live Plot UI]
   end
 
-  Orchestrator --> DW1 & DW2
-  Orchestrator --> PW1 & PW2
+  UI --> SUP
+  CLI --> SUP
+  SUP --> ORCH
+  ORCH --> DW1 & DW2
+  ORCH --> PW1 & PW2
 
   DW1 --> Bus
   DW2 --> Bus
@@ -307,16 +315,16 @@ flowchart LR
   PW2 --> Bus
 
   Bus --> CSV
-  Bus -.->|queue| UI
+  Bus -.->|stream| PLOT
 ```
 
 ### Data Flow
 
-1. CLI loads configuration
-2. Orchestrator discovers devices and configures channels
-3. Device workers publish raw data to bus
-4. Plugin workers consume and transform data
-5. Sinks write to CSV and/or display in UI
+1. Operator configures system in Main UI.
+2. Main UI writes immutable run snapshot and sends `start_run` to supervisor.
+3. Supervisor starts acquisition service process.
+4. Acquisition service runs workers/plugins and writes CSV continuously.
+5. Main UI polls supervisor status and sends lease heartbeat while active.
 
 All data is published to topics under `data.<signal_id>`.
 
@@ -413,7 +421,7 @@ sequenceDiagram
 
 ### Error Handling State Machine
 
-Device workers implement automatic fault detection. Transient errors trigger retries; permanent failures isolate the worker without crashing the system.
+Main UI / CLI -> Supervisor -> Acquisition Service -> Local Bus -> Plugins/Sinks (CSV/UI)
 
 ```mermaid
 stateDiagram-v2
@@ -444,7 +452,7 @@ stateDiagram-v2
 
 ### Error Handling
 
-Device workers implement automatic fault detection. Transient errors trigger retries with backoff. After 5 consecutive errors, the worker enters fault state and stops without crashing the system.
+Main UI / CLI -> Supervisor -> Acquisition Service -> Local Bus -> Plugins/Sinks (CSV/UI)
 
 ## Developer Guide
 
