@@ -816,8 +816,6 @@ class Keysight34970ADriver(BaseReadDevice):
 
         # 2. NPLC via SENSe subsystem (correct SCPI path)
         if func not in ("FREQ", "PER"):
-            # Map function to SENSe subsystem path
-            sense_path = func.replace(":", "")  # VOLT:DC -> VOLTDC? No, keep as-is
             # Per manual: SENSe:VOLTage:DC:NPLC, SENSe:RESistance:NPLC, etc.
             if func == "VOLT:DC":
                 self._write(f"SENS:VOLT:DC:NPLC {config.nplc},{ch_arg}")

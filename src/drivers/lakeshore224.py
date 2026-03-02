@@ -755,7 +755,7 @@ class Lakeshore224Driver(BaseReadDevice):
         filters_points: List[int] = []
         filters_window: List[int] = []
 
-        for signal_id, opts in sources:
+        for _signal_id, opts in sources:
             if "sensor_type" in opts: sensor_types.append(opts["sensor_type"])
             if "autorange" in opts: autoranges.append(bool(opts["autorange"]))
             if "range" in opts: ranges.append(opts["range"])
@@ -905,8 +905,6 @@ class Lakeshore224Driver(BaseReadDevice):
     def _apply_curves_set(self, inputs: Set[str], missing_policy: str) -> None:
         """Apply curve settings to inputs (curve_policy='set')."""
         for input_name in sorted(inputs, key=lambda x: INPUT_INDEX[x]):
-            cfg = self._input_configs[input_name]
-
             # Check if any signal requests a specific curve
             curve_number = self._get_curve_for_input(input_name)
 

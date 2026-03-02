@@ -1,10 +1,8 @@
 """Tests for Resistance Temperature Plugin"""
 import numpy as np
-import pytest
 from src.core.models import ReadMode, SampleChunk
 from src.plugins.resistance_temp import (
     ResistanceTempPlugin,
-    calculate_tvo_temperature,
 )
 
 

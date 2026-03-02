@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Mapping
 
 import numpy as np
+
 from src.core.models import ReadMode, SampleBatch
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
 
@@ -294,7 +295,6 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         if vb.sceneBoundingRect().contains(pos):
             mouse_point = vb.mapSceneToView(pos)
             x_val = mouse_point.x()
-            y_val = mouse_point.y()
 
             # Set hovering state to pause updates for this plot
             self._hovering_plot_id = plot_id

@@ -328,7 +328,7 @@ class DynamicFormWidget(QtWidgets.QWidget):
         """Update visibility for all parameters based on current values."""
         current_values = self.get_values()
 
-        for param_name, entry in self._widgets.items():
+        for _param_name, entry in self._widgets.items():
             param = entry["param"]
             widget = entry["widget"]
             label = entry["label"]

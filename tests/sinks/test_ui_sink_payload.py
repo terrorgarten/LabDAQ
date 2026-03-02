@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import numpy as np
-
-from src.core.sinks.ui.sink import _build_ui_payload
 from src.core.sinks.ui.aggregator import SeriesSnapshot
+from src.core.sinks.ui.sink import _build_ui_payload
 
 
 def _snapshot(signal_id: str, values: list[float], version: int) -> SeriesSnapshot:

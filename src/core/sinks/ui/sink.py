@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import logging
 import multiprocessing as mp
 import os
@@ -7,7 +8,6 @@ import queue
 import signal
 import threading
 import time
-import csv
 from pathlib import Path
 from typing import Any, Iterable, Optional
 

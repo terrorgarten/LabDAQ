@@ -78,11 +78,6 @@ def test_channel_validation_group_a_ok(mock_session):
     assert "2" in driver._signals
 
 
-def test_channel_validation_group_mix_fail(mock_session):
-    driver = Lakeshore218Driver("ls218", mock_session)
-    # This test is obsolete as per previous analysis
-    pass
-
 def test_channel_validation_cross_group_ok(mock_session):
     driver = Lakeshore218Driver("ls218", mock_session)
     driver.device_settings = {

@@ -259,12 +259,25 @@ def _normalize_serial_number(serial: Any) -> str:
         return serial_str
 
     if serial_str.upper().startswith("TVO-"):
-        serial_str = serial_str.split("-", 1)[-1]
+        serial_str = serial_str.split("-", 1)[-1].strip()
+
+    # Backward compatibility: legacy numeric serials (e.g. "1") map to
+    # canonical dataset keys (prefer historical 26-2021-11-25-* family).
+    if serial_str.isdigit():
+        suffix = str(int(serial_str))
+        preferred = f"26-2021-11-25-{suffix}"
+        if preferred in TVO_CALIBRATION_DATA:
+            return preferred
+
+        matches = [key for key in TVO_CALIBRATION_DATA if key.endswith(f"-{suffix}")]
+        if matches:
+            matches.sort(key=lambda key: (0 if key.startswith("26-2021-11-25-") else 1, key))
+            return matches[0]
 
     return serial_str
 
 
-def get_tvo_coefficients(R: float, serial_no: str) -> np.ndarray:
+def get_tvo_coefficients(R: float, serial_no: Any) -> np.ndarray:
     """Get the calibration coefficients for a given resistance and serial number.
 
     Args:
@@ -274,10 +287,13 @@ def get_tvo_coefficients(R: float, serial_no: str) -> np.ndarray:
     Returns:
         numpy array of 7 polynomial coefficients
     """
-    if serial_no not in TVO_CALIBRATION_DATA:
-        raise ValueError(f"Unknown TVO serial number: {serial_no}. Available: {TVO_SERIAL_NUMBERS}")
+    canonical_serial = _normalize_serial_number(serial_no)
+    if canonical_serial not in TVO_CALIBRATION_DATA:
+        raise ValueError(
+            f"Unknown TVO serial number: {serial_no}. Available: {TVO_SERIAL_NUMBERS}"
+        )
 
-    cal_data = TVO_CALIBRATION_DATA[serial_no]
+    cal_data = TVO_CALIBRATION_DATA[canonical_serial]
     thresholds = cal_data["thresholds"]
     coeffs = cal_data["coeffs"]
 
@@ -330,7 +346,8 @@ class TvoTempPlugin(BaseSignalPlugin):
     Calculates R = V / I, then applies the calibration polynomial for the specified
     TVO sensor serial number to convert resistance to temperature in Kelvin.
 
-    Supported TVO serial numbers: 1-10, 20, 21, 23, 25, 29, 30, 32-36
+    Supported TVO serial numbers are provided by ``TVO_SERIAL_NUMBERS``.
+    Legacy numeric serial IDs (for example ``1``) are accepted.
     """
 
     @classmethod

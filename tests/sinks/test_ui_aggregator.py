@@ -5,12 +5,12 @@ import time
 import numpy as np
 from src.core.models import ReadMode, SampleBatch
 from src.core.sinks.ui.aggregator import (
-    DataAggregator,
-    MinMaxDecimator,
-    RasterDecimator,
-    LTTBDecimator,
     AverageDecimator,
+    DataAggregator,
+    LTTBDecimator,
+    MinMaxDecimator,
     NthPointDecimator,
+    RasterDecimator,
 )
 
 

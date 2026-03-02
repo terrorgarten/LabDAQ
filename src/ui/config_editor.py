@@ -82,28 +82,6 @@ def format_number_with_spaces(value: Any) -> str:
 
     return str(value)
 
-
- # Helper function for consistent formatting (or use your existing one)
-def format_number_with_spaces(value):
-    """Format a number with spaces as thousands separators.
-
-    Returns the value as-is if it's not a number (e.g., 'AUTO').
-    """
-    if isinstance(value, str):
-        # If it's already a string (like "AUTO"), return as-is
-        return value
-    try:
-        # Try to format as number with comma separator, then replace with space
-        if isinstance(value, float):
-            # For floats, use appropriate precision
-            if value == int(value):
-                return "{:,}".format(int(value)).replace(",", " ")
-            return "{:,.6g}".format(value).replace(",", " ")
-        return "{:,}".format(value).replace(",", " ")
-    except (ValueError, TypeError):
-        # If formatting fails, return as string
-        return str(value)
-
 class FormattedSpinBox(QtWidgets.QSpinBox):
     """SpinBox with space-separated thousands and suffix support."""
     def __init__(self, parent=None):
@@ -464,7 +442,7 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
         if has_modes:
             self.mode_combo.setEnabled(True)
-            for name, scpi in modes.items():
+            for name, _scpi in modes.items():
                 # Store friendly name as data, not SCPI command
                 # This ensures consistency with schema validation
                 self.mode_combo.addItem(name, name)
@@ -2989,7 +2967,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             result = msg_box.exec_()
             if result == QtWidgets.QMessageBox.Yes:
                 # Apply the fixes
-                for idx, dev_id, old_driver, new_driver, idn in suggestions:
+                for idx, _dev_id, _old_driver, new_driver, _idn in suggestions:
                     self.devices[idx]["driver"] = new_driver
                 self._refresh_device_table()
                 self.config_changed.emit()
@@ -3238,7 +3216,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
                     # Verify data
                     passed = 0
-                    for ch, chunk in data.items():
+                    for _ch, chunk in data.items():
                         if len(chunk.values) > 0 and not np.all(np.isnan(chunk.values)):
                             passed += 1
 

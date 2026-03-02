@@ -12,16 +12,15 @@ from __future__ import annotations
 
 import csv
 import logging
-import os
-import psutil
-import queue
 import threading
 import time
 import tracemalloc
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Optional
+
+import psutil
 
 logger = logging.getLogger(__name__)
 

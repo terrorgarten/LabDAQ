@@ -1,6 +1,5 @@
 """Tests for Pt100 Resistance Plugin"""
 import numpy as np
-import pytest
 from src.core.models import ReadMode, SampleChunk
 from src.plugins.pt100 import (
     Pt100ResistancePlugin,

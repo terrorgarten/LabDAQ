@@ -1,7 +1,6 @@
 """Tests for Cryofan RPM Plugin."""
 
 import numpy as np
-
 from src.core.models import ReadMode, SampleChunk
 from src.plugins.cryofan_rpm import CryofanRpmPlugin
 

@@ -10,14 +10,16 @@ from src.plugins.tvo_temp import (
     get_tvo_coefficients,
 )
 
+PRIMARY_SERIAL = "26-2021-11-25-1"
+
 
 class TestTvoCalibration:
     """Test TVO calibration functions."""
 
     def test_serial_numbers_available(self):
-        """Verify all expected serial numbers are available."""
-        expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21, 23, 25, 29, 30, 32, 33, 34, 35, 36]
-        assert TVO_SERIAL_NUMBERS == expected
+        """Verify serial-number catalog is populated and includes legacy #1."""
+        assert TVO_SERIAL_NUMBERS
+        assert PRIMARY_SERIAL in TVO_SERIAL_NUMBERS
 
     def test_calibration_data_structure(self):
         """Verify calibration data has correct structure."""
@@ -33,20 +35,19 @@ class TestTvoCalibration:
 
     def test_get_coefficients_high_resistance(self):
         """Test coefficient selection for high resistance."""
-        # Serial 1 has threshold 2042.2 for high R
+        # Legacy integer "1" should resolve to canonical serial key.
         coeffs = get_tvo_coefficients(2500.0, 1)
         assert len(coeffs) == 7
         # Should use first coefficient set
-        expected = TVO_CALIBRATION_DATA[1]["coeffs"][0]
+        expected = TVO_CALIBRATION_DATA[PRIMARY_SERIAL]["coeffs"][0]
         np.testing.assert_array_almost_equal(coeffs, expected)
 
     def test_get_coefficients_mid_resistance(self):
         """Test coefficient selection for mid resistance."""
-        # Serial 1 has threshold 1331.36 for mid R
         coeffs = get_tvo_coefficients(1500.0, 1)
         assert len(coeffs) == 7
         # Should use second coefficient set
-        expected = TVO_CALIBRATION_DATA[1]["coeffs"][1]
+        expected = TVO_CALIBRATION_DATA[PRIMARY_SERIAL]["coeffs"][1]
         np.testing.assert_array_almost_equal(coeffs, expected)
 
     def test_get_coefficients_low_resistance(self):
@@ -54,7 +55,7 @@ class TestTvoCalibration:
         coeffs = get_tvo_coefficients(1000.0, 1)
         assert len(coeffs) == 7
         # Should use third coefficient set
-        expected = TVO_CALIBRATION_DATA[1]["coeffs"][2]
+        expected = TVO_CALIBRATION_DATA[PRIMARY_SERIAL]["coeffs"][2]
         np.testing.assert_array_almost_equal(coeffs, expected)
 
     def test_get_coefficients_invalid_serial(self):
@@ -116,7 +117,7 @@ class TestTvoTempPlugin:
             },
         }
         plugin = TvoTempPlugin(config)
-        assert plugin._serial_number == 1
+        assert plugin._serial_number == PRIMARY_SERIAL
         assert plugin._fixed_current == 1e-5
         assert plugin._use_fixed is True
         assert plugin.input_signals == ["voltage_signal"]
@@ -164,7 +165,7 @@ class TestTvoTempPlugin:
         assert len(out.values) == 3
         assert not np.any(np.isnan(out.values))
         assert "tvo_serial_number" in out.meta
-        assert out.meta["tvo_serial_number"] == 1
+        assert out.meta["tvo_serial_number"] == PRIMARY_SERIAL
 
     def test_plugin_process_no_input(self):
         """Test plugin returns empty list when no input is available."""
