@@ -16,13 +16,13 @@ from src.core.logging_config import (
     set_runtime_log_context,
     setup_colored_logging,
 )
-from src.services.protocol import (
+from src.core.services.protocol import (
     SupervisorClientError,
     build_labdaq_command,
     ensure_supervisor_running,
     send_supervisor_command,
 )
-from src.services.supervisor import run_supervisor_server
+from src.core.services.supervisor import run_supervisor_server
 
 logger = logging.getLogger(__name__)
 setup_colored_logging(level=logging.INFO)

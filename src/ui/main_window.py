@@ -13,7 +13,7 @@ import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
-from src.services.protocol import (
+from src.core.services.protocol import (
     SupervisorClientError,
     build_labdaq_command,
     ensure_supervisor_running,
@@ -501,8 +501,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_start.setEnabled(can_run)
         if not can_run:
             reasons = []
-            if not has_devices: reasons.append("No devices")
-            if not has_signals: reasons.append("No signals")
+            if not has_devices:
+                reasons.append("No devices")
+            if not has_signals:
+                reasons.append("No signals")
             self.btn_start.setToolTip(f"Cannot start: {', '.join(reasons)}")
         else:
             self.btn_start.setToolTip("Start data acquisition")
@@ -558,7 +560,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _save_on_exit(self) -> bool:
         """
-        Save logic for exit. 
+        Save logic for exit.
         Returns True if saved successfully (or user cancelled save-as), False if error.
         """
         try:

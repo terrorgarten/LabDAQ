@@ -30,9 +30,9 @@ hiddenimports = [
     'src.core.runtime_context',
     'src.core.watchdog_policy',
     # Services
-    'src.services.protocol',
-    'src.services.acquisition_service',
-    'src.services.supervisor',
+    'src.core.services.protocol',
+    'src.core.services.acquisition_service',
+    'src.core.services.supervisor',
     # Drivers
     'src.drivers.daq6510',
     'src.drivers.dmm6500',

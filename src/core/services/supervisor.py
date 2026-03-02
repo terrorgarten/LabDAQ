@@ -17,9 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from src.core.runtime_context import RunContext
+from src.core.services.acquisition_service import (
+    check_ni_visa_available,
+    run_acquisition_service,
+)
+from src.core.services.protocol import CONTROL_HOST, CONTROL_PORT, build_labdaq_command
 from src.core.watchdog_policy import WatchdogThresholds, evaluate_health
-from src.services.acquisition_service import check_ni_visa_available, run_acquisition_service
-from src.services.protocol import CONTROL_HOST, CONTROL_PORT, build_labdaq_command
 
 logger = logging.getLogger(__name__)
 

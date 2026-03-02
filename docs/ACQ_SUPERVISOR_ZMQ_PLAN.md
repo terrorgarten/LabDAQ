@@ -139,9 +139,9 @@ Acquisition execution must be process-isolated from UI for stability. Intentiona
 
 ### Implementation tasks
 1. Create service modules:
-   - `src/services/acquisition_service.py`
-   - `src/services/supervisor.py`
-   - `src/services/protocol.py` (typed control/heartbeat messages)
+   - `src/core/services/acquisition_service.py`
+   - `src/core/services/supervisor.py`
+   - `src/core/services/protocol.py` (typed control/heartbeat messages)
 2. Move current run-start ownership:
    - from `src/ui/main_window.py` (`AcquisitionThread`) to supervisor command client.
 3. Add run config snapshot mechanism:

@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
-from src.services.supervisor import (
+from src.core.services.supervisor import (
     ACQ_STARTUP_HEARTBEAT_GRACE_S,
     RestartBudget,
     SupervisorRuntime,
@@ -80,13 +80,13 @@ def supervisor_runtime(
     config_path = tmp_path / "config.yaml"
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
 
-    monkeypatch.setattr("src.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
-    monkeypatch.setattr("src.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
     monkeypatch.setattr(
-        "src.services.supervisor.mp.Queue",
+        "src.core.services.supervisor.mp.Queue",
         lambda maxsize=0: queue.Queue(maxsize=maxsize),
     )
-    monkeypatch.setattr("src.services.supervisor.mp.Process", _FakeProcess)
+    monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FakeProcess)
 
     runtime = SupervisorRuntime()
     return runtime, config_path
@@ -179,13 +179,13 @@ def test_start_run_failure_rolls_back_state(
 ) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
-    monkeypatch.setattr("src.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
-    monkeypatch.setattr("src.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
     monkeypatch.setattr(
-        "src.services.supervisor.mp.Queue",
+        "src.core.services.supervisor.mp.Queue",
         lambda maxsize=0: queue.Queue(maxsize=maxsize),
     )
-    monkeypatch.setattr("src.services.supervisor.mp.Process", _FailingStartProcess)
+    monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FailingStartProcess)
 
     runtime = SupervisorRuntime()
     response = runtime.handle_command(
