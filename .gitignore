@@ -1,0 +1,32 @@
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Test/runtime caches
+.pytest_cache/
+.tmp/
+.tmp_pytest/
+pytest-cache-files-*/
+data/pytest_tmp/
+data/pytest_tmp_run_supervisor/
+
+# Packaged build outputs
+build/
+dist/
+
+# IDE-local state
+.idea/shelf/
+
+# Local runtime outputs and analysis artifacts
+data/
+
+# Local config variants
+configs/local-test-config-*.yaml
+configs/scan_test
+configs/scan_test.yaml
+configs/8dmm-lab-config.yaml
+
+# Local office files
+*.pptx
+~$*.pptx
