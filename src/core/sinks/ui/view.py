@@ -14,7 +14,7 @@ from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
 
 try:
     import pyqtgraph as pg
-    from PyQt5 import QtCore, QtWidgets
+    from PyQt5 import QtCore, QtGui, QtWidgets
 except ImportError as exc:  # pragma: no cover - optional dependency
     raise RuntimeError("PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui]).") from exc
 
@@ -26,6 +26,12 @@ try:
     import psutil
 except Exception:  # pragma: no cover - optional dependency
     psutil = None  # type: ignore[assignment]
+
+
+def _truncate_text(value: str, limit: int) -> str:
+    if len(value) <= limit:
+        return value
+    return value[: max(0, limit - 3)] + "..."
 
 
 @dataclass
@@ -970,6 +976,9 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._status_reason = QtWidgets.QLabel("Waiting for metrics...")
         self._status_reason.setStyleSheet("font-size: 10px; color: #9aa0a6;")
         self._metric_labels: dict[str, QtWidgets.QLabel] = {}
+        self._device_summary_label = QtWidgets.QLabel("Devices: --")
+        self._device_summary_label.setStyleSheet("font-family: Consolas, monospace; color: #9aa0a6;")
+        self._device_table: QtWidgets.QTableWidget | None = None
         self._history_len = 600
         self._history_t: deque[float] = deque(maxlen=self._history_len)
         self._history_lag: deque[float] = deque(maxlen=self._history_len)
@@ -1059,6 +1068,22 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             grid.addWidget(lbl, idx, 0)
             grid.addWidget(val, idx, 1)
         layout.addLayout(grid)
+        layout.addWidget(self._device_summary_label)
+
+        devices_group = QtWidgets.QGroupBox("Device Heartbeats")
+        devices_layout = QtWidgets.QVBoxLayout(devices_group)
+        self._device_table = QtWidgets.QTableWidget(0, 6)
+        self._device_table.setHorizontalHeaderLabels(
+            ["Device", "State", "Last OK (s)", "Errors", "Restart #", "Last Error"]
+        )
+        self._device_table.horizontalHeader().setStretchLastSection(True)
+        self._device_table.verticalHeader().setVisible(False)
+        self._device_table.setAlternatingRowColors(True)
+        self._device_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        self._device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self._device_table.setMinimumHeight(180)
+        devices_layout.addWidget(self._device_table)
+        layout.addWidget(devices_group)
 
         plots_group = QtWidgets.QGroupBox("Live Metrics")
         plots_layout = QtWidgets.QVBoxLayout(plots_group)
@@ -1235,6 +1260,7 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._history_backend_mem.append(float(backend_mem) if backend_mem is not None else 0.0)
         self._history_ui_mem.append(float(ui_mem) if ui_mem is not None else 0.0)
         self._update_plots()
+        self._update_device_panel(metrics)
 
         warn_reasons: list[str] = []
         crit_reasons: list[str] = []
@@ -1293,6 +1319,60 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             self._status_value.setStyleSheet("font-weight: 700; color: #06d6a0;")
             self._status_reason.setText("Within configured thresholds")
             self._status_reason.setStyleSheet("font-size: 10px; color: #9aa0a6;")
+
+    def _update_device_panel(self, metrics: dict[str, Any]) -> None:
+        if self._device_table is None:
+            return
+        summary = metrics.get("device_health_summary")
+        if not isinstance(summary, dict):
+            summary = {}
+        total = int(summary.get("devices_total", metrics.get("devices_total", 0)) or 0)
+        healthy = int(summary.get("devices_healthy", metrics.get("devices_healthy", 0)) or 0)
+        degraded = int(summary.get("devices_degraded", metrics.get("devices_degraded", 0)) or 0)
+        restarting = int(summary.get("devices_restarting", metrics.get("devices_restarting", 0)) or 0)
+        unavailable = int(summary.get("devices_unavailable", metrics.get("devices_unavailable", 0)) or 0)
+        self._device_summary_label.setText(
+            f"Devices H/D/R/U: {healthy}/{degraded}/{restarting}/{unavailable} (total={total})"
+        )
+
+        rows = metrics.get("device_health_rows")
+        if not isinstance(rows, list):
+            rows = []
+        self._device_table.setRowCount(len(rows))
+
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            device_id = str(row.get("device_id", "-"))
+            state = str(row.get("state", "unknown"))
+            last_ok = row.get("last_success_age_s")
+            errors = row.get("consecutive_errors")
+            restart_attempt = row.get("restart_attempt")
+            error_kind = str(row.get("last_error_kind") or "")
+            error_msg = str(row.get("last_error_message") or "")
+            last_error = error_kind if not error_msg else f"{error_kind}: {error_msg}"
+
+            values = [
+                device_id,
+                state,
+                "--" if last_ok is None else f"{float(last_ok):.1f}",
+                str(errors if errors is not None else 0),
+                str(restart_attempt if restart_attempt is not None else 0),
+                _truncate_text(last_error, 160),
+            ]
+            for col, value in enumerate(values):
+                item = QtWidgets.QTableWidgetItem(value)
+                if col == 1:
+                    lowered = state.lower()
+                    if lowered == "healthy":
+                        item.setForeground(QtGui.QColor("#06d6a0"))
+                    elif lowered in {"degraded", "restarting"}:
+                        item.setForeground(QtGui.QColor("#ffd166"))
+                    elif lowered == "unavailable":
+                        item.setForeground(QtGui.QColor("#ef476f"))
+                self._device_table.setItem(idx, col, item)
+
+        self._device_table.resizeColumnsToContents()
 
     def _update_plots(self) -> None:
         if not self._history_t:

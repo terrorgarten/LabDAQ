@@ -9,7 +9,7 @@ import signal
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 try:
     # multiprocessing.Event is a factory; the concrete type lives in multiprocessing.synchronize
@@ -221,6 +221,7 @@ class PyQtGraphSink(BaseSink):
         self._stats_last_batch_arrival_ts = 0.0
         self._started_at = time.time()
         self._proc = None
+        self._device_health_provider: Callable[[], dict[str, dict[str, Any]]] | None = None
         if psutil is not None:
             try:
                 self._proc = psutil.Process(os.getpid())
@@ -247,6 +248,11 @@ class PyQtGraphSink(BaseSink):
     def set_performance_monitor(self, monitor: Any) -> None:
         """Set the performance monitor for metrics collection."""
         self._perf_monitor = monitor
+
+    def set_device_health_provider(
+        self, provider: Callable[[], dict[str, dict[str, Any]]]
+    ) -> None:
+        self._device_health_provider = provider
 
     def detach(self) -> None:
         if self._subscription:
@@ -443,23 +449,68 @@ class PyQtGraphSink(BaseSink):
                         )
                     except Exception:
                         pass
+                device_health = {}
+                if self._device_health_provider is not None:
+                    try:
+                        device_health = self._device_health_provider() or {}
+                    except Exception:
+                        device_health = {}
+                device_rows = []
+                counts = {
+                    "devices_total": 0,
+                    "devices_healthy": 0,
+                    "devices_degraded": 0,
+                    "devices_restarting": 0,
+                    "devices_unavailable": 0,
+                }
+                for device_id, item in sorted(device_health.items()):
+                    if not isinstance(item, dict):
+                        continue
+                    state = str(item.get("state", "")).strip().lower()
+                    if state == "healthy":
+                        counts["devices_healthy"] += 1
+                    elif state == "degraded":
+                        counts["devices_degraded"] += 1
+                    elif state == "restarting":
+                        counts["devices_restarting"] += 1
+                    elif state == "unavailable":
+                        counts["devices_unavailable"] += 1
+                    counts["devices_total"] += 1
+                    device_rows.append(
+                        {
+                            "device_id": device_id,
+                            "state": state or "unknown",
+                            "last_success_age_s": item.get("last_success_age_s"),
+                            "consecutive_errors": item.get("consecutive_errors"),
+                            "restart_attempt": item.get("restart_attempt"),
+                            "last_error_kind": item.get("last_error_kind"),
+                            "last_error_message": item.get("last_error_message"),
+                        }
+                    )
+                payload = {
+                    "timestamp": now,
+                    "uptime_s": now - self._started_at,
+                    "queue_size": int(queue_size),
+                    "queue_max": int(self._transport_queue_size),
+                    "updates_sent": sent,
+                    "updates_dropped": dropped,
+                    "incremental_updates": inc,
+                    "full_updates": full,
+                    "bytes_sent": bytes_sent,
+                    "lag_s": float(sample_age),
+                    "sample_age_s": float(sample_age),
+                    "transport_idle_s": float(transport_idle),
+                    "backend_cpu_percent": proc_cpu,
+                    "backend_memory_mb": proc_mem_mb,
+                    "device_health_summary": counts,
+                    "device_health_rows": device_rows,
+                    "devices_total": counts["devices_total"],
+                    "devices_healthy": counts["devices_healthy"],
+                    "devices_degraded": counts["devices_degraded"],
+                    "devices_restarting": counts["devices_restarting"],
+                    "devices_unavailable": counts["devices_unavailable"],
+                }
                 if self._config.debug_monitor and self._metrics_queue is not None:
-                    payload = {
-                        "timestamp": now,
-                        "uptime_s": now - self._started_at,
-                        "queue_size": int(queue_size),
-                        "queue_max": int(self._transport_queue_size),
-                        "updates_sent": sent,
-                        "updates_dropped": dropped,
-                        "incremental_updates": inc,
-                        "full_updates": full,
-                        "bytes_sent": bytes_sent,
-                        "lag_s": float(sample_age),
-                        "sample_age_s": float(sample_age),
-                        "transport_idle_s": float(transport_idle),
-                        "backend_cpu_percent": proc_cpu,
-                        "backend_memory_mb": proc_mem_mb,
-                    }
                     try:
                         if self._metrics_queue.full():
                             try:
@@ -469,7 +520,7 @@ class PyQtGraphSink(BaseSink):
                         self._metrics_queue.put_nowait(payload)
                     except Exception:
                         pass
-                    self._write_debug_metrics_row(payload)
+                self._write_debug_metrics_row(payload)
                 self._metrics_stop.wait(timeout=metrics_interval)
 
         self._metrics_stop.clear()
@@ -505,6 +556,11 @@ class PyQtGraphSink(BaseSink):
                 "transport_idle_s",
                 "backend_cpu_percent",
                 "backend_memory_mb",
+                "devices_total",
+                "devices_healthy",
+                "devices_degraded",
+                "devices_restarting",
+                "devices_unavailable",
             ]
             self._debug_metrics_writer = csv.DictWriter(self._debug_metrics_fh, fieldnames=fieldnames)
             if self._debug_metrics_fh.tell() == 0:
@@ -519,7 +575,9 @@ class PyQtGraphSink(BaseSink):
         if not self._debug_metrics_writer or not self._debug_metrics_fh:
             return
         try:
-            self._debug_metrics_writer.writerow(payload)
+            fieldnames = self._debug_metrics_writer.fieldnames or []
+            row = {key: payload.get(key) for key in fieldnames}
+            self._debug_metrics_writer.writerow(row)
             self._debug_metrics_fh.flush()
         except Exception:
             pass
