@@ -8,10 +8,11 @@ if "%~1"=="" goto :usage
 
 set "VERSION=%~1"
 set "SCRIPT_DIR=%~dp0"
-set "PYTHON_EXE=%SCRIPT_DIR%.venv\Scripts\python.exe"
-set "MAIN_WINDOW_FILE=%SCRIPT_DIR%src\ui\main_window.py"
-set "BUILD_DIR=%SCRIPT_DIR%build"
-set "DIST_DIR=%SCRIPT_DIR%dist"
+for %%I in ("%SCRIPT_DIR%..") do set "PROJECT_ROOT=%%~fI"
+set "PYTHON_EXE=%PROJECT_ROOT%\.venv\Scripts\python.exe"
+set "MAIN_WINDOW_FILE=%PROJECT_ROOT%\src\ui\main_window.py"
+set "BUILD_DIR=%PROJECT_ROOT%\build"
+set "DIST_DIR=%PROJECT_ROOT%\dist"
 set "STAGING_DIR=%DIST_DIR%\labdaq"
 set "VERSIONED_DIR=%DIST_DIR%\labdaq-%VERSION%"
 set "NETWORK_DIR=X:\03- Lab Equipment\DAQ-Software\LabDAQ"
@@ -81,7 +82,7 @@ echo.
 echo Building LabDAQ executable...
 echo This may take several minutes...
 echo.
-pushd "%SCRIPT_DIR%"
+pushd "%PROJECT_ROOT%"
 "%PYTHON_EXE%" -m PyInstaller labdaq.spec --clean --noconfirm
 if errorlevel 1 (
     popd
@@ -107,7 +108,7 @@ if not exist "%VERSIONED_DIR%\configs" mkdir "%VERSIONED_DIR%\configs"
 if not exist "%VERSIONED_DIR%\data" mkdir "%VERSIONED_DIR%\data"
 
 echo Copying configuration files...
-pushd "%SCRIPT_DIR%"
+pushd "%PROJECT_ROOT%"
 for %%f in (system.*.yaml multiplexor*.yaml) do (
     if exist "%%f" copy /y "%%f" "%VERSIONED_DIR%\configs\" >nul
 )
