@@ -60,6 +60,17 @@ _SENSOR_TYPES: Dict[str, int] = {
 _SENSOR_TYPE_NAMES = list(_SENSOR_TYPES.keys())
 _SENSOR_TYPE_FROM_CODE: Dict[int, str] = {v: k for k, v in _SENSOR_TYPES.items()}
 
+
+def _sensor_type_option_key(input_name: str) -> str:
+    """Device-level option name for per-input sensor type."""
+    return f"input_{input_name.lower()}_sensor_type"
+
+
+_INPUT_SENSOR_OPTION_MAP: Dict[str, str] = {
+    input_name: _sensor_type_option_key(input_name)
+    for input_name in INPUT_ORDER
+}
+
 # Range codes per sensor type
 # Diode ranges (INTYPE range parameter when sensor_type=1)
 _DIODE_RANGES: Dict[str, int] = {
@@ -240,8 +251,10 @@ class Lakeshore224Driver(BaseReadDevice):
                 "temperature_C": "Temperature (°C)",
                 "sensor_units": "Sensor Units",
             },
-            # Sensor Mapping Strategy
-            "sensor_map_strategy": "per_signal",
+            # Sensor Mapping Strategy: configure sensor type at device level per input.
+            "sensor_map_strategy": "global_groups",
+            "sensor_groups": {input_name: [input_name] for input_name in INPUT_ORDER},
+            "group_sensor_option_map": _INPUT_SENSOR_OPTION_MAP.copy(),
 
             "ranges_by_sensor_type": {
                 stype: list(ranges.keys())
@@ -277,6 +290,21 @@ class Lakeshore224Driver(BaseReadDevice):
     @classmethod
     def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
         """Define global device configuration parameters."""
+        sensor_type_options = [
+            ParameterOption(label=name, value=name)
+            for name in _SENSOR_TYPE_NAMES
+        ]
+        input_sensor_parameters = [
+            DriverParameter(
+                name=_INPUT_SENSOR_OPTION_MAP[input_name],
+                label=f"Input {input_name} Sensor Type",
+                type="select",
+                options=sensor_type_options,
+                default="Diode",
+                description=f"Sensor type for physical input {input_name}.",
+            )
+            for input_name in INPUT_ORDER
+        ]
 
         read_strategy = DriverParameter(
             name="read_strategy",
@@ -394,6 +422,7 @@ class Lakeshore224Driver(BaseReadDevice):
 
         return DeviceGlobalConfigDefinition(
             parameters=[
+                *input_sensor_parameters,
                 read_strategy,
                 bulk_threshold,
                 curve_policy,
@@ -551,6 +580,13 @@ class Lakeshore224Driver(BaseReadDevice):
     @classmethod
     def validate_global_configuration(cls, settings: Dict[str, Any]) -> None:
         """Validate global device settings."""
+        for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
+            sensor_type = settings.get(opt_key)
+            if sensor_type is not None and sensor_type not in _SENSOR_TYPES:
+                raise ValueError(
+                    f"Invalid sensor type '{sensor_type}' for input {input_name} ({opt_key})."
+                )
+
         read_strategy = settings.get("read_strategy", "auto")
         if read_strategy not in _READ_STRATEGIES:
             raise ValueError(f"Invalid read_strategy: {read_strategy}")
@@ -645,6 +681,8 @@ class Lakeshore224Driver(BaseReadDevice):
             "filter_points": int(get_device_opt("filter_points", 5)),
             "filter_window": int(get_device_opt("filter_window", 2)),
         }
+        for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
+            self._device_opts[opt_key] = get_device_opt(opt_key, "Diode")
 
         self._status_enabled = self._device_opts["status_enabled"]
         self._status_period_s = max(0.1, self._device_opts["status_period_s"])
@@ -774,7 +812,16 @@ class Lakeshore224Driver(BaseReadDevice):
                 if "filter_window" in opts: filters_window.append(int(opts["filter_window"]))
 
         # Check consistency and use defaults
-        sensor_type = self._consistent_or_default(sensor_types, "Diode", f"sensor_type for input {input_name}")
+        default_sensor_type = str(
+            self._device_opts.get(_INPUT_SENSOR_OPTION_MAP[input_name], "Diode")
+        )
+        sensor_type = self._consistent_or_default(
+            sensor_types,
+            default_sensor_type,
+            f"sensor_type for input {input_name}",
+        )
+        if sensor_type not in _SENSOR_TYPES:
+            raise ValueError(f"Invalid sensor_type '{sensor_type}' for input {input_name}")
 
         # Hardware Constraint: Diode always autorange=0, compensation=0
         if sensor_type == "Diode":

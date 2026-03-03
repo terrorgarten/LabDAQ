@@ -123,6 +123,8 @@ class TestConfigDefinitions:
         config = Lakeshore224Driver.get_global_config_definition()
         param_names = [p.name for p in config.parameters]
 
+        assert "input_a_sensor_type" in param_names
+        assert "input_d5_sensor_type" in param_names
         assert "read_strategy" in param_names
         assert "bulk_threshold" in param_names
         assert "curve_policy" in param_names
@@ -273,6 +275,38 @@ class TestConfiguration:
 
         with pytest.raises(ValueError, match="Inconsistent"):
             driver.configure_channels(channel_settings)
+
+    def test_device_level_sensor_type_used_when_signal_option_missing(self, driver):
+        """Input sensor type should come from device-level options when signal has no sensor_type."""
+        driver.configure_device({"input_a_sensor_type": "NTC RTD"})
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "readout": "sensor_units"},
+            ),
+        }
+
+        driver.configure_channels(channel_settings)
+
+        assert driver._input_configs["A"].sensor_type == "NTC RTD"
+
+    def test_signal_sensor_type_overrides_device_level(self, driver):
+        """Per-signal sensor_type remains a backward-compatible override."""
+        driver.configure_device({"input_a_sensor_type": "NTC RTD"})
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "sensor_type": "Platinum RTD", "readout": "sensor_units"},
+            ),
+        }
+
+        driver.configure_channels(channel_settings)
+
+        assert driver._input_configs["A"].sensor_type == "Platinum RTD"
 
 
 class TestAcquisition:
