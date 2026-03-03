@@ -75,7 +75,7 @@ pip install -e .[ui]
 ### Build Standalone Executable
 
 ```bash
-build_exe.bat
+scripts/build_exe.bat
 ```
 
 The executable will be in `dist/labdaq/`. Copy the entire folder to run on machines without Python.
