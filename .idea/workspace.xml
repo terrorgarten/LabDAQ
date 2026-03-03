@@ -5,31 +5,40 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat: UI UX improvements of the config UI: flush every removed, timestamps in csv files, device discovery speed improved">
-      <change afterPath="$PROJECT_DIR$/configs/multi-device-grouped.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/configs/plot-groups-demo.yaml" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/data/poc_ic_test/20251216_vi_test_sharp.csv" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/data/poc_ic_test/20251216_vi_test_sharp_2.csv" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/data/poc_ic_test/poc_ic_test.ipynb" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/docs/SIGNAL_GROUPS.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/docs/SIGNAL_GROUPS_IMPLEMENTATION.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/docs/TODO.md" afterDir="false" />
-      <change afterPath="$PROJECT_DIR$/src/ui/assets/checkmark.svg" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/docs/BUGFIXES.md" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/copilotDiffState.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/copilotDiffState.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/configs/werka_ready.yaml" beforeDir="false" afterPath="$PROJECT_DIR$/configs/weronika_test.yaml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/dist/labdaq/configs/critical-current-test.yaml" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/build_exe.bat" beforeDir="false" afterPath="$PROJECT_DIR$/build_exe.bat" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/docs/ACQ_SUPERVISOR_ZMQ_PLAN.md" beforeDir="false" afterPath="$PROJECT_DIR$/docs/ACQ_SUPERVISOR_ZMQ_PLAN.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/docs/MONITORING.md" beforeDir="false" afterPath="$PROJECT_DIR$/docs/MONITORING.md" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/worker.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/acquisition_service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/acquisition_service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/supervisor.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/supervisor.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/ui/config_editor.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/config_editor.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/view.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/view.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/ui/main_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/main_window.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/ui/theme.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/theme.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/core/test_device_worker_faults.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/core/test_device_worker_faults.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/core/test_supervisor_budget.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/core/test_supervisor_budget.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
     <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="CopilotPersistence">
+    <persistenceIdMap>
+      <entry key="_C:/Users/mkonopik/PycharmProjects/labdaq" value="35jrvDQkbbi6SUDk7I83H3r62EW" />
+    </persistenceIdMap>
+  </component>
+  <component name="CopilotUserSelectedModel">
+    <selectedModels>
+      <entry key="chat-panel" value="GPT-5.2-Codex" />
+      <entry key="agent-panel" value="GPT-5.2-Codex" />
+      <entry key="edit-panel" value="GPT-5 mini" />
+    </selectedModels>
   </component>
   <component name="FileTemplateManagerImpl">
     <option name="RECENT_TEMPLATES">
@@ -42,7 +51,7 @@
   <component name="Git.Settings">
     <option name="RECENT_BRANCH_BY_REPOSITORY">
       <map>
-        <entry key="$PROJECT_DIR$" value="feat/plugins" />
+        <entry key="$PROJECT_DIR$" value="feat/supervisor" />
       </map>
     </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
@@ -87,7 +96,7 @@
     &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
     &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
     &quot;SHARE_PROJECT_CONFIGURATION_FILES&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;feat/control-center-gui&quot;,
+    &quot;git-widget-placeholder&quot;: &quot;feat/device-reliability&quot;,
     &quot;last_opened_file_path&quot;: &quot;C:/Users/mkonopik/PycharmProjects/labdaq/data/poc_ic_test&quot;,
     &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
     &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
@@ -164,6 +173,7 @@
       <workItem from="1765544448814" duration="7891000" />
       <workItem from="1765801365830" duration="25381000" />
       <workItem from="1767599439195" duration="23863000" />
+      <workItem from="1772545264171" duration="365000" />
     </task>
     <task id="LOCAL-00001" summary="initial commit">
       <option name="closed" value="true" />
