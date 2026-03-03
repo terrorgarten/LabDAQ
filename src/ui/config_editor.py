@@ -1236,7 +1236,8 @@ class DeviceConfigDialog(QtWidgets.QDialog):
 
             if "enum" in prop_def:
                 widget = QtWidgets.QComboBox()
-                widget.addItems(prop_def["enum"])
+                enum_values = sorted(prop_def["enum"], key=lambda item: str(item).casefold())
+                widget.addItems([str(item) for item in enum_values])
                 default_val = prop_def.get("default")
                 if default_val:
                     idx = widget.findText(str(default_val))
@@ -1856,7 +1857,14 @@ class PluginConfigDialog(QtWidgets.QDialog):
                     # Dropdown with predefined choices
                     widget = QtWidgets.QComboBox()
                     choices = p.get("choices", [])
-                    for choice in choices:
+                    for choice in sorted(
+                        choices,
+                        key=lambda item: str(
+                            item.get("label", item.get("value"))
+                            if isinstance(item, dict)
+                            else item
+                        ).casefold(),
+                    ):
                         if isinstance(choice, dict):
                             # choice = {"value": ..., "label": ...}
                             widget.addItem(str(choice.get("label", choice.get("value"))), choice.get("value"))

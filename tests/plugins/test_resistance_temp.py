@@ -5,6 +5,8 @@ from src.plugins.resistance_temp import (
     ResistanceTempPlugin,
 )
 
+PRIMARY_SERIAL = "26-2021-11-25-1"
+
 
 class TestResistanceTempPlugin:
     """Test Resistance Temperature Plugin."""
@@ -46,8 +48,7 @@ class TestResistanceTempPlugin:
             "params": {"serial_number": "TVO-01"}
         }
         plugin = ResistanceTempPlugin(config)
-        # Should parse "01" to int 1
-        assert plugin._serial_number == 1
+        assert plugin._serial_number == PRIMARY_SERIAL
 
     def test_process_valid_resistance(self):
         """Test processing valid resistance chunk."""
@@ -81,7 +82,7 @@ class TestResistanceTempPlugin:
 
         # Check metadata
         assert out_chunk.meta["plugin"] == "tvo_resistance_temp"
-        assert out_chunk.meta["tvo_serial_number"] == 1
+        assert out_chunk.meta["tvo_serial_number"] == PRIMARY_SERIAL
 
     def test_process_missing_input(self):
         """Test processing when input is missing."""

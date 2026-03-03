@@ -177,7 +177,7 @@ class DynamicFormWidget(QtWidgets.QWidget):
 
             # Populate options (may be updated later if dependent)
             if param.options:
-                for opt in param.options:
+                for opt in sorted(param.options, key=lambda item: str(item.label).casefold()):
                     widget.addItem(opt.label, opt.value)
 
             # Allow custom input if specified
@@ -289,7 +289,7 @@ class DynamicFormWidget(QtWidgets.QWidget):
         # Update combo
         widget.blockSignals(True)
         widget.clear()
-        for opt in new_options:
+        for opt in sorted(new_options, key=lambda item: str(item.label).casefold()):
             widget.addItem(opt.label, opt.value)
 
         # Try to restore previous value
