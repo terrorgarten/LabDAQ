@@ -148,6 +148,28 @@ ui:
           color: "#00d1b2"
 ```
 
+### Reliability Configuration
+
+Device-level heartbeat/restart behavior is configured under `reliability.device`:
+
+```yaml
+reliability:
+  device:
+    heartbeat_interval_s: 1.0
+    progress_timeout_s: 30.0
+    max_consecutive_errors_before_restart: 5
+    restart_max_attempts: 5
+    restart_window_s: 600.0
+    restart_delay_schedule_s: [10, 20, 30, 45, 60]
+```
+
+Notes:
+- Supervisor watchdog (acquisition-process restart) uses staged cooldowns: `20s, 30s, 40s, 50s, 60s`.
+- Device workers expose health state (`healthy|degraded|restarting|unavailable`) to supervisor status and Debug Monitor.
+- Supervisor writes both:
+  - run metrics CSV (`data/metrics/*_supervisor_metrics.csv`)
+  - run event JSONL (`data/metrics/*_supervisor_events.jsonl`)
+
 ### UI Configuration
 
 | Option | Default | Description |

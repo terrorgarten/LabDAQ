@@ -28,13 +28,16 @@ Draft v5. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3+ pending.
 - Phase 2 watchdog implementation:
   - acquisition heartbeat channel (service -> supervisor)
   - heartbeat timeout + progress timeout evaluation
-  - automatic acquisition restart with exponential backoff (cap 60s)
+  - automatic acquisition restart with staged cooldowns per attempt (`20s, 30s, 40s, 50s, 60s`)
   - acquisition restart budget enforcement (5 attempts / 10 min)
   - explicit FAILED state when restart budget exhausted.
 - Minimal postmortem telemetry:
   - supervisor writes run-scoped metrics CSV in `data/metrics/`
-  - includes process CPU/RSS (supervisor/acq/UI), watchdog ages, and bus congestion counters
+  - includes process CPU/RSS (supervisor/acq/UI), watchdog ages, bus counters, restart cooldown, and device health summary counters
   - one row per second while run is active.
+- Structured reliability events:
+  - supervisor writes run-scoped JSONL (`*_supervisor_events.jsonl`)
+  - includes restart scheduling/outcomes, budget exhaustion, acquisition exits, and device health transitions.
 - Phase 2 production-hardening updates (2026-02-27):
   - startup rollback path added: if acquisition process spawn fails, supervisor returns explicit `start_failed:*` and restores clean `idle` state.
   - restart budgets are reset per new run start (no carry-over between independent runs).
@@ -66,7 +69,7 @@ Draft v5. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3+ pending.
 - NI-VISA runtime/drivers are mandatory for acquisition startup.
 - Main UI launches runs for operator UX.
 - Supervisor owns lifecycle while run is active.
-- Restart policy uses exponential backoff.
+- Acquisition restart policy uses staged cooldowns (`20s, 30s, 40s, 50s, 60s`) with cap 60s.
 - Restart creates a new CSV file.
 - Live plot decimation remains in live plot UI.
 - Week-long target: 40 devices @ 1 Hz, 72h plot window, decimation enabled.
@@ -185,10 +188,13 @@ Acquisition execution must be process-isolated from UI for stability. Intentiona
 ## Phase 2: Watchdog + Heartbeat (acquisition only) (3-4 days)
 ### Heartbeat model
 Heartbeat payload from acquisition (every 1s):
-- `service`, `pid`, `run_id`, `uptime_s`, `timestamp`
-- `samples_total`, `batches_total`, `last_sample_ts`
-- `rss_mb`, `cpu_pct`
-- optional: bus drops, queue depth metrics
+- `run_id`, `session_id`, `restart_attempt`, `timestamp_s`, `uptime_s`
+- `progress_counter` (bus-published monotonic counter)
+- bus counters: `bus_published`, `bus_enqueued`, `bus_dropped`, `bus_subscribers`
+- heartbeat transport counter: `heartbeat_drop_count`
+- device health:
+  - `device_health_summary` (`devices_total`, `devices_healthy`, `devices_degraded`, `devices_restarting`, `devices_unavailable`)
+  - `device_health` map with per-device status/ages/error metadata.
 
 ### Watchdog rules
 - `Heartbeat timeout`: no heartbeat for `N` seconds.
@@ -199,7 +205,8 @@ Heartbeat payload from acquisition (every 1s):
   - do not stop acquisition unless explicit operator stop/close command is received.
 
 ### Restart policy
-- Exponential backoff sequence: `1s, 2s, 4s, 8s, ...`, capped (e.g. 60s).
+- Acquisition restart cooldown sequence: `20s, 30s, 40s, 50s, 60s`.
+- UI restart still uses exponential backoff, capped at 60s.
 - Acquisition restart budget: max `5 restarts / 10 min`.
 - UI restart budget: max `10 restarts / 5 min`.
 - On each restart, new CSV file created (already required).
@@ -347,7 +354,7 @@ Per data message:
 - Budget lifecycle:
   - restart budgets reset for each new run.
 - Status/reporting:
-  - `status` exposes heartbeat/progress ages, restart-window counters, and metrics CSV path.
+  - `status` exposes heartbeat/progress ages, restart-window counters, metrics CSV path, event JSONL path, cooldown remaining, and latest device health summary.
 
 ### Out of scope in this verification pass
 - Phase 3 ZMQ transport (intentionally deferred).

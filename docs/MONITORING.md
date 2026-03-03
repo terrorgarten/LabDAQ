@@ -10,6 +10,39 @@ LabDAQ includes a comprehensive performance monitoring system that tracks:
 
 Metrics are automatically collected and written to CSV files for analysis.
 
+## Reliability Postmortem Data
+
+For run-failure analysis, collect these run-scoped files from `data/metrics/`:
+- `*_supervisor_metrics.csv`
+- `*_supervisor_events.jsonl`
+- `ui_debug_metrics*.csv` (per UI group, when enabled)
+
+### Supervisor Metrics (`*_supervisor_metrics.csv`)
+
+Key reliability fields:
+- `acq_state`, `acq_failure_reason`, `restart_attempt`
+- `acq_watchdog_heartbeat_age_s`, `acq_watchdog_progress_age_s`
+- `acq_restart_cooldown_remaining_s`
+- `acq_heartbeat_drop_count`
+- `acq_bus_published`, `acq_bus_enqueued`, `acq_bus_dropped`, `acq_bus_subscribers`
+- `acq_devices_total`, `acq_devices_healthy`, `acq_devices_degraded`, `acq_devices_restarting`, `acq_devices_unavailable`
+
+### Supervisor Events (`*_supervisor_events.jsonl`)
+
+Primary event types:
+- `run_started`, `run_stop_requested`, `run_stopped`
+- `acquisition_process_exit`
+- `acquisition_restart_scheduled`, `acquisition_restart_failed`, `acquisition_restarted`, `acquisition_restart_budget_exhausted`
+- `device_health_transition`
+- `acquisition_heartbeat_drop_count_increased`
+
+### UI Debug Metrics (`ui_debug_metrics*.csv`)
+
+Includes transport + device summary counters:
+- `lag_s`, `sample_age_s`, `transport_idle_s`
+- `queue_size`, `queue_max`, `updates_dropped`
+- `devices_total`, `devices_healthy`, `devices_degraded`, `devices_restarting`, `devices_unavailable`
+
 ## Running a Benchmark
 
 ### Basic Usage
