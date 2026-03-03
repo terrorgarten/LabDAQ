@@ -14,6 +14,7 @@ class DeviceConfig(BaseModel):
     id: str
     resource: str
     driver_hint: str | None = None
+    critical: bool = True
     options: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -149,12 +150,41 @@ class PluginsConfig(BaseModel):
     global_plugins: list[GlobalPluginConfig] = Field(default_factory=list)
 
 
+class DeviceReliabilityConfig(BaseModel):
+    heartbeat_interval_s: float = Field(default=1.0, gt=0.05, le=30.0)
+    progress_timeout_s: float = Field(default=30.0, gt=1.0, le=3600.0)
+    max_consecutive_errors_before_restart: int = Field(default=5, ge=1, le=1000)
+    restart_max_attempts: int = Field(default=5, ge=1, le=100)
+    restart_window_s: float = Field(default=600.0, gt=1.0, le=86400.0)
+    restart_delay_schedule_s: list[float] = Field(
+        default_factory=lambda: [10.0, 20.0, 30.0, 45.0, 60.0]
+    )
+
+    @model_validator(mode="after")
+    def validate_restart_schedule(self) -> "DeviceReliabilityConfig":
+        if not self.restart_delay_schedule_s:
+            raise ValueError("restart_delay_schedule_s must not be empty")
+        cleaned: list[float] = []
+        for raw in self.restart_delay_schedule_s:
+            value = float(raw)
+            if value <= 0:
+                raise ValueError("restart_delay_schedule_s values must be > 0")
+            cleaned.append(value)
+        self.restart_delay_schedule_s = cleaned
+        return self
+
+
+class ReliabilityConfig(BaseModel):
+    device: DeviceReliabilityConfig = Field(default_factory=DeviceReliabilityConfig)
+
+
 class SystemConfig(BaseModel):
     devices: list[DeviceConfig]
     signals: list[SignalConfig]
     csv_sink: CsvSinkConfig = Field(default_factory=CsvSinkConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    reliability: ReliabilityConfig = Field(default_factory=ReliabilityConfig)
 
     @model_validator(mode="after")
     def validate_references(self) -> "SystemConfig":

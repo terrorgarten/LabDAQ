@@ -98,6 +98,14 @@ def run_acquisition_service(
             now_monotonic = time.monotonic()
             if now_monotonic - last_heartbeat_monotonic >= max(0.2, heartbeat_interval_s):
                 bus_stats = bus.stats()
+                device_summary: dict[str, int] = {}
+                device_health: dict[str, dict[str, Any]] = {}
+                if orchestrator is not None:
+                    try:
+                        device_summary = orchestrator.device_health_summary()
+                        device_health = orchestrator.device_health_snapshot()
+                    except Exception as exc:
+                        logger.debug("Failed collecting device health snapshot: %s", exc)
                 heartbeat_payload = {
                     "kind": "acq_heartbeat",
                     "timestamp_s": time.time(),
@@ -111,6 +119,8 @@ def run_acquisition_service(
                     "bus_dropped": int(bus_stats.dropped),
                     "bus_subscribers": int(bus_stats.subscriber_count),
                     "heartbeat_drop_count": int(heartbeat_drop_count),
+                    "device_health_summary": device_summary,
+                    "device_health": device_health,
                 }
                 heartbeat_drop_count += _emit_heartbeat(heartbeat_queue, heartbeat_payload)
                 last_heartbeat_monotonic = now_monotonic

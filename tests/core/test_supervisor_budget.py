@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from src.core.services.supervisor import (
+    ACQ_RESTART_DELAY_SCHEDULE,
     ACQ_STARTUP_HEARTBEAT_GRACE_S,
     RestartBudget,
     SupervisorRuntime,
@@ -139,8 +140,15 @@ def test_restart_when_acquisition_process_exits(
     proc._alive = False  # type: ignore[attr-defined]
     proc.exitcode = 33
 
+    now_s = time.time()
     with runtime._lock:  # type: ignore[attr-defined]
-        runtime._monitor_acquisition_locked(now_s=time.time())
+        runtime._monitor_acquisition_locked(now_s=now_s)
+        assert runtime._acq_state == "restarting"  # type: ignore[attr-defined]
+        assert runtime._run_context is not None  # type: ignore[attr-defined]
+        assert runtime._run_context.restart_attempt == 0  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(
+            now_s=now_s + float(ACQ_RESTART_DELAY_SCHEDULE[0]) + 0.1
+        )
 
     assert runtime._acq_state == "running"  # type: ignore[attr-defined]
     assert runtime._run_context is not None  # type: ignore[attr-defined]
@@ -166,6 +174,12 @@ def test_restart_on_watchdog_heartbeat_timeout(
         runtime._acq_last_heartbeat_s = now_s - 20.0  # type: ignore[attr-defined]
         runtime._acq_last_progress_s = now_s  # type: ignore[attr-defined]
         runtime._monitor_acquisition_locked(now_s=now_s)
+        assert runtime._acq_state == "restarting"  # type: ignore[attr-defined]
+        assert runtime._run_context is not None  # type: ignore[attr-defined]
+        assert runtime._run_context.restart_attempt == 0  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(
+            now_s=now_s + float(ACQ_RESTART_DELAY_SCHEDULE[0]) + 0.1
+        )
 
     assert runtime._run_context is not None  # type: ignore[attr-defined]
     assert runtime._run_context.restart_attempt == 1  # type: ignore[attr-defined]
@@ -292,6 +306,10 @@ def test_watchdog_restarts_after_startup_grace_expires(
         runtime._acq_watchdog_armed = False  # type: ignore[attr-defined]
         runtime._acq_launch_started_s = now_s - (ACQ_STARTUP_HEARTBEAT_GRACE_S + 1.0)  # type: ignore[attr-defined]
         runtime._monitor_acquisition_locked(now_s=now_s)
+        assert runtime._acq_state == "restarting"  # type: ignore[attr-defined]
+        runtime._monitor_acquisition_locked(
+            now_s=now_s + float(ACQ_RESTART_DELAY_SCHEDULE[0]) + 0.1
+        )
 
     status = runtime.status_snapshot()
     assert status["acq_state"] == "running"

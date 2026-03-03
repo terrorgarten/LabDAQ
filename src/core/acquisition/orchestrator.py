@@ -13,6 +13,7 @@ from src.core.acquisition.discovery import (
 from src.core.acquisition.worker import DeviceWorker, SignalMapping
 from src.core.bus.base import AbstractBus
 from src.core.config.models import SystemConfig
+from src.core.health.device_health import DeviceHealthRegistry
 from src.core.models import ReadMode, ReadSettings
 from src.core.sinks.base import BaseSink
 from src.core.sinks.csv_sink import CsvSink
@@ -54,14 +55,25 @@ class AcquisitionOrchestrator:
         self._devices: Dict[str, BaseReadDevice] = {}
         self._owns_rm = resource_manager is None
         self._sinks = list(sinks) if sinks else []
+        dev_reliability = self.config.reliability.device
+        self._device_health = DeviceHealthRegistry(
+            heartbeat_stale_s=max(
+                float(dev_reliability.progress_timeout_s),
+                float(dev_reliability.heartbeat_interval_s) * 3.0,
+            ),
+            success_stale_s=float(dev_reliability.progress_timeout_s),
+        )
 
     def start(self) -> None:
         if self._visa_rm is None:
             self._visa_rm = pyvisa.ResourceManager()
 
         self._devices = discover_devices(self._visa_rm, self.config.devices)
+        for device_id in self._devices:
+            self._device_health.ensure_device(device_id)
         channel_settings = build_channel_settings(self.config.signals)
 
+        dev_reliability = self.config.reliability.device
         for device_id, driver in self._devices.items():
             settings = channel_settings.get(device_id, {})
             if not settings:
@@ -75,6 +87,13 @@ class AcquisitionOrchestrator:
                 bus=self.bus,
                 stop_event=self._stop_event,
                 poll_interval=poll_interval,
+                heartbeat_interval_s=dev_reliability.heartbeat_interval_s,
+                progress_timeout_s=dev_reliability.progress_timeout_s,
+                max_consecutive_errors_before_restart=dev_reliability.max_consecutive_errors_before_restart,
+                restart_max_attempts=dev_reliability.restart_max_attempts,
+                restart_window_s=dev_reliability.restart_window_s,
+                restart_delay_schedule_s=dev_reliability.restart_delay_schedule_s,
+                health_registry=self._device_health,
             )
             worker.start()
             self._workers.append(worker)
@@ -210,6 +229,11 @@ class AcquisitionOrchestrator:
                         )
                     )
         for sink in self._sinks:
+            if hasattr(sink, "set_device_health_provider"):
+                try:
+                    sink.set_device_health_provider(self.device_health_snapshot)
+                except Exception:
+                    logger.exception("Failed binding device health provider to sink %s", sink)
             try:
                 sink.attach(self.bus)
             except ValueError as exc:
@@ -261,6 +285,12 @@ class AcquisitionOrchestrator:
         self._visa_rm = None
 
         logger.info("Acquisition orchestrator stopped")
+
+    def device_health_snapshot(self) -> dict[str, dict[str, object]]:
+        return self._device_health.snapshot()
+
+    def device_health_summary(self) -> dict[str, int]:
+        return self._device_health.summary()
 
     def _calculate_optimal_flush(self, signals) -> int:
         """Calculate optimal flush_every based on signal count and sampling rates.

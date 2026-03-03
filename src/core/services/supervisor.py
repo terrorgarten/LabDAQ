@@ -48,6 +48,7 @@ ACQ_RESTART_WINDOW_S = 600.0
 UI_RESTART_MAX = 10
 UI_RESTART_WINDOW_S = 300.0
 RESTART_BACKOFF_CAP_S = 60.0
+ACQ_RESTART_DELAY_SCHEDULE = (20.0, 30.0, 40.0, 50.0, 60.0)
 HEARTBEAT_TIMEOUT_S = 10.0
 PROGRESS_TIMEOUT_S = 20.0
 ACQ_STARTUP_HEARTBEAT_GRACE_S = _read_positive_float_env(
@@ -86,6 +87,12 @@ class RestartBudget:
             self.attempts.popleft()
 
 
+def _acq_restart_delay_s(next_attempt_number: int) -> float:
+    """Return staged cooldown before the next acquisition restart attempt."""
+    idx = max(0, min(len(ACQ_RESTART_DELAY_SCHEDULE) - 1, int(next_attempt_number) - 1))
+    return float(ACQ_RESTART_DELAY_SCHEDULE[idx])
+
+
 class RunMetricsCsvWriter:
     def __init__(self, *, run_id: str, base_dir: Path | None = None) -> None:
         self.run_id = run_id
@@ -110,6 +117,13 @@ class RunMetricsCsvWriter:
                 "acq_bus_enqueued",
                 "acq_bus_dropped",
                 "acq_bus_subscribers",
+                "acq_heartbeat_drop_count",
+                "acq_devices_total",
+                "acq_devices_healthy",
+                "acq_devices_degraded",
+                "acq_devices_restarting",
+                "acq_devices_unavailable",
+                "acq_restart_cooldown_remaining_s",
                 "supervisor_cpu_pct",
                 "supervisor_rss_mb",
                 "acq_cpu_pct",
@@ -125,6 +139,32 @@ class RunMetricsCsvWriter:
 
     def write_row(self, row: dict[str, Any]) -> None:
         self._writer.writerow(row)
+        self._fh.flush()
+
+    def close(self) -> None:
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+
+
+class RunEventJsonlWriter:
+    def __init__(self, *, run_id: str, base_dir: Path | None = None) -> None:
+        self.run_id = run_id
+        root = base_dir or (Path("data") / "metrics")
+        root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+        self.path = root / f"{stamp}_{run_id}_supervisor_events.jsonl"
+        self._fh = open(self.path, "a", encoding="utf-8")
+
+    def write_event(self, event: str, payload: dict[str, Any]) -> None:
+        row = {
+            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "event": str(event),
+            "run_id": self.run_id,
+        }
+        row.update(payload)
+        self._fh.write(json.dumps(row, ensure_ascii=True, separators=(",", ":")) + "\n")
         self._fh.flush()
 
     def close(self) -> None:
@@ -159,6 +199,10 @@ class SupervisorRuntime:
         self._acq_last_heartbeat_s: float | None = None
         self._acq_last_progress_s: float | None = None
         self._acq_last_progress_value: int | None = None
+        self._acq_heartbeat_drop_count = 0
+        self._acq_device_health_summary: dict[str, int] = {}
+        self._acq_device_health: dict[str, dict[str, Any]] = {}
+        self._acq_device_state_cache: dict[str, str] = {}
         self._acq_watchdog_armed = False
         self._acq_launch_started_s: float | None = None
 
@@ -172,6 +216,7 @@ class SupervisorRuntime:
         self._ui_next_restart_allowed_s = 0.0
 
         self._metrics_writer: RunMetricsCsvWriter | None = None
+        self._event_writer: RunEventJsonlWriter | None = None
         self._last_metrics_write_s = 0.0
         self._ps_supervisor = psutil.Process(os.getpid()) if psutil is not None else None
 
@@ -252,6 +297,9 @@ class SupervisorRuntime:
                 "acq_bus_enqueued": hb.get("bus_enqueued"),
                 "acq_bus_dropped": hb.get("bus_dropped"),
                 "acq_bus_subscribers": hb.get("bus_subscribers"),
+                "acq_heartbeat_drop_count": self._acq_heartbeat_drop_count,
+                "acq_device_health_summary": dict(self._acq_device_health_summary),
+                "acq_device_health": dict(self._acq_device_health),
                 "watchdog_heartbeat_timeout_s": self._watchdog_thresholds.heartbeat_timeout_s,
                 "watchdog_progress_timeout_s": self._watchdog_thresholds.progress_timeout_s,
                 "ui_state": self._ui_state,
@@ -262,8 +310,16 @@ class SupervisorRuntime:
                 ),
                 "ui_restart_attempts_window": len(self._ui_restart_budget.attempts),
                 "acq_restart_attempts_window": len(self._acq_restart_budget.attempts),
+                "acq_restart_cooldown_remaining_s": (
+                    max(0.0, self._acq_next_restart_allowed_s - now_s)
+                    if self._acq_next_restart_allowed_s > 0
+                    else 0.0
+                ),
                 "metrics_csv_path": (
                     str(self._metrics_writer.path) if self._metrics_writer else None
+                ),
+                "events_jsonl_path": (
+                    str(self._event_writer.path) if self._event_writer else None
                 ),
             }
 
@@ -321,6 +377,10 @@ class SupervisorRuntime:
             self._acq_last_heartbeat_s = None
             self._acq_last_progress_s = None
             self._acq_last_progress_value = None
+            self._acq_heartbeat_drop_count = 0
+            self._acq_device_health_summary = {}
+            self._acq_device_health = {}
+            self._acq_device_state_cache = {}
             self._acq_watchdog_armed = False
             self._acq_launch_started_s = time.time()
             self._open_metrics_writer_locked()
@@ -352,11 +412,21 @@ class SupervisorRuntime:
             config_path,
             total_elapsed_ms,
         )
+        with self._lock:
+            self._record_event_locked(
+                "run_started",
+                {
+                    "acq_pid": process.pid,
+                    "config_path": config_path,
+                    "ui_pid": self._ui_pid,
+                },
+            )
         return {"ok": True, "status": self.status_snapshot()}
 
     def _handle_stop_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         reason = str(payload.get("reason", "operator_stop"))
         with self._lock:
+            self._record_event_locked("run_stop_requested", {"reason": reason})
             self._stop_acquisition_locked(reason=reason)
         return {"ok": True, "status": self.status_snapshot()}
 
@@ -415,6 +485,18 @@ class SupervisorRuntime:
     def _monitor_acquisition_locked(self, *, now_s: float) -> None:
         self._drain_acq_heartbeats_locked(now_s=now_s)
 
+        if self._acq_state == "restarting":
+            if (
+                self._acq_next_restart_allowed_s > 0
+                and now_s >= self._acq_next_restart_allowed_s
+            ):
+                self._attempt_acq_restart_locked(
+                    reason=self._acq_failure_reason or "scheduled_restart",
+                    now_s=now_s,
+                )
+            if self._acq_state == "restarting":
+                return
+
         process = self._acq_process
         if process is None:
             return
@@ -461,6 +543,10 @@ class SupervisorRuntime:
 
         self._acq_failure_reason = f"acquisition_process_exit:{exitcode}"
         logger.error("Acquisition process exited unexpectedly (exitcode=%s)", exitcode)
+        self._record_event_locked(
+            "acquisition_process_exit",
+            {"exitcode": exitcode, "reason": self._acq_failure_reason},
+        )
         self._attempt_acq_restart_locked(reason=self._acq_failure_reason, now_s=now_s)
 
     def _drain_acq_heartbeats_locked(self, *, now_s: float) -> None:
@@ -480,6 +566,42 @@ class SupervisorRuntime:
             self._acq_last_heartbeat_s = now_s
             self._acq_watchdog_armed = True
             self._acq_launch_started_s = None
+            hb_drop_raw = heartbeat.get("heartbeat_drop_count")
+            try:
+                hb_drop_count = max(0, int(hb_drop_raw))
+            except (TypeError, ValueError):
+                hb_drop_count = 0
+            if hb_drop_count > self._acq_heartbeat_drop_count:
+                delta = hb_drop_count - self._acq_heartbeat_drop_count
+                logger.warning(
+                    "Acquisition heartbeat queue drops increased total=%d delta=%d",
+                    hb_drop_count,
+                    delta,
+                )
+                self._record_event_locked(
+                    "acquisition_heartbeat_drop_count_increased",
+                    {
+                        "total_drop_count": hb_drop_count,
+                        "delta": delta,
+                    },
+                )
+            self._acq_heartbeat_drop_count = hb_drop_count
+            summary_raw = heartbeat.get("device_health_summary")
+            if isinstance(summary_raw, dict):
+                self._acq_device_health_summary = {
+                    str(k): int(v)
+                    for k, v in summary_raw.items()
+                    if isinstance(v, (int, float))
+                }
+            device_health_raw = heartbeat.get("device_health")
+            if isinstance(device_health_raw, dict):
+                parsed_health: dict[str, dict[str, Any]] = {}
+                for device_id, payload in device_health_raw.items():
+                    if not isinstance(payload, dict):
+                        continue
+                    parsed_health[str(device_id)] = dict(payload)
+                self._log_device_health_transitions(parsed_health)
+                self._acq_device_health = parsed_health
             progress_raw = heartbeat.get("progress_counter")
             try:
                 progress_value = int(progress_raw)
@@ -505,6 +627,10 @@ class SupervisorRuntime:
             self._acq_state = "failed"
             self._acq_failure_reason = f"{reason}:restart_budget_exhausted"
             logger.error("Acquisition restart budget exhausted")
+            self._record_event_locked(
+                "acquisition_restart_budget_exhausted",
+                {"reason": reason, "restart_attempts_window": len(self._acq_restart_budget.attempts)},
+            )
             if self._acq_process is not None and self._acq_process.is_alive():
                 if self._acq_stop_event is not None:
                     self._acq_stop_event.set()
@@ -518,7 +644,30 @@ class SupervisorRuntime:
             self._close_metrics_writer_locked()
             return
 
+        if self._acq_next_restart_allowed_s <= 0:
+            next_attempt = len(self._acq_restart_budget.attempts) + 1
+            delay_s = _acq_restart_delay_s(next_attempt)
+            self._acq_state = "restarting"
+            self._acq_failure_reason = reason
+            self._acq_next_restart_allowed_s = now_s + delay_s
+            logger.warning(
+                "Acquisition restart scheduled in %.1fs reason=%s next_attempt=%d",
+                delay_s,
+                reason,
+                next_attempt,
+            )
+            self._record_event_locked(
+                "acquisition_restart_scheduled",
+                {
+                    "reason": reason,
+                    "next_attempt": next_attempt,
+                    "delay_s": delay_s,
+                },
+            )
+            return
+
         self._acq_restart_budget.record(now_s)
+        self._acq_next_restart_allowed_s = 0.0
         self._acq_state = "restarting"
         self._run_context = self._run_context.with_restart_attempt(
             self._run_context.restart_attempt + 1
@@ -540,20 +689,31 @@ class SupervisorRuntime:
             self._acq_last_heartbeat_s = None
             self._acq_last_progress_s = None
             self._acq_last_progress_value = None
+            self._acq_heartbeat_drop_count = 0
+            self._acq_device_health_summary = {}
+            self._acq_device_health = {}
+            self._acq_device_state_cache = {}
             self._acq_watchdog_armed = False
             self._acq_launch_started_s = now_s
 
             process = self._start_acquisition_process_locked()
         except Exception as exc:
             self._acq_consecutive_restart_failures += 1
-            delay_s = min(
-                RESTART_BACKOFF_CAP_S,
-                float(2 ** max(0, self._acq_consecutive_restart_failures - 1)),
-            )
+            next_attempt = len(self._acq_restart_budget.attempts) + 1
+            delay_s = _acq_restart_delay_s(next_attempt)
             self._acq_next_restart_allowed_s = now_s + delay_s
             self._acq_state = "restarting"
             self._acq_failure_reason = f"{reason}:restart_launch_failed:{exc}"
             logger.exception("Failed to restart acquisition process: %s", exc)
+            self._record_event_locked(
+                "acquisition_restart_failed",
+                {
+                    "reason": reason,
+                    "next_attempt": next_attempt,
+                    "delay_s": delay_s,
+                    "error": str(exc),
+                },
+            )
             return
 
         self._acq_failure_reason = reason
@@ -564,6 +724,14 @@ class SupervisorRuntime:
             process.pid,
             reason,
             self._run_context.restart_attempt,
+        )
+        self._record_event_locked(
+            "acquisition_restarted",
+            {
+                "reason": reason,
+                "acq_pid": process.pid,
+                "restart_attempt": self._run_context.restart_attempt,
+            },
         )
 
     def _monitor_ui_lease_locked(self) -> None:
@@ -586,6 +754,10 @@ class SupervisorRuntime:
         now_s = time.time()
         if not self._ui_restart_budget.can_attempt(now_s):
             self._ui_state = "unavailable"
+            self._record_event_locked(
+                "ui_restart_budget_exhausted",
+                {"reason": reason, "restart_attempts_window": len(self._ui_restart_budget.attempts)},
+            )
             return False, "ui_restart_budget_exhausted"
 
         cmd = list(self._ui_command or build_labdaq_command("gui"))
@@ -612,6 +784,10 @@ class SupervisorRuntime:
             self._ui_next_restart_allowed_s = now_s + delay_s
             self._ui_restart_budget.record(now_s)
             self._ui_state = "recovering"
+            self._record_event_locked(
+                "ui_restart_failed",
+                {"reason": reason, "error": str(exc), "next_retry_s": delay_s},
+            )
             return False, f"ui_restart_failed:{exc}"
 
         self._ui_restart_budget.record(now_s)
@@ -624,6 +800,10 @@ class SupervisorRuntime:
         self._ui_next_restart_allowed_s = now_s + delay_s
         self._ui_state = "recovering"
         logger.warning("Restarted UI pid=%s reason=%s", proc.pid, reason)
+        self._record_event_locked(
+            "ui_restarted",
+            {"reason": reason, "ui_pid": proc.pid, "next_retry_s": delay_s},
+        )
         return True, "ui_restart_triggered"
 
     def _open_metrics_writer_locked(self) -> None:
@@ -632,15 +812,20 @@ class SupervisorRuntime:
             return
         try:
             self._metrics_writer = RunMetricsCsvWriter(run_id=self._run_context.run_id)
+            self._event_writer = RunEventJsonlWriter(run_id=self._run_context.run_id)
             self._last_metrics_write_s = 0.0
         except Exception as exc:
             logger.warning("Failed opening supervisor metrics CSV: %s", exc)
             self._metrics_writer = None
+            self._event_writer = None
 
     def _close_metrics_writer_locked(self) -> None:
         if self._metrics_writer is not None:
             self._metrics_writer.close()
             self._metrics_writer = None
+        if self._event_writer is not None:
+            self._event_writer.close()
+            self._event_writer = None
 
     def _sample_cpu_rss_mb(
         self,
@@ -694,6 +879,17 @@ class SupervisorRuntime:
             "acq_bus_enqueued": hb.get("bus_enqueued"),
             "acq_bus_dropped": hb.get("bus_dropped"),
             "acq_bus_subscribers": hb.get("bus_subscribers"),
+            "acq_heartbeat_drop_count": self._acq_heartbeat_drop_count,
+            "acq_devices_total": self._acq_device_health_summary.get("devices_total"),
+            "acq_devices_healthy": self._acq_device_health_summary.get("devices_healthy"),
+            "acq_devices_degraded": self._acq_device_health_summary.get("devices_degraded"),
+            "acq_devices_restarting": self._acq_device_health_summary.get("devices_restarting"),
+            "acq_devices_unavailable": self._acq_device_health_summary.get("devices_unavailable"),
+            "acq_restart_cooldown_remaining_s": (
+                max(0.0, self._acq_next_restart_allowed_s - now_s)
+                if self._acq_next_restart_allowed_s > 0
+                else 0.0
+            ),
             "supervisor_cpu_pct": sup_cpu,
             "supervisor_rss_mb": sup_rss,
             "acq_cpu_pct": acq_cpu,
@@ -732,6 +928,10 @@ class SupervisorRuntime:
         self._acq_last_heartbeat_s = None
         self._acq_last_progress_s = None
         self._acq_last_progress_value = None
+        self._acq_heartbeat_drop_count = 0
+        self._acq_device_health_summary = {}
+        self._acq_device_health = {}
+        self._acq_device_state_cache = {}
         self._acq_watchdog_armed = False
         self._acq_launch_started_s = None
         self._run_started_at = None
@@ -740,8 +940,71 @@ class SupervisorRuntime:
         self._ui_lease_enabled = False
         self._ui_last_lease_s = None
         self._ui_state = "idle"
+        self._record_event_locked("run_stopped", {"reason": reason})
         self._close_metrics_writer_locked()
         logger.info("Acquisition stopped reason=%s", reason)
+
+    def _log_device_health_transitions(self, device_health: dict[str, dict[str, Any]]) -> None:
+        for device_id, payload in device_health.items():
+            state = str(payload.get("state") or "").strip().lower()
+            if not state:
+                continue
+            prev_state = self._acq_device_state_cache.get(device_id)
+            if prev_state == state:
+                continue
+            self._acq_device_state_cache[device_id] = state
+            reason = payload.get("last_error_kind") or payload.get("last_restart_reason") or "-"
+            consecutive_errors = payload.get("consecutive_errors")
+            restart_attempt = payload.get("restart_attempt")
+            if state == "healthy":
+                logger.info(
+                    "Device health transition device=%s state=%s prev_state=%s errors=%s restart_attempt=%s reason=%s",
+                    device_id,
+                    state,
+                    prev_state or "-",
+                    consecutive_errors,
+                    restart_attempt,
+                    reason,
+                )
+            elif state in {"degraded", "restarting"}:
+                logger.warning(
+                    "Device health transition device=%s state=%s prev_state=%s errors=%s restart_attempt=%s reason=%s",
+                    device_id,
+                    state,
+                    prev_state or "-",
+                    consecutive_errors,
+                    restart_attempt,
+                    reason,
+                )
+            else:
+                logger.error(
+                    "Device health transition device=%s state=%s prev_state=%s errors=%s restart_attempt=%s reason=%s",
+                    device_id,
+                    state,
+                    prev_state or "-",
+                    consecutive_errors,
+                    restart_attempt,
+                    reason,
+                )
+            self._record_event_locked(
+                "device_health_transition",
+                {
+                    "device_id": device_id,
+                    "state": state,
+                    "prev_state": prev_state,
+                    "consecutive_errors": consecutive_errors,
+                    "restart_attempt": restart_attempt,
+                    "reason": reason,
+                },
+            )
+
+    def _record_event_locked(self, event: str, payload: dict[str, Any]) -> None:
+        if self._event_writer is None:
+            return
+        try:
+            self._event_writer.write_event(event, payload)
+        except Exception as exc:
+            logger.debug("Failed writing event '%s': %s", event, exc)
 
 
 class _SupervisorTcpHandler(socketserver.StreamRequestHandler):
