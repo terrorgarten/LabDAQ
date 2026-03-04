@@ -71,6 +71,10 @@ class AcquisitionOrchestrator:
         self._devices = discover_devices(self._visa_rm, self.config.devices)
         for device_id in self._devices:
             self._device_health.ensure_device(device_id)
+        device_options_by_id = {
+            dev.id: dict(dev.options or {})
+            for dev in self.config.devices
+        }
         channel_settings = build_channel_settings(self.config.signals)
 
         dev_reliability = self.config.reliability.device
@@ -78,6 +82,7 @@ class AcquisitionOrchestrator:
             settings = channel_settings.get(device_id, {})
             if not settings:
                 continue
+            driver.configure_device(device_options_by_id.get(device_id, {}))
             driver.configure_channels(settings)
             signal_mappings = self._build_signal_mappings(device_id)
             poll_interval = self._compute_poll_interval(settings)
