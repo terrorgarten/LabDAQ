@@ -48,7 +48,23 @@ def run_acquisition(config_path: Path) -> None:
             timeout_s=START_RUN_TIMEOUT_S,
         )
         if not response.get("ok"):
-            logger.error("Failed to start acquisition: %s", response.get("error", "unknown_error"))
+            error_code = str(response.get("error", "unknown_error"))
+            if error_code == "preflight_failed":
+                summary = str(response.get("message") or "Startup preflight failed.")
+                logger.error("%s", summary)
+                preflight = response.get("preflight")
+                if isinstance(preflight, dict):
+                    issues = preflight.get("issues")
+                    if isinstance(issues, list):
+                        for issue in issues:
+                            if not isinstance(issue, dict):
+                                continue
+                            stage = str(issue.get("stage") or "preflight")
+                            code = str(issue.get("code") or "unknown_issue")
+                            message = str(issue.get("message") or "")
+                            logger.error("[%s/%s] %s", stage, code, message)
+            else:
+                logger.error("Failed to start acquisition: %s", error_code)
             sys.exit(2)
 
         status = response.get("status", {})

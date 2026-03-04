@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from src.core.acquisition.startup_preflight import run_startup_preflight
 from src.core.runtime_context import RunContext
 from src.core.services.acquisition_service import (
     check_ni_visa_available,
@@ -42,6 +43,19 @@ def _read_positive_float_env(name: str, default: float) -> float:
     return value
 
 
+def _read_bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return bool(default)
+    normalized = str(raw).strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    logger.warning("Invalid %s=%r; using default %s", name, raw, default)
+    return bool(default)
+
+
 UI_LEASE_TIMEOUT_S = 15.0
 ACQ_RESTART_MAX = 5
 ACQ_RESTART_WINDOW_S = 600.0
@@ -56,6 +70,7 @@ ACQ_STARTUP_HEARTBEAT_GRACE_S = _read_positive_float_env(
     90.0,
 )
 METRICS_SAMPLING_INTERVAL_S = 1.0
+STARTUP_PREFLIGHT_ENABLED = _read_bool_env("LABDAQ_STARTUP_PREFLIGHT", True)
 
 try:
     import psutil  # type: ignore
@@ -331,6 +346,10 @@ class SupervisorRuntime:
         if not Path(config_path).exists():
             return {"ok": False, "error": f"config_not_found:{config_path}"}
 
+        with self._lock:
+            if self._acq_process and self._acq_process.is_alive():
+                return {"ok": False, "error": "run_already_active"}
+
         ui_pid = payload.get("ui_pid")
         track_ui_lease = bool(payload.get("track_ui_lease", ui_pid is not None))
         ui_command = payload.get("ui_command")
@@ -346,6 +365,29 @@ class SupervisorRuntime:
             logger.error("NI-VISA preflight failed in %.1f ms: %s", visa_elapsed_ms, visa_msg)
             return {"ok": False, "error": visa_msg}
         logger.info("NI-VISA preflight passed in %.1f ms (%s)", visa_elapsed_ms, visa_msg)
+
+        if STARTUP_PREFLIGHT_ENABLED:
+            startup_preflight_started_s = time.perf_counter()
+            startup_preflight = run_startup_preflight(config_path)
+            startup_preflight_elapsed_ms = (time.perf_counter() - startup_preflight_started_s) * 1000.0
+            if not startup_preflight.passed:
+                issue_count = len(startup_preflight.issues)
+                logger.error(
+                    "Startup preflight failed in %.1f ms: %s",
+                    startup_preflight_elapsed_ms,
+                    startup_preflight.summary,
+                )
+                return {
+                    "ok": False,
+                    "error": "preflight_failed",
+                    "message": startup_preflight.summary,
+                    "preflight": startup_preflight.as_dict(),
+                    "issue_count": issue_count,
+                }
+            logger.info(
+                "Startup preflight passed in %.1f ms",
+                startup_preflight_elapsed_ms,
+            )
 
         with self._lock:
             if self._acq_process and self._acq_process.is_alive():

@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
+from src.core.acquisition.startup_preflight import StartupPreflightIssue, StartupPreflightResult
 from src.core.services.supervisor import (
     ACQ_RESTART_DELAY_SCHEDULE,
     ACQ_STARTUP_HEARTBEAT_GRACE_S,
@@ -82,6 +83,10 @@ def supervisor_runtime(
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
 
     monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.pass_result(),
+    )
     monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
     monkeypatch.setattr(
         "src.core.services.supervisor.mp.Queue",
@@ -194,6 +199,10 @@ def test_start_run_failure_rolls_back_state(
     config_path = tmp_path / "config.yaml"
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
     monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.pass_result(),
+    )
     monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
     monkeypatch.setattr(
         "src.core.services.supervisor.mp.Queue",
@@ -212,6 +221,42 @@ def test_start_run_failure_rolls_back_state(
     assert status["acq_alive"] is False
     assert status["run_id"] is None
     assert status["metrics_csv_path"] is None
+
+
+def test_start_run_preflight_failure_returns_structured_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
+    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.fail_result(
+            [
+                StartupPreflightIssue(
+                    stage="read",
+                    code="device_read_empty",
+                    device_id="devA",
+                    message="Device produced no data during startup preflight read.",
+                )
+            ]
+        ),
+    )
+    runtime = SupervisorRuntime()
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is False
+    assert response["error"] == "preflight_failed"
+    assert response["preflight"]["passed"] is False
+    issues = response["preflight"]["issues"]
+    assert isinstance(issues, list) and issues
+    assert issues[0]["code"] == "device_read_empty"
+    status = runtime.status_snapshot()
+    assert status["acq_state"] == "idle"
+    assert status["acq_alive"] is False
 
 
 def test_restart_budgets_reset_for_each_new_run(

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, RootModel, model_validator
+from pydantic import BaseModel, Field, RootModel, field_validator, model_validator
 
 from src.core.models import ReadMode, ReadSettings
 
@@ -40,18 +40,41 @@ class PluginConfig(BaseModel):
 
 class GlobalPluginOutputConfig(BaseModel):
     """Describes one output signal from a plugin."""
-    id: str
+    id: str = Field(min_length=1)
     topic: str | None = None
     kind: str = "time_series"
+
+    @field_validator("id")
+    @classmethod
+    def validate_output_id(cls, value: str) -> str:
+        normalized = str(value).strip()
+        if not normalized:
+            raise ValueError("Plugin output id must not be empty")
+        return normalized
 
 
 class GlobalPluginConfig(BaseModel):
     """Configuration for a global/multi-signal plugin worker."""
-    id: str
+    id: str = Field(min_length=1)
     type: str
     inputs: list[str]
     outputs: list[GlobalPluginOutputConfig]
     params: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("id")
+    @classmethod
+    def validate_plugin_id(cls, value: str) -> str:
+        normalized = str(value).strip()
+        if not normalized:
+            raise ValueError("Plugin id must not be empty")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_outputs_unique(self) -> "GlobalPluginConfig":
+        output_ids = [out.id for out in self.outputs]
+        if len(set(output_ids)) != len(output_ids):
+            raise ValueError(f"Plugin '{self.id}' has duplicate output signal IDs")
+        return self
 
 
 class SignalConfig(BaseModel):
