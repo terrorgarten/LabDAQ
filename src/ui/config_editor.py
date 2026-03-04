@@ -207,6 +207,8 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.devices = devices
         self.signal_data = signal_data or {}
+        self._signal_dynamic_form = None
+        self._use_dynamic_signal_form = False
 
         logger.debug(f"SignalConfigDialog __init__ with {len(devices)} devices")
         for dev in devices:
@@ -349,6 +351,14 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.rate_spin.setToolTip("Desired sampling rate in Hz. Actual rate depends on hardware limits.")
         layout.addRow("Rate (Hz):", self.rate_spin)
 
+        # Driver schema-based signal options (used for LS224 per-signal input programming)
+        self.signal_options_group = QtWidgets.QGroupBox("Signal Options")
+        self.signal_options_layout = QtWidgets.QVBoxLayout(self.signal_options_group)
+        self.signal_options_layout.setContentsMargins(6, 6, 6, 6)
+        self.signal_options_layout.setSpacing(6)
+        self.signal_options_group.setVisible(False)
+        layout.addRow(self.signal_options_group)
+
         # Buttons
         btn_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
         btn_box.accepted.connect(self.validate_and_accept)
@@ -431,6 +441,58 @@ class SignalConfigDialog(QtWidgets.QDialog):
         logger.error(f"Device {self.device_combo.currentData()} not found in devices list!")
         return {}
 
+    def _clear_signal_dynamic_form(self):
+        if self._signal_dynamic_form is not None:
+            self._signal_dynamic_form.deleteLater()
+            self._signal_dynamic_form = None
+
+    def _build_lakeshore224_signal_form(self, caps: Dict[str, Any]):
+        self._clear_signal_dynamic_form()
+        dev_conf = self._get_current_device_conf()
+        driver_name = str(dev_conf.get("driver", "")).strip()
+        cls = get_driver_class(driver_name) if driver_name else None
+        if cls is None:
+            self._use_dynamic_signal_form = False
+            self.signal_options_group.setVisible(False)
+            return
+
+        signal_def = cls.get_signal_config_definition()
+        params = list(signal_def.parameters or [])
+        if not params:
+            self._use_dynamic_signal_form = False
+            self.signal_options_group.setVisible(False)
+            return
+
+        from src.ui.dynamic_form import DynamicFormWidget
+
+        initial_values = dict(caps.get("defaults", {}))
+        if self.signal_data:
+            initial_values.update(self.signal_data.get("read", {}).get("options", {}))
+
+        self._signal_dynamic_form = DynamicFormWidget()
+        self._signal_dynamic_form.set_parameters(params, initial_values)
+        self.signal_options_layout.addWidget(self._signal_dynamic_form)
+        self.signal_options_group.setVisible(True)
+        self._use_dynamic_signal_form = True
+
+    def _set_legacy_signal_fields_visible(self, visible: bool):
+        widgets = [
+            self.mode_label, self.mode_combo,
+            self.readout_label, self.readout_combo,
+            self.curve_mode_label, self.curve_mode_combo,
+            self.standard_curve_label, self.standard_curve_combo,
+            self.user_curve_info_label,
+            self.sensor_type_label, self.sensor_type_info,
+            self.sensor_type_combo,
+            self.units_label, self.units_combo,
+            self.range_label, self.range_combo,
+            self.nplc_label, self.nplc_combo,
+        ]
+        for widget in widgets:
+            widget.setVisible(visible)
+        if self.sensor_type_combo_label:
+            self.sensor_type_combo_label.setVisible(visible)
+
     def _on_device_changed(self):
         caps = self._get_current_driver_caps()
         logger.debug(f"Device changed, capabilities: modes={len(caps.get('modes', {}))}, nplc={len(caps.get('nplc', []))}, ranges={len(caps.get('ranges', {}))}")
@@ -444,6 +506,21 @@ class SignalConfigDialog(QtWidgets.QDialog):
         if channels and self.channel_combo.currentIndex() < 0:
             self.channel_combo.setCurrentIndex(0)
         self.channel_combo.blockSignals(False)
+
+        dev_conf = self._get_current_device_conf()
+        driver_name = str(dev_conf.get("driver", "")).strip().lower()
+        if driver_name == "lakeshore224":
+            self._set_legacy_signal_fields_visible(False)
+            self._build_lakeshore224_signal_form(caps)
+            # Keep dependent state synced on startup so first-open values are deterministic.
+            self._on_channel_changed()
+            return
+
+        # Legacy/manual signal UI for other drivers.
+        self._use_dynamic_signal_form = False
+        self.signal_options_group.setVisible(False)
+        self._clear_signal_dynamic_form()
+        self._set_legacy_signal_fields_visible(True)
 
         # Update Modes
         self.mode_combo.blockSignals(True)
@@ -681,6 +758,10 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
         if sensor_map_strategy == "per_signal":
             # Per-signal: Sensor type comes from the combo box on this form
+            if self._use_dynamic_signal_form and self._signal_dynamic_form is not None:
+                st = self._signal_dynamic_form.get_value("sensor_type")
+                if st:
+                    return str(st), None
             if self.sensor_type_combo.isVisible():
                 st = self.sensor_type_combo.currentText()
                 if st:
@@ -877,6 +958,10 @@ class SignalConfigDialog(QtWidgets.QDialog):
         if "rate_hz" in read_opts:
             self.rate_spin.setValue(float(read_opts["rate_hz"]))
 
+        if self._use_dynamic_signal_form and self._signal_dynamic_form is not None:
+            self._signal_dynamic_form.set_values(opts)
+            return
+
         # Restore Measurement Mode (Function) - Block signals to avoid premature range update
         # Use not isHidden() instead of isVisible() to work during initialization
         if "mode" in opts and not self.mode_combo.isHidden():
@@ -983,6 +1068,24 @@ class SignalConfigDialog(QtWidgets.QDialog):
                 return 1.0 # Default fallback
 
         options = {}
+
+        if self._use_dynamic_signal_form and self._signal_dynamic_form is not None:
+            options = self._signal_dynamic_form.get_visible_values()
+            config = {
+                "id": self.id_edit.text(),
+                "device": self.device_combo.currentData(),
+                "channel": self.channel_combo.currentText(),
+                "unit": "",
+                "read": {
+                    "mode": "single",
+                    "rate_hz": self.rate_spin.value(),
+                    "batch_size": 1,
+                    "options": options,
+                },
+                "plugins": [],
+            }
+            logger.debug(f"get_config returning (dynamic signal form): {config}")
+            return config
 
         # Log visibility status for debugging
         # Use not isHidden() instead of isVisible() because exec_() returns after dialog is hidden
