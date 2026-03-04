@@ -69,7 +69,9 @@ def mock_session():
 @pytest.fixture
 def driver(mock_session):
     """Create a driver instance with mock session."""
-    return Lakeshore224Driver("test_224", mock_session)
+    drv = Lakeshore224Driver("test_224", mock_session)
+    drv.configure_device({"verify_input_programming": False})
+    return drv
 
 
 class TestDriverDetection:
@@ -123,13 +125,12 @@ class TestConfigDefinitions:
         config = Lakeshore224Driver.get_global_config_definition()
         param_names = [p.name for p in config.parameters]
 
-        assert "input_a_sensor_type" in param_names
-        assert "input_d5_sensor_type" in param_names
-        assert "preferred_units" in param_names
         assert "read_strategy" in param_names
         assert "bulk_threshold" in param_names
         assert "curve_policy" in param_names
         assert "missing_curve_policy" in param_names
+        assert "disable_unused_inputs" in param_names
+        assert "verify_input_programming" in param_names
         assert "status_enabled" in param_names
         assert "min_inter_command_delay_s" in param_names
 
@@ -143,10 +144,16 @@ class TestConfigDefinitions:
         # Check parameters
         param_names = [p.name for p in config.parameters]
         assert "sensor_type" in param_names
+        assert "preferred_units" in param_names
         assert "autorange" in param_names
         assert "range" in param_names
         assert "compensation" in param_names
+        assert "diode_current" in param_names
+        assert "filter_on" in param_names
+        assert "filter_points" in param_names
+        assert "filter_window" in param_names
         assert "readout" in param_names
+        assert "use_existing_curve" in param_names
         assert "curve_number" in param_names
 
     def test_range_dependency_on_sensor_type(self):
@@ -279,7 +286,7 @@ class TestConfiguration:
 
     def test_device_level_sensor_type_used_when_signal_option_missing(self, driver):
         """Input sensor type should come from device-level options when signal has no sensor_type."""
-        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)"})
+        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)", "verify_input_programming": False})
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
@@ -295,7 +302,7 @@ class TestConfiguration:
 
     def test_signal_sensor_type_overrides_device_level(self, driver):
         """Per-signal sensor_type remains a backward-compatible override."""
-        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)"})
+        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)", "verify_input_programming": False})
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
@@ -311,7 +318,7 @@ class TestConfiguration:
 
     def test_sensor_type_aliases_are_normalized(self, driver):
         """Global and per-signal aliases should normalize to canonical Model 224 names."""
-        driver.configure_device({"input_a_sensor_type": "Cernox"})
+        driver.configure_device({"input_a_sensor_type": "Cernox", "verify_input_programming": False})
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
@@ -325,6 +332,42 @@ class TestConfiguration:
 
         assert driver._input_configs["A"].sensor_type == "PTC RTD (Platinum)"
         assert driver._input_configs["A"].sensor_type_code == 2
+
+    def test_inconsistent_preferred_units_raises(self, driver):
+        channel_settings = {
+            "sig1": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "preferred_units": "Kelvin", "readout": "sensor_units"},
+            ),
+            "sig2": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "preferred_units": "Sensor", "readout": "temperature_K"},
+            ),
+        }
+        with pytest.raises(ValueError, match="Inconsistent preferred_units"):
+            driver.configure_channels(channel_settings)
+
+    def test_inconsistent_filter_settings_raise(self, driver):
+        channel_settings = {
+            "sig1": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "filter_on": True, "filter_points": 8, "readout": "sensor_units"},
+            ),
+            "sig2": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "filter_on": True, "filter_points": 16, "readout": "temperature_K"},
+            ),
+        }
+        with pytest.raises(ValueError, match="Inconsistent filter_points"):
+            driver.configure_channels(channel_settings)
 
 
 class TestAcquisition:
@@ -364,7 +407,7 @@ class TestAcquisition:
         mock_session.set_response("INCRV? A", "25")
         mock_session.set_response("CRVHDR? 25", "User Curve,SN123,3,325.0,1")
 
-        driver.configure_device({"curve_policy": "set"})
+        driver.configure_device({"curve_policy": "set", "verify_input_programming": False})
 
         channel_settings = {
             "temp_A": ReadSettings(
@@ -390,16 +433,19 @@ class TestAcquisition:
         assert "INCRV A,25" in incrv_cmds[0]
 
     def test_start_acquisition_uses_preferred_units_in_intype(self, driver, mock_session):
-        """INTYPE write should use configured preferred_units code."""
+        """INTYPE write should use per-signal preferred_units code."""
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "sensor_units"},
+                options={
+                    "channel": "A",
+                    "readout": "sensor_units",
+                    "preferred_units": "Sensor",
+                },
             ),
         }
-        driver.configure_device({"preferred_units": "Sensor"})
         driver.configure_channels(channel_settings)
         mock_session.clear_written()
 
@@ -407,6 +453,72 @@ class TestAcquisition:
         intype_cmds = [c for c in mock_session.get_written() if c.startswith("INTYPE A,")]
         assert intype_cmds
         assert intype_cmds[0].endswith(",3")
+
+    def test_start_acquisition_sets_diode_current_after_intype(self, driver, mock_session):
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={
+                    "channel": "A",
+                    "sensor_type": "Diode",
+                    "diode_current": "1 mA",
+                    "readout": "sensor_units",
+                },
+            ),
+        }
+        driver.configure_channels(channel_settings)
+        mock_session.clear_written()
+
+        driver.start_acquisition()
+        written = mock_session.get_written()
+        intype_index = next(i for i, cmd in enumerate(written) if cmd.startswith("INTYPE A,"))
+        diocur_index = next(i for i, cmd in enumerate(written) if cmd.startswith("DIOCUR A,"))
+        assert diocur_index > intype_index
+        assert written[diocur_index] == "DIOCUR A,1"
+
+    def test_start_acquisition_writes_filter_from_signal_settings(self, driver, mock_session):
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={
+                    "channel": "A",
+                    "sensor_type": "PTC RTD (Platinum)",
+                    "filter_on": True,
+                    "filter_points": 12,
+                    "filter_window": 7,
+                    "readout": "sensor_units",
+                },
+            ),
+        }
+        driver.configure_channels(channel_settings)
+        mock_session.clear_written()
+
+        driver.start_acquisition()
+        assert "FILTER A,1,12,7" in mock_session.get_written()
+
+    def test_start_acquisition_verify_intype_raises_on_mismatch(self, driver, mock_session):
+        driver.configure_device({"verify_input_programming": True})
+        mock_session.set_response("INTYPE? A", "1,0,0,0,1")
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={
+                    "channel": "A",
+                    "sensor_type": "PTC RTD (Platinum)",
+                    "preferred_units": "Kelvin",
+                    "readout": "sensor_units",
+                },
+            )
+        }
+        driver.configure_channels(channel_settings)
+        with pytest.raises(ValueError, match="INTYPE verify failed"):
+            driver.start_acquisition()
 
 
 class TestReading:
@@ -420,7 +532,7 @@ class TestReading:
         mock_session.set_response("INCRV? A", "0")
         mock_session.set_response("INCRV? D5", "0")
 
-        driver.configure_device({"read_strategy": "force_bulk"})
+        driver.configure_device({"read_strategy": "force_bulk", "verify_input_programming": False})
 
         channel_settings = {
             "sig_A": ReadSettings(
@@ -455,7 +567,7 @@ class TestReading:
         mock_session.set_response("SRDG? A", "123.456")
         mock_session.set_response("INCRV? A", "0")
 
-        driver.configure_device({"read_strategy": "force_individual"})
+        driver.configure_device({"read_strategy": "force_individual", "verify_input_programming": False})
 
         channel_settings = {
             "sig_A": ReadSettings(
@@ -481,7 +593,7 @@ class TestReading:
         mock_session.set_response("INCRV? A", "1")
         mock_session.set_response("CRVHDR? 1", "DT-670,SN123,3,325,1")
 
-        driver.configure_device({"read_strategy": "force_bulk", "curve_policy": "ignore"})
+        driver.configure_device({"read_strategy": "force_bulk", "curve_policy": "ignore", "verify_input_programming": False})
 
         channel_settings = {
             "raw_A": ReadSettings(
@@ -541,7 +653,7 @@ class TestPacing:
 
     def test_pacing_configurable(self, driver, mock_session):
         """Pacing should be configurable."""
-        driver.configure_device({"min_inter_command_delay_s": 0.1})
+        driver.configure_device({"min_inter_command_delay_s": 0.1, "verify_input_programming": False})
         assert driver._pacing.min_inter_command_delay_s == 0.1
 
 

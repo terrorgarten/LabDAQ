@@ -110,7 +110,7 @@ def _normalize_sensor_type(value: Any) -> str:
 
 
 def _sensor_type_option_key(input_name: str) -> str:
-    """Device-level option name for per-input sensor type."""
+    """Legacy device-level option name for per-input sensor type."""
     return f"input_{input_name.lower()}_sensor_type"
 
 
@@ -119,38 +119,34 @@ _INPUT_SENSOR_OPTION_MAP: Dict[str, str] = {
     for input_name in INPUT_ORDER
 }
 
-# Range codes per sensor type
-# Diode ranges (INTYPE range parameter when sensor_type=1)
+# INTYPE range codes by sensor type.
 _DIODE_RANGES: Dict[str, int] = {
     "2.5 V": 0,
     "10 V": 1,
 }
 
-# Platinum RTD ranges (INTYPE range parameter when sensor_type=2)
 _PLATINUM_RTD_RANGES: Dict[str, int] = {
-    "10 Ω": 0,
-    "30 Ω": 1,
-    "100 Ω": 2,
-    "300 Ω": 3,
-    "1 kΩ": 4,
-    "3 kΩ": 5,
-    "10 kΩ": 6,
+    "10 Ohm": 0,
+    "30 Ohm": 1,
+    "100 Ohm": 2,
+    "300 Ohm": 3,
+    "1 kOhm": 4,
+    "3 kOhm": 5,
+    "10 kOhm": 6,
 }
 
-# NTC RTD ranges (INTYPE range parameter when sensor_type=3)
 _NTC_RTD_RANGES: Dict[str, int] = {
-    "10 Ω": 0,
-    "30 Ω": 1,
-    "100 Ω": 2,
-    "300 Ω": 3,
-    "1 kΩ": 4,
-    "3 kΩ": 5,
-    "10 kΩ": 6,
-    "30 kΩ": 7,
-    "100 kΩ": 8,
+    "10 Ohm": 0,
+    "30 Ohm": 1,
+    "100 Ohm": 2,
+    "300 Ohm": 3,
+    "1 kOhm": 4,
+    "3 kOhm": 5,
+    "10 kOhm": 6,
+    "30 kOhm": 7,
+    "100 kOhm": 8,
 }
 
-# Map sensor type names to their available ranges
 _RANGES_BY_SENSOR_TYPE: Dict[str, Dict[str, int]] = {
     "Disabled": {},
     "Diode": _DIODE_RANGES,
@@ -192,11 +188,46 @@ def _normalize_preferred_units(value: Any) -> str:
         f"Invalid preferred_units: {value!r}. Expected one of {list(_PREFERRED_UNITS.keys())}."
     )
 
+
+_DIODE_CURRENTS: Dict[str, int] = {
+    "10 uA": 0,
+    "1 mA": 1,
+}
+_DIODE_CURRENT_ALIASES: Dict[str, str] = {
+    "0": "10 uA",
+    "10 ua": "10 uA",
+    "10ua": "10 uA",
+    "10 microamp": "10 uA",
+    "10 microamps": "10 uA",
+    "10 microampere": "10 uA",
+    "10 microamperes": "10 uA",
+    "1": "1 mA",
+    "1 ma": "1 mA",
+    "1ma": "1 mA",
+    "1 milliamp": "1 mA",
+    "1 milliamps": "1 mA",
+}
+
+
+def _normalize_diode_current(value: Any) -> str:
+    """Normalize diode current values to canonical names."""
+    if value is None:
+        return "10 uA"
+    s = str(value).strip()
+    if s in _DIODE_CURRENTS:
+        return s
+    alias = _DIODE_CURRENT_ALIASES.get(s.casefold())
+    if alias is not None:
+        return alias
+    raise ValueError(
+        f"Invalid diode_current: {value!r}. Expected one of {list(_DIODE_CURRENTS.keys())}."
+    )
+
 # Readout kinds exposed by this driver
 # Each entry: (SCPI query command, engineering units label)
 _READOUTS: Dict[str, Tuple[str, str]] = {
     "temperature_K": ("KRDG?", "K"),
-    "temperature_C": ("CRDG?", "°C"),
+    "temperature_C": ("CRDG?", "C"),
     "sensor_units": ("SRDG?", "SENSOR"),
 }
 
@@ -212,7 +243,13 @@ _USER_CURVE_MAX = 59
 _READ_STRATEGIES = {"auto", "force_bulk", "force_individual"}
 _CURVE_POLICIES = {"ignore", "verify", "set"}
 _MISSING_CURVE_POLICIES = {"fail", "fallback_to_sensor_units", "warn_only"}
-_FILTER_POLICIES = {"leave", "force_off", "set"}
+
+_DEFAULT_SENSOR_TYPE = "Diode"
+_DEFAULT_PREFERRED_UNITS = "Kelvin"
+_DEFAULT_DIODE_CURRENT = "10 uA"
+_DEFAULT_FILTER_ON = False
+_DEFAULT_FILTER_POINTS = 8
+_DEFAULT_FILTER_WINDOW = 10
 
 # Pacing defaults for 224 (ethernet socket is sensitive)
 _DEFAULT_MIN_INTER_COMMAND_DELAY_S = 0.05
@@ -229,11 +266,15 @@ class _InputConfig:
     input_name: str
     sensor_type: str
     sensor_type_code: int
+    preferred_units: str
+    preferred_units_code: int
     autorange: bool
     range_code: int
     compensation: bool
+    diode_current: Optional[str]
+    diode_current_code: Optional[int]
     curve_number: int  # 0 = no curve, 1-20 = standard, 21-59 = user
-    filter_config: Optional[Dict[str, int]] = None  # on, points, window
+    filter_config: Dict[str, int]  # on, points, window
 
 
 @dataclass(frozen=True)
@@ -330,73 +371,50 @@ class Lakeshore224Driver(BaseReadDevice):
             "readouts": list(_READOUTS.keys()),
             "readout_map": {
                 "temperature_K": "Temperature (K)",
-                "temperature_C": "Temperature (°C)",
+                "temperature_C": "Temperature (C)",
                 "sensor_units": "Sensor Units",
             },
-            # Sensor Mapping Strategy: configure sensor type at device level per input.
-            "sensor_map_strategy": "global_groups",
-            "sensor_groups": {input_name: [input_name] for input_name in INPUT_ORDER},
-            "group_sensor_option_map": _INPUT_SENSOR_OPTION_MAP.copy(),
+            "sensor_map_strategy": "per_signal",
 
             "ranges_by_sensor_type": {
                 stype: list(ranges.keys())
                 for stype, ranges in _RANGES_BY_SENSOR_TYPE.items()
             },
+            "preferred_units": list(_PREFERRED_UNITS.keys()),
+            "diode_currents": list(_DIODE_CURRENTS.keys()),
             "read_strategies": sorted(_READ_STRATEGIES),
             "curve_policies": sorted(_CURVE_POLICIES),
             "missing_curve_policies": sorted(_MISSING_CURVE_POLICIES),
-            "filter_policies": sorted(_FILTER_POLICIES),
             "standard_curve_range": [_STANDARD_CURVE_MIN, _STANDARD_CURVE_MAX],
             "user_curve_range": [_USER_CURVE_MIN, _USER_CURVE_MAX],
             "defaults": {
-                "sensor_type": "Diode",
+                "sensor_type": _DEFAULT_SENSOR_TYPE,
                 "autorange": True,
                 "range": "2.5 V",
-                "compensation": False,
+                "compensation": True,
                 "readout": "sensor_units",
-                "preferred_units": "Kelvin",
+                "preferred_units": _DEFAULT_PREFERRED_UNITS,
+                "diode_current": _DEFAULT_DIODE_CURRENT,
+                "filter_on": _DEFAULT_FILTER_ON,
+                "filter_points": _DEFAULT_FILTER_POINTS,
+                "filter_window": _DEFAULT_FILTER_WINDOW,
+                "use_existing_curve": True,
+                "curve_number": 0,
                 "read_strategy": "auto",
                 "bulk_threshold": 3,
                 "curve_policy": "verify",
                 "missing_curve_policy": "warn_only",
-                "filter_policy": "leave",
                 "disable_unused_inputs": True,
                 "status_enabled": False,
                 "status_period_s": 1.0,
                 "min_inter_command_delay_s": _DEFAULT_MIN_INTER_COMMAND_DELAY_S,
-                "filter_on": 0,
-                "filter_points": 5,
-                "filter_window": 2,
+                "verify_input_programming": True,
             },
         }
 
     @classmethod
     def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
         """Define global device configuration parameters."""
-        sensor_type_options = [
-            ParameterOption(label=name, value=name)
-            for name in _SENSOR_TYPE_NAMES
-        ]
-        input_sensor_parameters = [
-            DriverParameter(
-                name=_INPUT_SENSOR_OPTION_MAP[input_name],
-                label=f"Input {input_name} Sensor Type",
-                type="select",
-                options=sensor_type_options,
-                default="Diode",
-                description=f"Sensor type for physical input {input_name}.",
-            )
-            for input_name in INPUT_ORDER
-        ]
-        preferred_units = DriverParameter(
-            name="preferred_units",
-            label="Preferred Units (INTYPE units)",
-            type="select",
-            options=[ParameterOption(label=name, value=name) for name in _PREFERRED_UNITS.keys()],
-            default="Kelvin",
-            description="Maps to INTYPE <units>: Kelvin=1, Celsius=2, Sensor=3.",
-        )
-
         read_strategy = DriverParameter(
             name="read_strategy",
             label="Read Strategy",
@@ -446,38 +464,20 @@ class Lakeshore224Driver(BaseReadDevice):
             description="Action when a temperature readout has no valid curve."
         )
 
-        filter_policy = DriverParameter(
-            name="filter_policy",
-            label="Filter Policy",
-            type="select",
-            options=[
-                ParameterOption(label="Leave Existing", value="leave"),
-                ParameterOption(label="Force Off", value="force_off"),
-                ParameterOption(label="Set Configured", value="set"),
-            ],
-            default="leave",
-            description="Controls input digital filtering."
-        )
-
-        filter_on = DriverParameter(
-            name="filter_on", label="Filter Enable (Default)", type="bool", default=False,
-            visible_if={"filter_policy": "set"}
-        )
-        filter_points = DriverParameter(
-            name="filter_points", label="Filter Points", type="int", default=5, min=2, max=64,
-            visible_if={"filter_policy": "set"}
-        )
-        filter_window = DriverParameter(
-            name="filter_window", label="Filter Window (%)", type="int", default=2, min=1, max=10,
-            visible_if={"filter_policy": "set"}
-        )
-
         disable_unused = DriverParameter(
             name="disable_unused_inputs",
             label="Disable Unused Inputs",
             type="bool",
             default=True,
             description="Turn off unused inputs to improve scan rate."
+        )
+
+        verify_input_programming = DriverParameter(
+            name="verify_input_programming",
+            label="Verify INTYPE Readback",
+            type="bool",
+            default=True,
+            description="After programming each input, read INTYPE? and fail on mismatch.",
         )
 
         status_enabled = DriverParameter(
@@ -513,14 +513,12 @@ class Lakeshore224Driver(BaseReadDevice):
 
         return DeviceGlobalConfigDefinition(
             parameters=[
-                *input_sensor_parameters,
-                preferred_units,
                 read_strategy,
                 bulk_threshold,
                 curve_policy,
                 missing_curve_policy,
-                filter_policy, filter_on, filter_points, filter_window,
                 disable_unused,
+                verify_input_programming,
                 status_enabled,
                 status_period_s,
                 min_inter_command_delay_s,
@@ -530,33 +528,37 @@ class Lakeshore224Driver(BaseReadDevice):
     @classmethod
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
         """Define per-signal/channel configuration parameters."""
-
-        # Sensor type options
         sensor_type_options = [
             ParameterOption(label=name, value=name)
             for name in _SENSOR_TYPE_NAMES
         ]
-
         sensor_type = DriverParameter(
             name="sensor_type",
             label="Sensor Type",
             type="select",
             options=sensor_type_options,
-            default="Diode",
-            description="Physical sensor type connected to this input."
+            default=_DEFAULT_SENSOR_TYPE,
+            description="INTYPE sensor type for this physical input."
         )
 
-        # Autorange parameter
+        preferred_units = DriverParameter(
+            name="preferred_units",
+            label="Preferred Units",
+            type="select",
+            options=[ParameterOption(label=name, value=name) for name in _PREFERRED_UNITS.keys()],
+            default=_DEFAULT_PREFERRED_UNITS,
+            description="INTYPE units: Kelvin, Celsius, or Sensor."
+        )
+
         autorange = DriverParameter(
             name="autorange",
             label="Autorange",
             type="bool",
             default=True,
-            description="Enable automatic range selection."
+            visible_if={"sensor_type": ["PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
+            description="RTD autorange (ignored for Diode and Disabled)."
         )
 
-        # Range selection depends on sensor type
-        # Build options_map for dependent range selection
         range_options_map: Dict[str, List[ParameterOption]] = {}
         for stype, ranges in _RANGES_BY_SENSOR_TYPE.items():
             range_options_map[stype] = [
@@ -564,9 +566,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 for name in ranges.keys()
             ]
 
-        # Get default range for diode
         default_range = list(_DIODE_RANGES.keys())[0] if _DIODE_RANGES else ""
-
         range_param = DriverParameter(
             name="range",
             label="Range",
@@ -574,27 +574,60 @@ class Lakeshore224Driver(BaseReadDevice):
             default=default_range,
             dependency="sensor_type",
             options_map=range_options_map,
-            visible_if={"autorange": False},
-            description="Manual range selection (when autorange is off)."
+            visible_if={"sensor_type": ["Diode", "PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
+            description="For RTD sensors this is used when autorange is off. Diode uses fixed range selection."
         )
 
-        # Compensation (for RTDs)
         compensation = DriverParameter(
             name="compensation",
             label="Current Reversal Compensation",
             type="bool",
-            default=False,
+            default=True,
             visible_if={"sensor_type": ["PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
-            description="Enable current reversal for improved RTD accuracy."
+            description="Current reversal compensation for RTD sensors (ignored for Diode)."
         )
 
-        # Readout parameter
+        diode_current = DriverParameter(
+            name="diode_current",
+            label="Diode Current",
+            type="select",
+            options=[ParameterOption(label=name, value=name) for name in _DIODE_CURRENTS.keys()],
+            default=_DEFAULT_DIODE_CURRENT,
+            visible_if={"sensor_type": ["Diode"]},
+            description="10 uA (calibrated) or 1 mA (not calibrated for standard Lake Shore diodes)."
+        )
+
+        filter_on = DriverParameter(
+            name="filter_on",
+            label="Filter Enable",
+            type="bool",
+            default=_DEFAULT_FILTER_ON,
+            description="Enable per-input reading filter (FILTER command)."
+        )
+        filter_points = DriverParameter(
+            name="filter_points",
+            label="Filter Points",
+            type="int",
+            default=_DEFAULT_FILTER_POINTS,
+            min=2,
+            max=64,
+            visible_if={"filter_on": True},
+        )
+        filter_window = DriverParameter(
+            name="filter_window",
+            label="Filter Window (%)",
+            type="int",
+            default=_DEFAULT_FILTER_WINDOW,
+            min=1,
+            max=10,
+            visible_if={"filter_on": True},
+        )
+
         readout_options = [
             ParameterOption(label="Temperature (K)", value="temperature_K"),
-            ParameterOption(label="Temperature (°C)", value="temperature_C"),
+            ParameterOption(label="Temperature (C)", value="temperature_C"),
             ParameterOption(label="Sensor Units", value="sensor_units"),
         ]
-
         readout = DriverParameter(
             name="readout",
             label="Readout",
@@ -602,19 +635,6 @@ class Lakeshore224Driver(BaseReadDevice):
             options=readout_options,
             default="sensor_units",
             description="Value to read from this input."
-        )
-
-        # Curve number (0 = none, 1-20 = standard, 21-59 = user)
-        # For simplicity, allow manual entry or a dropdown
-        curve_number = DriverParameter(
-            name="curve_number",
-            label="Curve Number",
-            type="int",
-            default=0,
-            min=0,
-            max=_USER_CURVE_MAX,
-            visible_if={"readout": ["temperature_K", "temperature_C"]},
-            description="Calibration curve: 0=none, 1-20=standard, 21-59=user."
         )
 
         use_existing_curve = DriverParameter(
@@ -626,65 +646,38 @@ class Lakeshore224Driver(BaseReadDevice):
             description="Don't modify curve assignment (use what's on instrument)."
         )
 
-        filter_override = DriverParameter(
-            name="filter_override",
-            label="Filter Override",
-            type="bool",
-            default=False,
-            description="Override global filter settings for this input."
-        )
-
-        filter_points = DriverParameter(
-            name="filter_points",
-            label="Filter Points",
+        curve_number = DriverParameter(
+            name="curve_number",
+            label="Curve Number",
             type="int",
-            default=5,
-            min=2,
-            max=64,
-            visible_if={"filter_override": True},
-        )
-        filter_window = DriverParameter(
-            name="filter_window",
-            label="Filter Window (%)",
-            type="int",
-            default=2,
-            min=1,
-            max=10,
-            visible_if={"filter_override": True},
+            default=0,
+            min=0,
+            max=_USER_CURVE_MAX,
+            visible_if={"readout": ["temperature_K", "temperature_C"], "use_existing_curve": False},
+            description="Calibration curve: 0=none, 1-20=standard, 21-59=user."
         )
 
         return DeviceSignalConfigDefinition(
             channels=INPUT_ORDER.copy(),
             parameters=[
                 sensor_type,
+                preferred_units,
                 autorange,
                 range_param,
                 compensation,
+                diode_current,
+                filter_on,
+                filter_points,
+                filter_window,
                 readout,
                 use_existing_curve,
                 curve_number,
-                filter_override,
-                filter_points,
-                filter_window,
             ]
         )
 
     @classmethod
     def validate_global_configuration(cls, settings: Dict[str, Any]) -> None:
         """Validate global device settings."""
-        for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
-            sensor_type = settings.get(opt_key)
-            if sensor_type is not None:
-                try:
-                    _normalize_sensor_type(sensor_type)
-                except ValueError as e:
-                    raise ValueError(
-                        f"Invalid sensor type '{sensor_type}' for input {input_name} ({opt_key})."
-                    ) from e
-
-        if "preferred_units" in settings:
-            _normalize_preferred_units(settings.get("preferred_units"))
-
         read_strategy = settings.get("read_strategy", "auto")
         if read_strategy not in _READ_STRATEGIES:
             raise ValueError(f"Invalid read_strategy: {read_strategy}")
@@ -693,9 +686,8 @@ class Lakeshore224Driver(BaseReadDevice):
         if curve_policy not in _CURVE_POLICIES:
             raise ValueError(f"Invalid curve_policy: {curve_policy}")
 
-        filter_policy = settings.get("filter_policy", "leave")
-        if filter_policy not in _FILTER_POLICIES:
-            raise ValueError(f"Invalid filter_policy: {filter_policy}")
+        if "verify_input_programming" in settings:
+            bool(settings["verify_input_programming"])
 
     @classmethod
     def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
@@ -706,17 +698,39 @@ class Lakeshore224Driver(BaseReadDevice):
         if channel and channel not in INPUT_ORDER:
             raise ValueError(f"Invalid channel '{channel}'. Must be one of {INPUT_ORDER}")
 
-        # Validate sensor type
-        _normalize_sensor_type(opts.get("sensor_type", "Diode"))
+        sensor_type = _normalize_sensor_type(opts.get("sensor_type", _DEFAULT_SENSOR_TYPE))
+        preferred_units = _normalize_preferred_units(opts.get("preferred_units", _DEFAULT_PREFERRED_UNITS))
+        _ = preferred_units  # normalized for validation side effect
+        diode_current = _normalize_diode_current(opts.get("diode_current", _DEFAULT_DIODE_CURRENT))
+        _ = diode_current
 
-        # Validate readout
+        if "autorange" in opts:
+            bool(opts.get("autorange"))
+        if "compensation" in opts:
+            bool(opts.get("compensation"))
+
+        range_name = opts.get("range")
+        if range_name is not None:
+            available_ranges = _RANGES_BY_SENSOR_TYPE.get(sensor_type, {})
+            if range_name not in available_ranges:
+                raise ValueError(
+                    f"Invalid range '{range_name}' for sensor_type '{sensor_type}'. "
+                    f"Allowed: {list(available_ranges.keys())}"
+                )
+
+        filter_points = int(opts.get("filter_points", _DEFAULT_FILTER_POINTS))
+        filter_window = int(opts.get("filter_window", _DEFAULT_FILTER_WINDOW))
+        if not (2 <= filter_points <= 64):
+            raise ValueError(f"Invalid filter_points: {filter_points}. Must be 2..64.")
+        if not (1 <= filter_window <= 10):
+            raise ValueError(f"Invalid filter_window: {filter_window}. Must be 1..10.")
+
         readout = opts.get("readout", "sensor_units")
         if readout not in _READOUTS:
             raise ValueError(f"Invalid readout: {readout}")
 
-        # Validate curve number if specified
-        curve_number = opts.get("curve_number", 0)
-        if curve_number is not None:
+        if readout in {"temperature_K", "temperature_C"} and not bool(opts.get("use_existing_curve", True)):
+            curve_number = opts.get("curve_number", 0)
             curve_number = int(curve_number)
             if curve_number != 0 and not (_STANDARD_CURVE_MIN <= curve_number <= _USER_CURVE_MAX):
                 raise ValueError(
@@ -761,25 +775,26 @@ class Lakeshore224Driver(BaseReadDevice):
 
         # Device-level options
         self._device_opts = {
-            "preferred_units": _normalize_preferred_units(get_device_opt("preferred_units", "Kelvin")),
             "read_strategy": get_device_opt("read_strategy", "auto"),
             "bulk_threshold": int(get_device_opt("bulk_threshold", 3)),
             "curve_policy": get_device_opt("curve_policy", "verify"),
             "missing_curve_policy": get_device_opt("missing_curve_policy", "warn_only"),
-            "filter_policy": get_device_opt("filter_policy", "leave"),
             "disable_unused_inputs": bool(get_device_opt("disable_unused_inputs", True)),
+            "verify_input_programming": bool(get_device_opt("verify_input_programming", True)),
             "status_enabled": bool(get_device_opt("status_enabled", False)),
             "status_period_s": float(get_device_opt("status_period_s", 1.0)),
             "min_inter_command_delay_s": float(
                 get_device_opt("min_inter_command_delay_s", _DEFAULT_MIN_INTER_COMMAND_DELAY_S)
             ),
-            # Filter defaults
-            "filter_on": int(get_device_opt("filter_on", 0)),
-            "filter_points": int(get_device_opt("filter_points", 5)),
-            "filter_window": int(get_device_opt("filter_window", 2)),
+            # Legacy global defaults kept only for backward compatibility with existing configs.
+            "legacy_preferred_units": _normalize_preferred_units(
+                get_device_opt("preferred_units", _DEFAULT_PREFERRED_UNITS)
+            ),
         }
         for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
-            self._device_opts[opt_key] = _normalize_sensor_type(get_device_opt(opt_key, "Diode"))
+            self._device_opts[opt_key] = _normalize_sensor_type(
+                get_device_opt(opt_key, _DEFAULT_SENSOR_TYPE)
+            )
 
         self._status_enabled = self._device_opts["status_enabled"]
         self._status_period_s = max(0.1, self._device_opts["status_period_s"])
@@ -880,91 +895,131 @@ class Lakeshore224Driver(BaseReadDevice):
     ) -> _InputConfig:
         """Resolve configuration for a physical input."""
         sensor_types: List[str] = []
+        preferred_units_values: List[str] = []
         autoranges: List[bool] = []
         ranges: List[str] = []
         compensations: List[bool] = []
+        diode_currents: List[str] = []
         curve_numbers: List[int] = []
 
-        # Filter settings aggregation
-        filters_on: List[int] = []
+        filters_on: List[bool] = []
         filters_points: List[int] = []
         filters_window: List[int] = []
 
         for _signal_id, opts in sources:
             if "sensor_type" in opts:
                 sensor_types.append(_normalize_sensor_type(opts["sensor_type"]))
-            if "autorange" in opts: autoranges.append(bool(opts["autorange"]))
-            if "range" in opts: ranges.append(opts["range"])
-            if "compensation" in opts: compensations.append(bool(opts["compensation"]))
+            if "preferred_units" in opts:
+                preferred_units_values.append(_normalize_preferred_units(opts["preferred_units"]))
+            if "autorange" in opts:
+                autoranges.append(bool(opts["autorange"]))
+            if "range" in opts:
+                ranges.append(str(opts["range"]))
+            if "compensation" in opts:
+                compensations.append(bool(opts["compensation"]))
+            if "diode_current" in opts:
+                diode_currents.append(_normalize_diode_current(opts["diode_current"]))
             if "curve_number" in opts and not opts.get("use_existing_curve", True):
                 curve_numbers.append(int(opts["curve_number"]))
 
-            # Filter override handling
-            if opts.get("filter_override"):
-                if "filter_on" in opts: filters_on.append(int(opts["filter_on"])) # Override per signal
-                # If filter_override is True, usually it means enable filter,
-                # but let's assume it just means use these params if provided.
-                # Actually, 224 manual FILTER <on/off>.
-                # We'll use global defaults if not overridden.
-                if "filter_points" in opts: filters_points.append(int(opts["filter_points"]))
-                if "filter_window" in opts: filters_window.append(int(opts["filter_window"]))
+            if "filter_on" in opts:
+                filters_on.append(bool(opts["filter_on"]))
+            if "filter_points" in opts:
+                filters_points.append(int(opts["filter_points"]))
+            if "filter_window" in opts:
+                filters_window.append(int(opts["filter_window"]))
 
-        # Check consistency and use defaults
+        # Sensor type and units
         default_sensor_type = _normalize_sensor_type(
-            self._device_opts.get(_INPUT_SENSOR_OPTION_MAP[input_name], "Diode")
+            self._device_opts.get(_INPUT_SENSOR_OPTION_MAP[input_name], _DEFAULT_SENSOR_TYPE)
+        )
+        default_preferred_units = _normalize_preferred_units(
+            self._device_opts.get("legacy_preferred_units", _DEFAULT_PREFERRED_UNITS)
         )
         sensor_type = self._consistent_or_default(
             sensor_types,
             default_sensor_type,
             f"sensor_type for input {input_name}",
         )
+        preferred_units = self._consistent_or_default(
+            preferred_units_values,
+            default_preferred_units,
+            f"preferred_units for input {input_name}",
+        )
+        preferred_units_code = _PREFERRED_UNITS[preferred_units]
 
-        # Hardware Constraint: Diode always autorange=0, compensation=0
-        if sensor_type == "Diode":
+        # Sensor-specific behavior
+        if sensor_type in {"Disabled", "Diode"}:
             autorange = False
             compensation = False
         else:
             autorange = self._consistent_or_default(autoranges, True, f"autorange for input {input_name}")
-            compensation = self._consistent_or_default(compensations, False, f"compensation for input {input_name}")
+            compensation = self._consistent_or_default(compensations, True, f"compensation for input {input_name}")
 
-        # Resolve range
         available_ranges = _RANGES_BY_SENSOR_TYPE.get(sensor_type, {})
-        default_range = list(available_ranges.keys())[0] if available_ranges else ""
-        range_name = self._consistent_or_default(ranges, default_range, f"range for input {input_name}")
+        default_range = list(available_ranges.keys())[0] if available_ranges else None
+        if sensor_type == "Disabled":
+            range_code = 0
+        elif sensor_type in {"PTC RTD (Platinum)", "NTC RTD (Cernox)"} and autorange:
+            # With autorange enabled, user-selected range is ignored by the instrument.
+            range_code = 0
+        else:
+            range_name = self._consistent_or_default(ranges, default_range, f"range for input {input_name}")
+            if range_name not in available_ranges:
+                raise ValueError(
+                    f"Invalid range '{range_name}' for input {input_name} and sensor_type '{sensor_type}'. "
+                    f"Allowed: {list(available_ranges.keys())}"
+                )
+            range_code = available_ranges[range_name]
 
-        # Resolve curve number
         curve_number = self._consistent_or_default(curve_numbers, 0, f"curve_number for input {input_name}")
 
-        # Convert to codes
         sensor_type_code = _SENSOR_TYPES[sensor_type]
-        range_code = available_ranges.get(range_name, 0) if available_ranges else 0
 
-        # Resolve Filter Config
-        # Base defaults
-        default_on = self._device_opts["filter_on"]
-        default_points = self._device_opts["filter_points"]
-        default_window = self._device_opts["filter_window"]
+        if sensor_type == "Diode":
+            diode_current = self._consistent_or_default(
+                diode_currents,
+                _DEFAULT_DIODE_CURRENT,
+                f"diode_current for input {input_name}",
+            )
+            diode_current_code = _DIODE_CURRENTS[diode_current]
+        else:
+            diode_current = None
+            diode_current_code = None
 
-        # If overrides exist, use them (must be consistent if multiple signals on same channel override)
-        f_on = self._consistent_or_default(filters_on, default_on, f"filter_on for input {input_name}")
-        f_points = self._consistent_or_default(filters_points, default_points, f"filter_points for input {input_name}")
-        f_window = self._consistent_or_default(filters_window, default_window, f"filter_window for input {input_name}")
+        f_on = self._consistent_or_default(filters_on, _DEFAULT_FILTER_ON, f"filter_on for input {input_name}")
+        f_points = self._consistent_or_default(
+            filters_points, _DEFAULT_FILTER_POINTS, f"filter_points for input {input_name}"
+        )
+        f_window = self._consistent_or_default(
+            filters_window, _DEFAULT_FILTER_WINDOW, f"filter_window for input {input_name}"
+        )
+        if not (2 <= int(f_points) <= 64):
+            raise ValueError(f"Invalid filter_points for input {input_name}: {f_points}. Must be 2..64.")
+        if not (1 <= int(f_window) <= 10):
+            raise ValueError(f"Invalid filter_window for input {input_name}: {f_window}. Must be 1..10.")
+        if sensor_type == "Disabled":
+            f_on = False
 
         filter_cfg = {
-            "on": f_on,
-            "points": f_points,
-            "window": f_window
+            "on": int(bool(f_on)),
+            "points": int(f_points),
+            "window": int(f_window),
         }
 
         return _InputConfig(
             input_name=input_name,
             sensor_type=sensor_type,
             sensor_type_code=sensor_type_code,
+            preferred_units=preferred_units,
+            preferred_units_code=preferred_units_code,
             autorange=autorange,
             range_code=range_code,
             compensation=compensation,
+            diode_current=diode_current,
+            diode_current_code=diode_current_code,
             curve_number=curve_number,
-            filter_config=filter_cfg
+            filter_config=filter_cfg,
         )
 
     def _consistent_or_default(self, values: List[Any], default: Any, label: str) -> Any:
@@ -984,51 +1039,48 @@ class Lakeshore224Driver(BaseReadDevice):
             return
 
         logger.info(f"{self._log_prefix} Starting acquisition...")
-        units_name = _normalize_preferred_units(self._device_opts.get("preferred_units", "Kelvin"))
-        units_code = _PREFERRED_UNITS[units_name]
+        verify_programming = bool(self._device_opts.get("verify_input_programming", True))
 
         # Step 0: Disable unused inputs if requested
         if self._device_opts.get("disable_unused_inputs", True):
-             logger.info(f"{self._log_prefix} Step 0: Disabling unused inputs...")
-             for input_name in INPUT_ORDER:
-                 if input_name not in self._used_inputs:
-                     # INTYPE <input>,0,0,0,0,<units> (Type 0 = Disabled)
-                     self._write_paced(f"INTYPE {input_name},0,0,0,0,{units_code}")
+            logger.info(f"{self._log_prefix} Step 0: Disabling unused inputs...")
+            for input_name in INPUT_ORDER:
+                if input_name not in self._used_inputs:
+                    self._write_paced(f"INTYPE {input_name},0,0,0,0,{_PREFERRED_UNITS[_DEFAULT_PREFERRED_UNITS]}")
 
         # Step 1: Configure INTYPE
         logger.info(f"{self._log_prefix} Step 1: Configuring input types (INTYPE)...")
         for input_name in sorted(self._used_inputs, key=lambda x: INPUT_INDEX[x]):
             cfg = self._input_configs[input_name]
+            autorange_val = 1 if cfg.autorange else 0
+            comp_val = 1 if cfg.compensation else 0
+            self._write_paced(
+                f"INTYPE {input_name},{cfg.sensor_type_code},{autorange_val},"
+                f"{cfg.range_code},{comp_val},{cfg.preferred_units_code}"
+            )
+            if verify_programming:
+                self._verify_intype_programming(input_name, cfg)
+
+        # Step 1b: Configure diode current after INTYPE (INTYPE->Diode resets current to 10 uA).
+        logger.info(f"{self._log_prefix} Step 1b: Configuring diode current (DIOCUR)...")
+        for input_name in sorted(self._used_inputs, key=lambda x: INPUT_INDEX[x]):
+            cfg = self._input_configs[input_name]
+            if cfg.sensor_type == "Diode" and cfg.diode_current_code is not None:
+                self._write_paced(f"DIOCUR {input_name},{cfg.diode_current_code}")
+
+        # Step 1c: Configure per-input filters.
+        logger.info(f"{self._log_prefix} Step 1c: Configuring filters (FILTER)...")
+        for input_name in sorted(self._used_inputs, key=lambda x: INPUT_INDEX[x]):
+            cfg = self._input_configs[input_name]
+            fcfg = cfg.filter_config
             if cfg.sensor_type == "Disabled":
-                self._write_paced(f"INTYPE {input_name},0,0,0,0,{units_code}")
-            else:
-                autorange_val = 1 if cfg.autorange else 0
-                comp_val = 1 if cfg.compensation else 0
-                self._write_paced(
-                    f"INTYPE {input_name},{cfg.sensor_type_code},{autorange_val},"
-                    f"{cfg.range_code},{comp_val},{units_code}"
-                )
+                self._write_paced(f"FILTER {input_name},0,2,1")
+                continue
+            self._write_paced(
+                f"FILTER {input_name},{1 if fcfg['on'] else 0},{fcfg['points']},{fcfg['window']}"
+            )
 
-        # Step 1b: Configure Filter (if policy is not 'leave')
-        filter_policy = str(self._device_opts.get("filter_policy", "leave")).lower()
-        if filter_policy != "leave":
-             logger.info(f"{self._log_prefix} Step 1b: Configuring filters (FILTER)... policy='{filter_policy}'")
-             for input_name in sorted(self._used_inputs, key=lambda x: INPUT_INDEX[x]):
-                 cfg = self._input_configs[input_name]
-                 if filter_policy == "force_off":
-                     # Off, but points/window valid
-                     self._write_paced(f"FILTER {input_name},0,2,2")
-                 elif filter_policy == "set":
-                     fcfg = cfg.filter_config
-                     # FILTER <input>,<off/on>,<points>,<window>
-                     # off/on: 0=off, 1=on, 2=reset? Manual says 0=Off, 1=On
-                     # Points: 2-64
-                     # Window: 1-10%
-                     self._write_paced(
-                         f"FILTER {input_name},{1 if fcfg['on'] else 0},{fcfg['points']},{fcfg['window']}"
-                     )
-
-        # Step 2: Configure curves (INCRV)
+        # Step 2: Configure curves (INCRV).
         curve_policy = str(self._device_opts.get("curve_policy", "verify")).lower()
         missing_curve_policy = str(self._device_opts.get("missing_curve_policy", "warn_only")).lower()
         inputs_needing_curves = self._inputs_using_temperature()
@@ -1046,6 +1098,49 @@ class Lakeshore224Driver(BaseReadDevice):
         time.sleep(0.1)
 
         logger.info(f"{self._log_prefix} Acquisition started successfully.")
+
+    def _verify_intype_programming(self, input_name: str, cfg: _InputConfig) -> None:
+        """Read back INTYPE and fail early when the instrument did not apply requested settings."""
+        resp = self._query_paced(f"INTYPE? {input_name}").strip()
+        parts = [p.strip() for p in resp.split(",")]
+        if len(parts) < 5:
+            raise ValueError(
+                f"INTYPE verify failed for {input_name}: malformed response {resp!r}"
+            )
+
+        sensor_code = int(parts[0])
+        autorange_code = int(parts[1])
+        range_code = int(parts[2])
+        compensation_code = int(parts[3])
+        units_code = int(parts[4])
+
+        if sensor_code != cfg.sensor_type_code:
+            raise ValueError(
+                f"INTYPE verify failed for {input_name}: wrote sensor={cfg.sensor_type_code} "
+                f"({cfg.sensor_type}), read sensor={sensor_code} (resp={resp!r})"
+            )
+        if units_code != cfg.preferred_units_code:
+            raise ValueError(
+                f"INTYPE verify failed for {input_name}: wrote units={cfg.preferred_units_code} "
+                f"({cfg.preferred_units}), read units={units_code} (resp={resp!r})"
+            )
+        expected_autorange = 1 if cfg.autorange else 0
+        expected_comp = 1 if cfg.compensation else 0
+        if autorange_code != expected_autorange:
+            raise ValueError(
+                f"INTYPE verify failed for {input_name}: wrote autorange={expected_autorange}, "
+                f"read autorange={autorange_code} (resp={resp!r})"
+            )
+        if compensation_code != expected_comp:
+            raise ValueError(
+                f"INTYPE verify failed for {input_name}: wrote compensation={expected_comp}, "
+                f"read compensation={compensation_code} (resp={resp!r})"
+            )
+        if not cfg.autorange and range_code != cfg.range_code:
+            raise ValueError(
+                f"INTYPE verify failed for {input_name}: wrote range={cfg.range_code}, "
+                f"read range={range_code} (resp={resp!r})"
+            )
 
     def _apply_curves_set(self, inputs: Set[str], missing_policy: str) -> None:
         """Apply curve settings to inputs (curve_policy='set')."""
