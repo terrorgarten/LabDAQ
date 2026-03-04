@@ -125,6 +125,7 @@ class TestConfigDefinitions:
 
         assert "input_a_sensor_type" in param_names
         assert "input_d5_sensor_type" in param_names
+        assert "preferred_units" in param_names
         assert "read_strategy" in param_names
         assert "bulk_threshold" in param_names
         assert "curve_policy" in param_names
@@ -162,7 +163,7 @@ class TestConfigDefinitions:
         assert len(diode_options) == len(_DIODE_RANGES)
 
         # Check RTD options
-        rtd_options = range_param.options_map.get("Platinum RTD", [])
+        rtd_options = range_param.options_map.get("PTC RTD (Platinum)", [])
         assert len(rtd_options) == len(_PLATINUM_RTD_RANGES)
 
 
@@ -278,7 +279,7 @@ class TestConfiguration:
 
     def test_device_level_sensor_type_used_when_signal_option_missing(self, driver):
         """Input sensor type should come from device-level options when signal has no sensor_type."""
-        driver.configure_device({"input_a_sensor_type": "NTC RTD"})
+        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)"})
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
@@ -290,23 +291,40 @@ class TestConfiguration:
 
         driver.configure_channels(channel_settings)
 
-        assert driver._input_configs["A"].sensor_type == "NTC RTD"
+        assert driver._input_configs["A"].sensor_type == "NTC RTD (Cernox)"
 
     def test_signal_sensor_type_overrides_device_level(self, driver):
         """Per-signal sensor_type remains a backward-compatible override."""
-        driver.configure_device({"input_a_sensor_type": "NTC RTD"})
+        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)"})
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "sensor_type": "Platinum RTD", "readout": "sensor_units"},
+                options={"channel": "A", "sensor_type": "PTC RTD (Platinum)", "readout": "sensor_units"},
             ),
         }
 
         driver.configure_channels(channel_settings)
 
-        assert driver._input_configs["A"].sensor_type == "Platinum RTD"
+        assert driver._input_configs["A"].sensor_type == "PTC RTD (Platinum)"
+
+    def test_sensor_type_aliases_are_normalized(self, driver):
+        """Global and per-signal aliases should normalize to canonical Model 224 names."""
+        driver.configure_device({"input_a_sensor_type": "Cernox"})
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "sensor_type": "PT", "readout": "sensor_units"},
+            ),
+        }
+
+        driver.configure_channels(channel_settings)
+
+        assert driver._input_configs["A"].sensor_type == "PTC RTD (Platinum)"
+        assert driver._input_configs["A"].sensor_type_code == 2
 
 
 class TestAcquisition:
@@ -370,6 +388,25 @@ class TestAcquisition:
         incrv_cmds = [c for c in written if c.startswith("INCRV ") and "?" not in c]
         assert len(incrv_cmds) == 1
         assert "INCRV A,25" in incrv_cmds[0]
+
+    def test_start_acquisition_uses_preferred_units_in_intype(self, driver, mock_session):
+        """INTYPE write should use configured preferred_units code."""
+        channel_settings = {
+            "sig_A": ReadSettings(
+                mode=ReadMode.SINGLE,
+                rate_hz=1.0,
+                batch_size=1,
+                options={"channel": "A", "readout": "sensor_units"},
+            ),
+        }
+        driver.configure_device({"preferred_units": "Sensor"})
+        driver.configure_channels(channel_settings)
+        mock_session.clear_written()
+
+        driver.start_acquisition()
+        intype_cmds = [c for c in mock_session.get_written() if c.startswith("INTYPE A,")]
+        assert intype_cmds
+        assert intype_cmds[0].endswith(",3")
 
 
 class TestReading:
@@ -484,8 +521,8 @@ class TestCapabilities:
 
         assert caps["channels"] == INPUT_ORDER
         assert "Diode" in caps["sensor_types"]
-        assert "Platinum RTD" in caps["sensor_types"]
-        assert "NTC RTD" in caps["sensor_types"]
+        assert "PTC RTD (Platinum)" in caps["sensor_types"]
+        assert "NTC RTD (Cernox)" in caps["sensor_types"]
         assert "temperature_K" in caps["readouts"]
         assert "temperature_C" in caps["readouts"]
         assert "sensor_units" in caps["readouts"]

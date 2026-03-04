@@ -49,16 +49,64 @@ INPUT_INDEX: Dict[str, int] = {ch: i for i, ch in enumerate(INPUT_ORDER)}
 # Sensor type codes:
 #   0 = Disabled
 #   1 = Diode
-#   2 = Platinum RTD
-#   3 = NTC RTD
+#   2 = Platinum RTD  (front panel: "PTC RTD (Platinum)")
+#   3 = NTC RTD       (front panel: "NTC RTD (Cernox)")
 _SENSOR_TYPES: Dict[str, int] = {
     "Disabled": 0,
     "Diode": 1,
-    "Platinum RTD": 2,
-    "NTC RTD": 3,
+    "PTC RTD (Platinum)": 2,
+    "NTC RTD (Cernox)": 3,
 }
 _SENSOR_TYPE_NAMES = list(_SENSOR_TYPES.keys())
 _SENSOR_TYPE_FROM_CODE: Dict[int, str] = {v: k for k, v in _SENSOR_TYPES.items()}
+_SENSOR_TYPE_ALIASES: Dict[str, str] = {
+    # Disabled
+    "0": "Disabled",
+    "disable": "Disabled",
+    "disabled": "Disabled",
+    "none": "Disabled",
+    # Diode
+    "1": "Diode",
+    "diode": "Diode",
+    "silicon diode": "Diode",
+    "gaalas diode": "Diode",
+    "gallium aluminum arsenide diode": "Diode",
+    # PTC / Platinum
+    "2": "PTC RTD (Platinum)",
+    "ptc": "PTC RTD (Platinum)",
+    "pt": "PTC RTD (Platinum)",
+    "platinum": "PTC RTD (Platinum)",
+    "platinum rtd": "PTC RTD (Platinum)",
+    "ptc rtd": "PTC RTD (Platinum)",
+    "ptc rtd (platinum)": "PTC RTD (Platinum)",
+    "pt-100": "PTC RTD (Platinum)",
+    "pt100": "PTC RTD (Platinum)",
+    "pt-1000": "PTC RTD (Platinum)",
+    "pt1000": "PTC RTD (Platinum)",
+    # NTC / Cernox
+    "3": "NTC RTD (Cernox)",
+    "ntc": "NTC RTD (Cernox)",
+    "cernox": "NTC RTD (Cernox)",
+    "ntc rtd": "NTC RTD (Cernox)",
+    "ntc rtd (cernox)": "NTC RTD (Cernox)",
+    "rox": "NTC RTD (Cernox)",
+    "carbon glass": "NTC RTD (Cernox)",
+    "germanium": "NTC RTD (Cernox)",
+    "thermox": "NTC RTD (Cernox)",
+}
+
+
+def _normalize_sensor_type(value: Any) -> str:
+    """Normalize user/UI sensor type values to canonical Model 224 names."""
+    if value is None:
+        return "Diode"
+    s = str(value).strip()
+    if s in _SENSOR_TYPES:
+        return s
+    alias = _SENSOR_TYPE_ALIASES.get(s.casefold())
+    if alias is not None:
+        return alias
+    raise ValueError(f"Invalid sensor_type: {value!r}. Expected one of {_SENSOR_TYPE_NAMES}.")
 
 
 def _sensor_type_option_key(input_name: str) -> str:
@@ -106,9 +154,43 @@ _NTC_RTD_RANGES: Dict[str, int] = {
 _RANGES_BY_SENSOR_TYPE: Dict[str, Dict[str, int]] = {
     "Disabled": {},
     "Diode": _DIODE_RANGES,
-    "Platinum RTD": _PLATINUM_RTD_RANGES,
-    "NTC RTD": _NTC_RTD_RANGES,
+    "PTC RTD (Platinum)": _PLATINUM_RTD_RANGES,
+    "NTC RTD (Cernox)": _NTC_RTD_RANGES,
 }
+
+_PREFERRED_UNITS: Dict[str, int] = {
+    "Kelvin": 1,
+    "Celsius": 2,
+    "Sensor": 3,
+}
+_PREFERRED_UNITS_FROM_CODE: Dict[int, str] = {v: k for k, v in _PREFERRED_UNITS.items()}
+_PREFERRED_UNITS_ALIASES: Dict[str, str] = {
+    "1": "Kelvin",
+    "kelvin": "Kelvin",
+    "k": "Kelvin",
+    "2": "Celsius",
+    "celsius": "Celsius",
+    "c": "Celsius",
+    "3": "Sensor",
+    "sensor": "Sensor",
+    "sensor units": "Sensor",
+    "sensor_units": "Sensor",
+}
+
+
+def _normalize_preferred_units(value: Any) -> str:
+    """Normalize preferred INTYPE units to canonical names."""
+    if value is None:
+        return "Kelvin"
+    s = str(value).strip()
+    if s in _PREFERRED_UNITS:
+        return s
+    alias = _PREFERRED_UNITS_ALIASES.get(s.casefold())
+    if alias is not None:
+        return alias
+    raise ValueError(
+        f"Invalid preferred_units: {value!r}. Expected one of {list(_PREFERRED_UNITS.keys())}."
+    )
 
 # Readout kinds exposed by this driver
 # Each entry: (SCPI query command, engineering units label)
@@ -272,6 +354,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 "range": "2.5 V",
                 "compensation": False,
                 "readout": "sensor_units",
+                "preferred_units": "Kelvin",
                 "read_strategy": "auto",
                 "bulk_threshold": 3,
                 "curve_policy": "verify",
@@ -305,6 +388,14 @@ class Lakeshore224Driver(BaseReadDevice):
             )
             for input_name in INPUT_ORDER
         ]
+        preferred_units = DriverParameter(
+            name="preferred_units",
+            label="Preferred Units (INTYPE units)",
+            type="select",
+            options=[ParameterOption(label=name, value=name) for name in _PREFERRED_UNITS.keys()],
+            default="Kelvin",
+            description="Maps to INTYPE <units>: Kelvin=1, Celsius=2, Sensor=3.",
+        )
 
         read_strategy = DriverParameter(
             name="read_strategy",
@@ -423,6 +514,7 @@ class Lakeshore224Driver(BaseReadDevice):
         return DeviceGlobalConfigDefinition(
             parameters=[
                 *input_sensor_parameters,
+                preferred_units,
                 read_strategy,
                 bulk_threshold,
                 curve_policy,
@@ -492,7 +584,7 @@ class Lakeshore224Driver(BaseReadDevice):
             label="Current Reversal Compensation",
             type="bool",
             default=False,
-            visible_if={"sensor_type": ["Platinum RTD", "NTC RTD"]},
+            visible_if={"sensor_type": ["PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
             description="Enable current reversal for improved RTD accuracy."
         )
 
@@ -582,10 +674,16 @@ class Lakeshore224Driver(BaseReadDevice):
         """Validate global device settings."""
         for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
             sensor_type = settings.get(opt_key)
-            if sensor_type is not None and sensor_type not in _SENSOR_TYPES:
-                raise ValueError(
-                    f"Invalid sensor type '{sensor_type}' for input {input_name} ({opt_key})."
-                )
+            if sensor_type is not None:
+                try:
+                    _normalize_sensor_type(sensor_type)
+                except ValueError as e:
+                    raise ValueError(
+                        f"Invalid sensor type '{sensor_type}' for input {input_name} ({opt_key})."
+                    ) from e
+
+        if "preferred_units" in settings:
+            _normalize_preferred_units(settings.get("preferred_units"))
 
         read_strategy = settings.get("read_strategy", "auto")
         if read_strategy not in _READ_STRATEGIES:
@@ -609,9 +707,7 @@ class Lakeshore224Driver(BaseReadDevice):
             raise ValueError(f"Invalid channel '{channel}'. Must be one of {INPUT_ORDER}")
 
         # Validate sensor type
-        sensor_type = opts.get("sensor_type", "Diode")
-        if sensor_type not in _SENSOR_TYPES:
-            raise ValueError(f"Invalid sensor_type: {sensor_type}")
+        _normalize_sensor_type(opts.get("sensor_type", "Diode"))
 
         # Validate readout
         readout = opts.get("readout", "sensor_units")
@@ -665,6 +761,7 @@ class Lakeshore224Driver(BaseReadDevice):
 
         # Device-level options
         self._device_opts = {
+            "preferred_units": _normalize_preferred_units(get_device_opt("preferred_units", "Kelvin")),
             "read_strategy": get_device_opt("read_strategy", "auto"),
             "bulk_threshold": int(get_device_opt("bulk_threshold", 3)),
             "curve_policy": get_device_opt("curve_policy", "verify"),
@@ -682,7 +779,7 @@ class Lakeshore224Driver(BaseReadDevice):
             "filter_window": int(get_device_opt("filter_window", 2)),
         }
         for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
-            self._device_opts[opt_key] = get_device_opt(opt_key, "Diode")
+            self._device_opts[opt_key] = _normalize_sensor_type(get_device_opt(opt_key, "Diode"))
 
         self._status_enabled = self._device_opts["status_enabled"]
         self._status_period_s = max(0.1, self._device_opts["status_period_s"])
@@ -794,7 +891,8 @@ class Lakeshore224Driver(BaseReadDevice):
         filters_window: List[int] = []
 
         for _signal_id, opts in sources:
-            if "sensor_type" in opts: sensor_types.append(opts["sensor_type"])
+            if "sensor_type" in opts:
+                sensor_types.append(_normalize_sensor_type(opts["sensor_type"]))
             if "autorange" in opts: autoranges.append(bool(opts["autorange"]))
             if "range" in opts: ranges.append(opts["range"])
             if "compensation" in opts: compensations.append(bool(opts["compensation"]))
@@ -812,7 +910,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 if "filter_window" in opts: filters_window.append(int(opts["filter_window"]))
 
         # Check consistency and use defaults
-        default_sensor_type = str(
+        default_sensor_type = _normalize_sensor_type(
             self._device_opts.get(_INPUT_SENSOR_OPTION_MAP[input_name], "Diode")
         )
         sensor_type = self._consistent_or_default(
@@ -820,8 +918,6 @@ class Lakeshore224Driver(BaseReadDevice):
             default_sensor_type,
             f"sensor_type for input {input_name}",
         )
-        if sensor_type not in _SENSOR_TYPES:
-            raise ValueError(f"Invalid sensor_type '{sensor_type}' for input {input_name}")
 
         # Hardware Constraint: Diode always autorange=0, compensation=0
         if sensor_type == "Diode":
@@ -840,7 +936,7 @@ class Lakeshore224Driver(BaseReadDevice):
         curve_number = self._consistent_or_default(curve_numbers, 0, f"curve_number for input {input_name}")
 
         # Convert to codes
-        sensor_type_code = _SENSOR_TYPES.get(sensor_type, 0)
+        sensor_type_code = _SENSOR_TYPES[sensor_type]
         range_code = available_ranges.get(range_name, 0) if available_ranges else 0
 
         # Resolve Filter Config
@@ -888,27 +984,29 @@ class Lakeshore224Driver(BaseReadDevice):
             return
 
         logger.info(f"{self._log_prefix} Starting acquisition...")
+        units_name = _normalize_preferred_units(self._device_opts.get("preferred_units", "Kelvin"))
+        units_code = _PREFERRED_UNITS[units_name]
 
         # Step 0: Disable unused inputs if requested
         if self._device_opts.get("disable_unused_inputs", True):
              logger.info(f"{self._log_prefix} Step 0: Disabling unused inputs...")
              for input_name in INPUT_ORDER:
                  if input_name not in self._used_inputs:
-                     # INTYPE <input>,0,0,0,0,1 (Type 0 = Disabled)
-                     self._write_paced(f"INTYPE {input_name},0,0,0,0,1")
+                     # INTYPE <input>,0,0,0,0,<units> (Type 0 = Disabled)
+                     self._write_paced(f"INTYPE {input_name},0,0,0,0,{units_code}")
 
         # Step 1: Configure INTYPE
         logger.info(f"{self._log_prefix} Step 1: Configuring input types (INTYPE)...")
         for input_name in sorted(self._used_inputs, key=lambda x: INPUT_INDEX[x]):
             cfg = self._input_configs[input_name]
             if cfg.sensor_type == "Disabled":
-                self._write_paced(f"INTYPE {input_name},0,0,0,0,1")
+                self._write_paced(f"INTYPE {input_name},0,0,0,0,{units_code}")
             else:
                 autorange_val = 1 if cfg.autorange else 0
                 comp_val = 1 if cfg.compensation else 0
                 self._write_paced(
                     f"INTYPE {input_name},{cfg.sensor_type_code},{autorange_val},"
-                    f"{cfg.range_code},{comp_val},1"
+                    f"{cfg.range_code},{comp_val},{units_code}"
                 )
 
         # Step 1b: Configure Filter (if policy is not 'leave')
@@ -1369,13 +1467,15 @@ class Lakeshore224Driver(BaseReadDevice):
 
             if len(parts) >= 5:
                 sensor_code = int(parts[0])
+                units_code = int(parts[4])
                 return {
                     "sensor_type": _SENSOR_TYPE_FROM_CODE.get(sensor_code, f"Unknown ({sensor_code})"),
                     "sensor_type_code": sensor_code,
                     "autorange": bool(int(parts[1])),
                     "range_code": int(parts[2]),
                     "compensation": bool(int(parts[3])),
-                    "units_code": int(parts[4]),
+                    "units_code": units_code,
+                    "units": _PREFERRED_UNITS_FROM_CODE.get(units_code, f"Unknown ({units_code})"),
                 }
         except Exception as e:
             logger.warning(f"{self._log_prefix} Failed to query INTYPE for {input_name}: {e}")
