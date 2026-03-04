@@ -5,7 +5,8 @@ import logging
 import re
 import time
 import webbrowser
-from typing import Any, Dict, List
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pyvisa
@@ -43,6 +44,14 @@ _INPUT_GROUPS = {
     "B": ["5", "6", "7", "8"],
 }
 _FILTER_POLICIES = {"leave", "force_off", "set"}
+
+
+@dataclass
+class ReferenceRewriteStats:
+    curves_updated: int = 0
+    curves_removed: int = 0
+    plugin_inputs_updated: int = 0
+    plugin_inputs_removed: int = 0
 
 
 def format_number_with_spaces(value: Any) -> str:
@@ -427,9 +436,14 @@ class SignalConfigDialog(QtWidgets.QDialog):
         logger.debug(f"Device changed, capabilities: modes={len(caps.get('modes', {}))}, nplc={len(caps.get('nplc', []))}, ranges={len(caps.get('ranges', {}))}")
 
         # Update Channels
+        self.channel_combo.blockSignals(True)
         self.channel_combo.clear()
         channels = caps.get("channels", [])
         self.channel_combo.addItems(channels)
+        # Ensure a deterministic initial selection when channels exist.
+        if channels and self.channel_combo.currentIndex() < 0:
+            self.channel_combo.setCurrentIndex(0)
+        self.channel_combo.blockSignals(False)
 
         # Update Modes
         self.mode_combo.blockSignals(True)
@@ -578,6 +592,8 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
         # Update curve visibility based on readout
         self._on_readout_changed()
+        # Keep dependent labels/filtering in sync even before first paint.
+        self._on_channel_changed()
 
     def _on_readout_changed(self):
         """Show/hide curve fields based on whether temperature readout is selected."""
@@ -601,9 +617,9 @@ class SignalConfigDialog(QtWidgets.QDialog):
 
     def _on_channel_changed(self):
         """Update sensor type, user curve info, and curve filtering when channel selection changes."""
-        # Update effective sensor type display and filter curves
-        if not self.sensor_type_info.isHidden():
-            self._update_effective_sensor_type()
+        # Update effective sensor type display and filter curves.
+        # Always run; _update_effective_sensor_type handles hidden/unsupported states.
+        self._update_effective_sensor_type()
 
         # Update the user curve info label if it's currently visible
         if not self.user_curve_info_label.isHidden():
@@ -719,7 +735,12 @@ class SignalConfigDialog(QtWidgets.QDialog):
                  current_dev_conf = self._get_current_device_conf() or {}
                  opts = current_dev_conf.get("options", {})
                  opt_key = group_option_map.get(found_group, f"group_{found_group.lower()}_sensor_type")
-                 return opts.get(opt_key, "2.5V Diode"), found_group
+                 default_sensor = opts.get(opt_key)
+                 if default_sensor is None:
+                     default_sensor = caps.get("defaults", {}).get(opt_key)
+                 if default_sensor is None:
+                     default_sensor = caps.get("defaults", {}).get("sensor_type", "Diode")
+                 return default_sensor, found_group
 
         return None, None
 
@@ -727,7 +748,8 @@ class SignalConfigDialog(QtWidgets.QDialog):
         """Update the sensor type info label and filter standard curves based on effective sensor type."""
         sensor_type, group = self._get_effective_sensor_type()
 
-        if self.sensor_type_info.isVisible():
+        # Use hidden-state (not visible-state) so this also runs during dialog initialization.
+        if not self.sensor_type_info.isHidden():
             if sensor_type and group:
                 self.sensor_type_info.setText(f"{sensor_type} (Group {group})")
             else:
@@ -1069,10 +1091,21 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.device_data = device_data or {}
         self.setWindowTitle("Configure Device")
-        self.resize(450, 350)
+        self.resize(760, 620)
         self._dynamic_form = None
+        self._sensor_type_widgets: Dict[str, QtWidgets.QComboBox] = {}
         self._setup_ui()
+        self._apply_screen_constraints()
         self._load_data()
+
+    def _apply_screen_constraints(self) -> None:
+        """Keep the dialog usable on small displays."""
+        screen = QtWidgets.QApplication.primaryScreen()
+        if not screen:
+            return
+        available = screen.availableGeometry()
+        self.setMaximumWidth(max(500, int(available.width() * 0.95)))
+        self.setMaximumHeight(max(420, int(available.height() * 0.9)))
 
     def _setup_ui(self):
         layout = QtWidgets.QFormLayout(self)
@@ -1103,8 +1136,21 @@ class DeviceConfigDialog(QtWidgets.QDialog):
 
         # Container for dynamic options - uses new DynamicFormWidget
         self.options_group = QtWidgets.QGroupBox("Driver Options")
-        self.options_layout = QtWidgets.QVBoxLayout(self.options_group)
-        self.options_layout.setContentsMargins(5, 10, 5, 5)
+        options_group_layout = QtWidgets.QVBoxLayout(self.options_group)
+        options_group_layout.setContentsMargins(5, 10, 5, 5)
+
+        self.options_scroll = QtWidgets.QScrollArea()
+        self.options_scroll.setWidgetResizable(True)
+        self.options_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.options_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        self.options_scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+
+        self.options_content = QtWidgets.QWidget()
+        self.options_layout = QtWidgets.QVBoxLayout(self.options_content)
+        self.options_layout.setContentsMargins(0, 0, 0, 0)
+        self.options_layout.setSpacing(8)
+        self.options_scroll.setWidget(self.options_content)
+        options_group_layout.addWidget(self.options_scroll)
         self.options_group.setVisible(False)  # Hidden by default
         layout.addRow(self.options_group)
 
@@ -1115,6 +1161,95 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         btn_box.accepted.connect(self.validate_and_accept)
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
+
+    @staticmethod
+    def _is_lakeshore224_driver(driver_name: str) -> bool:
+        return driver_name.strip().lower() == "lakeshore224"
+
+    @staticmethod
+    def _is_lakeshore224_sensor_param(param_name: str) -> bool:
+        token = param_name.strip().lower()
+        if not token.startswith("input_") or not token.endswith("_sensor_type"):
+            return False
+        input_name = token[len("input_"):-len("_sensor_type")]
+        return bool(re.fullmatch(r"(a|b|c[1-5]|d[1-5])", input_name))
+
+    @staticmethod
+    def _extract_lakeshore224_input_name(param_name: str) -> str:
+        token = param_name.strip().lower()
+        if not token.startswith("input_") or not token.endswith("_sensor_type"):
+            return param_name
+        return token[len("input_"):-len("_sensor_type")].upper()
+
+    def _build_lakeshore224_sensor_grid(self, parameters: List[Any], initial_values: Dict[str, Any]) -> None:
+        """Render LS224 per-input sensor types in a compact 3x4-like layout."""
+        group = QtWidgets.QGroupBox("Sensor Types by Input")
+        group_layout = QtWidgets.QVBoxLayout(group)
+        group_layout.setContentsMargins(8, 8, 8, 8)
+        group_layout.setSpacing(6)
+
+        help_label = QtWidgets.QLabel("Set sensor type for each physical input (A, B, C1-C5, D1-D5).")
+        help_label.setWordWrap(True)
+        group_layout.addWidget(help_label)
+
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        columns = 4
+
+        def sort_key(param: Any) -> Any:
+            input_name = self._extract_lakeshore224_input_name(param.name)
+            match = re.fullmatch(r"([A-Z])(\d+)?", input_name)
+            if not match:
+                return (99, 99, input_name)
+            group_name = match.group(1)
+            number = int(match.group(2)) if match.group(2) else 0
+            group_order = {"A": 0, "B": 1, "C": 2, "D": 3}.get(group_name, 99)
+            return (group_order, number, input_name)
+
+        for index, param in enumerate(sorted(parameters, key=sort_key)):
+            row = index // columns
+            col = index % columns
+
+            cell = QtWidgets.QWidget()
+            cell_layout = QtWidgets.QVBoxLayout(cell)
+            cell_layout.setContentsMargins(0, 0, 0, 0)
+            cell_layout.setSpacing(4)
+
+            input_name = self._extract_lakeshore224_input_name(param.name)
+            input_label = QtWidgets.QLabel(f"Input {input_name}")
+            cell_layout.addWidget(input_label)
+
+            combo = QtWidgets.QComboBox()
+            combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContentsOnFirstShow)
+            if param.description:
+                combo.setToolTip(param.description)
+                input_label.setToolTip(param.description)
+
+            for option in param.options:
+                combo.addItem(str(option.label), option.value)
+
+            initial_value = initial_values.get(param.name, param.default)
+            if initial_value is not None:
+                selected_index = -1
+                for i in range(combo.count()):
+                    if combo.itemData(i) == initial_value:
+                        selected_index = i
+                        break
+                if selected_index < 0:
+                    selected_index = combo.findText(str(initial_value))
+                if selected_index >= 0:
+                    combo.setCurrentIndex(selected_index)
+
+            self._sensor_type_widgets[param.name] = combo
+            cell_layout.addWidget(combo)
+            grid.addWidget(cell, row, col)
+
+        for col in range(columns):
+            grid.setColumnStretch(col, 1)
+
+        group_layout.addLayout(grid)
+        self.options_layout.addWidget(group)
 
     def _on_driver_changed(self, driver_name: str):
         """Handle driver selection change - rebuild the options form."""
@@ -1133,12 +1268,33 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                 # Use new DynamicFormWidget approach
                 from src.ui.dynamic_form import DynamicFormWidget
 
-                self._dynamic_form = DynamicFormWidget()
                 initial_values = self.device_data.get("options", {}) if self.device_data.get("driver") == driver_name else {}
-                self._dynamic_form.set_parameters(global_def.parameters, initial_values)
-                self.options_layout.addWidget(self._dynamic_form)
-                self.options_group.setVisible(True)
-                logger.debug(f"Built dynamic form for {driver_name} with {len(global_def.parameters)} parameters")
+                parameters = list(global_def.parameters)
+
+                if self._is_lakeshore224_driver(driver_name):
+                    sensor_params = [p for p in parameters if self._is_lakeshore224_sensor_param(p.name)]
+                    remaining_params = [p for p in parameters if not self._is_lakeshore224_sensor_param(p.name)]
+
+                    if sensor_params:
+                        self._build_lakeshore224_sensor_grid(sensor_params, initial_values)
+
+                    if remaining_params:
+                        self._dynamic_form = DynamicFormWidget()
+                        self._dynamic_form.set_parameters(remaining_params, initial_values)
+                        self.options_layout.addWidget(self._dynamic_form)
+
+                    self.options_group.setVisible(bool(sensor_params or remaining_params))
+                    logger.debug(
+                        "Built LS224 device form with compact sensor grid (%d) + dynamic params (%d)",
+                        len(sensor_params),
+                        len(remaining_params),
+                    )
+                else:
+                    self._dynamic_form = DynamicFormWidget()
+                    self._dynamic_form.set_parameters(parameters, initial_values)
+                    self.options_layout.addWidget(self._dynamic_form)
+                    self.options_group.setVisible(True)
+                    logger.debug(f"Built dynamic form for {driver_name} with {len(parameters)} parameters")
             else:
                 # Fallback to legacy capabilities approach
                 caps = cls.get_capabilities()
@@ -1223,6 +1379,7 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                 widget.deleteLater()
 
         self._dynamic_widgets = {}
+        self._sensor_type_widgets = {}
 
     def _build_legacy_options_ui(self, schema: Dict[str, Any]):
         """Build options UI from legacy JSON schema format (backward compatibility)."""
@@ -1334,23 +1491,31 @@ class DeviceConfigDialog(QtWidgets.QDialog):
 
     def _get_options(self) -> Dict[str, Any]:
         """Get options from either new dynamic form or legacy widgets."""
-        # Prefer new dynamic form
-        if self._dynamic_form:
-            return self._dynamic_form.get_visible_values()
-
-        # Fallback to legacy widgets
         options = {}
-        for key, entry in self._dynamic_widgets.items():
-            if entry["type"] == "standard":
-                widget = entry["widget"]
-                if isinstance(widget, QtWidgets.QComboBox):
-                    options[key] = widget.currentText()
-                elif isinstance(widget, QtWidgets.QCheckBox):
-                    options[key] = widget.isChecked()
-                elif isinstance(widget, QtWidgets.QLineEdit):
-                    options[key] = widget.text()
-                elif isinstance(widget, QtWidgets.QSpinBox):
-                    options[key] = widget.value()
+
+        # New dynamic form (schema-based)
+        if self._dynamic_form:
+            options.update(self._dynamic_form.get_visible_values())
+
+        # Legacy fallback widgets
+        if not self._dynamic_form:
+            for key, entry in self._dynamic_widgets.items():
+                if entry["type"] == "standard":
+                    widget = entry["widget"]
+                    if isinstance(widget, QtWidgets.QComboBox):
+                        options[key] = widget.currentText()
+                    elif isinstance(widget, QtWidgets.QCheckBox):
+                        options[key] = widget.isChecked()
+                    elif isinstance(widget, QtWidgets.QLineEdit):
+                        options[key] = widget.text()
+                    elif isinstance(widget, QtWidgets.QSpinBox):
+                        options[key] = widget.value()
+
+        # Dedicated compact widgets (currently used for LS224 per-input sensor types)
+        for key, widget in self._sensor_type_widgets.items():
+            val = widget.currentData()
+            options[key] = val if val is not None else widget.currentText()
+
         return options
 
     def get_config(self) -> Dict[str, Any]:
@@ -1706,6 +1871,10 @@ class PluginConfigDialog(QtWidgets.QDialog):
         self.resize(500, 600)
         self.plugin_data = plugin_data or {}
         self.available_signals = available_signals or []
+        self._existing_plugin_id = str(self.plugin_data.get("id", "")).strip()
+        self._existing_output_ids = {
+            str(o.get("id", "")).strip() for o in self.plugin_data.get("outputs", [])
+        }
 
         # Storage for dynamic widgets
         self.input_widgets = []
@@ -1717,14 +1886,6 @@ class PluginConfigDialog(QtWidgets.QDialog):
 
     def _setup_ui(self):
         layout = QtWidgets.QVBoxLayout(self)
-
-        # Plugin ID
-        id_layout = QtWidgets.QHBoxLayout()
-        id_layout.addWidget(QtWidgets.QLabel("Plugin ID:"))
-        self.id_edit = QtWidgets.QLineEdit()
-        self.id_edit.setPlaceholderText("unique_plugin_id")
-        id_layout.addWidget(self.id_edit)
-        layout.addLayout(id_layout)
 
         # Plugin Type Selection
         type_layout = QtWidgets.QHBoxLayout()
@@ -1753,14 +1914,11 @@ class PluginConfigDialog(QtWidgets.QDialog):
         button_box = QtWidgets.QDialogButtonBox(
             QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
         )
-        button_box.accepted.connect(self.accept)
+        button_box.accepted.connect(self.validate_and_accept)
         button_box.rejected.connect(self.reject)
         layout.addWidget(button_box)
 
     def _load_initial_data(self):
-        if "id" in self.plugin_data:
-            self.id_edit.setText(self.plugin_data["id"])
-
         if "type" in self.plugin_data:
             index = self.type_combo.findText(self.plugin_data["type"])
             if index >= 0:
@@ -1888,6 +2046,42 @@ class PluginConfigDialog(QtWidgets.QDialog):
         self.dynamic_layout.addStretch()
         self.dynamic_container.updateGeometry()
 
+    def validate_and_accept(self):
+        outputs = [w.text().strip() for w in self.output_widgets]
+        if any(not out_id for out_id in outputs):
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Validation Error",
+                "Output signal IDs cannot be empty.",
+            )
+            return
+
+        if len(set(outputs)) != len(outputs):
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Validation Error",
+                "Output signal IDs must be unique within the plugin.",
+            )
+            return
+
+        reserved_ids = {
+            str(sig_id).strip()
+            for sig_id in self.available_signals
+            if str(sig_id).strip()
+        }
+        reserved_ids -= self._existing_output_ids
+        collisions = [out_id for out_id in outputs if out_id in reserved_ids]
+        if collisions:
+            conflict = ", ".join(sorted(set(collisions)))
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Validation Error",
+                f"Output signal ID(s) already in use: {conflict}",
+            )
+            return
+
+        self.accept()
+
     def _populate_values(self):
         # Inputs
         saved_inputs = self.plugin_data.get("inputs", [])
@@ -1922,7 +2116,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
 
     def get_config(self):
         inputs = [w.currentText() for w in self.input_widgets]
-        outputs = [{"id": w.text(), "kind": "time_series"} for w in self.output_widgets]
+        outputs = [{"id": w.text().strip(), "kind": "time_series"} for w in self.output_widgets]
 
         params = {}
         for name, widget in self.param_widgets.items():
@@ -1937,7 +2131,6 @@ class PluginConfigDialog(QtWidgets.QDialog):
                 params[name] = widget.text()
 
         return {
-            "id": self.id_edit.text() or f"plugin_{int(time.time())}",
             "type": self.type_combo.currentText(),
             "inputs": inputs,
             "outputs": outputs,
@@ -1948,11 +2141,12 @@ class PluginConfigDialog(QtWidgets.QDialog):
 class PlotGroupDialog(QtWidgets.QDialog):
     """Dialog for creating/editing plot groups."""
 
-    def __init__(self, parent=None, group_data=None, available_plots=None):
+    def __init__(self, parent=None, group_data=None, available_plots=None, global_ui_defaults=None):
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.group_data = group_data or {}
         self.available_plots = available_plots or []
+        self.global_ui_defaults = global_ui_defaults or {}
         self.setWindowTitle("Configure Plot Group")
         self.resize(700, 600)
         self._setup_ui()
@@ -2011,45 +2205,59 @@ class PlotGroupDialog(QtWidgets.QDialog):
         advanced_group = QtWidgets.QGroupBox("Advanced Settings (Optional Overrides)")
         advanced_layout = QtWidgets.QFormLayout(advanced_group)
 
+        # Refresh rate override
+        refresh_layout = QtWidgets.QHBoxLayout()
+        self.refresh_override_cb = QtWidgets.QCheckBox("Override Global")
+        self.refresh_override_cb.setStyleSheet("QCheckBox { background: transparent; }")
         self.refresh_hz_spin = FormattedDoubleSpinBox()
         self.refresh_hz_spin.setRange(0.1, 120.0)
-        self.refresh_hz_spin.setValue(30)
+        self.refresh_hz_spin.setValue(float(self.global_ui_defaults.get("refresh_hz", 30.0)))
         self.refresh_hz_spin.setSuffix(" Hz")
-        advanced_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
+        self.refresh_hz_spin.setEnabled(False)
+        self.refresh_override_cb.toggled.connect(self.refresh_hz_spin.setEnabled)
+        refresh_layout.addWidget(self.refresh_hz_spin)
+        refresh_layout.addWidget(self.refresh_override_cb)
+        advanced_layout.addRow("Refresh Rate:", refresh_layout)
 
+        # Window size override
+        window_layout = QtWidgets.QHBoxLayout()
+        self.window_override_cb = QtWidgets.QCheckBox("Override Global")
+        self.window_override_cb.setStyleSheet("QCheckBox { background: transparent; }")
         self.window_seconds_spin = FormattedSpinBox()
         self.window_seconds_spin.setRange(60, 172800)
-        self.window_seconds_spin.setValue(60)
+        self.window_seconds_spin.setValue(int(self.global_ui_defaults.get("window_seconds", 60)))
         self.window_seconds_spin.setSuffix(" s")
-        advanced_layout.addRow("Window Size:", self.window_seconds_spin)
+        self.window_seconds_spin.setEnabled(False)
+        self.window_override_cb.toggled.connect(self.window_seconds_spin.setEnabled)
+        window_layout.addWidget(self.window_seconds_spin)
+        window_layout.addWidget(self.window_override_cb)
+        advanced_layout.addRow("Window Size:", window_layout)
 
-        # Max Points with Auto option
+        # Max Points with inherit option
         max_points_layout = QtWidgets.QHBoxLayout()
         self.max_points_spin = FormattedSpinBox()
         self.max_points_spin.setRange(100, 100000)
-        self.max_points_spin.setValue(2000)
-        self.max_points_spin.setSpecialValueText("Auto")  # Show "Auto" when at minimum
+        self.max_points_spin.setValue(int(self.global_ui_defaults.get("max_points", 10000)))
         max_points_layout.addWidget(self.max_points_spin)
 
-        self.max_points_auto_cb = QtWidgets.QCheckBox("Auto")
-        self.max_points_auto_cb.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
-        self.max_points_auto_cb.setToolTip("Automatically calculate based on window size and refresh rate")
+        self.max_points_auto_cb = QtWidgets.QCheckBox("Inherit Global")
+        self.max_points_auto_cb.setStyleSheet("QCheckBox { background: transparent; }")
+        self.max_points_auto_cb.setToolTip("Use the global max points setting for this group.")
         self.max_points_auto_cb.setChecked(True)
         self.max_points_auto_cb.toggled.connect(self._on_max_points_auto_toggled)
         max_points_layout.addWidget(self.max_points_auto_cb)
         advanced_layout.addRow("Max Points:", max_points_layout)
 
-        # Queue Size with Auto option
+        # Queue Size with inherit option
         queue_size_layout = QtWidgets.QHBoxLayout()
         self.queue_size_spin = FormattedSpinBox()
-        self.queue_size_spin.setRange(200, 50000)
-        self.queue_size_spin.setValue(2000)
-        self.queue_size_spin.setSpecialValueText("Auto")  # Show "Auto" when at minimum
+        self.queue_size_spin.setRange(1, 10)
+        self.queue_size_spin.setValue(int(self.global_ui_defaults.get("queue_size", 2)))
         queue_size_layout.addWidget(self.queue_size_spin)
 
-        self.queue_size_auto_cb = QtWidgets.QCheckBox("Auto")
-        self.queue_size_auto_cb.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
-        self.queue_size_auto_cb.setToolTip("Automatically calculate based on signal velocity and count")
+        self.queue_size_auto_cb = QtWidgets.QCheckBox("Inherit Global")
+        self.queue_size_auto_cb.setStyleSheet("QCheckBox { background: transparent; }")
+        self.queue_size_auto_cb.setToolTip("Use the global queue size setting for this group.")
         self.queue_size_auto_cb.setChecked(True)
         self.queue_size_auto_cb.toggled.connect(self._on_queue_size_auto_toggled)
         queue_size_layout.addWidget(self.queue_size_auto_cb)
@@ -2071,32 +2279,12 @@ class PlotGroupDialog(QtWidgets.QDialog):
         layout.addWidget(btn_box)
 
     def _on_max_points_auto_toggled(self, checked):
-        """Handle max points auto checkbox toggle."""
-        if checked:
-            # Auto mode: show "Auto" text and disable
-            self.max_points_spin.setEnabled(False)
-            self.max_points_spin.setValue(100)  # Minimum value shows "Auto" text
-            self.max_points_spin.setStyleSheet("QSpinBox { color: gray; }")
-        else:
-            # Manual mode: enable and restore normal styling
-            self.max_points_spin.setEnabled(True)
-            if self.max_points_spin.value() == 100:
-                self.max_points_spin.setValue(2000)  # Restore default
-            self.max_points_spin.setStyleSheet("")
+        """Handle max points inherit checkbox toggle."""
+        self.max_points_spin.setEnabled(not checked)
 
     def _on_queue_size_auto_toggled(self, checked):
-        """Handle queue size auto checkbox toggle."""
-        if checked:
-            # Auto mode: show "Auto" text and disable
-            self.queue_size_spin.setEnabled(False)
-            self.queue_size_spin.setValue(200)  # Minimum value shows "Auto" text
-            self.queue_size_spin.setStyleSheet("QSpinBox { color: gray; }")
-        else:
-            # Manual mode: enable and restore normal styling
-            self.queue_size_spin.setEnabled(True)
-            if self.queue_size_spin.value() == 200:
-                self.queue_size_spin.setValue(2000)  # Restore default
-            self.queue_size_spin.setStyleSheet("")
+        """Handle queue size inherit checkbox toggle."""
+        self.queue_size_spin.setEnabled(not checked)
 
     def _load_data(self):
         if not self.group_data:
@@ -2118,27 +2306,34 @@ class PlotGroupDialog(QtWidgets.QDialog):
 
         # Advanced settings
         if "refresh_hz" in self.group_data:
+            self.refresh_override_cb.setChecked(True)
             self.refresh_hz_spin.setValue(self.group_data["refresh_hz"])
-        if "window_seconds" in self.group_data:
-            self.window_seconds_spin.setValue(self.group_data["window_seconds"])
+        else:
+            self.refresh_override_cb.setChecked(False)
+            self.refresh_hz_spin.setValue(float(self.global_ui_defaults.get("refresh_hz", 30.0)))
 
-        # Max points with auto detection
+        if "window_seconds" in self.group_data:
+            self.window_override_cb.setChecked(True)
+            self.window_seconds_spin.setValue(self.group_data["window_seconds"])
+        else:
+            self.window_override_cb.setChecked(False)
+            self.window_seconds_spin.setValue(int(self.global_ui_defaults.get("window_seconds", 60)))
+
+        # Max points with inherit detection
         if "max_points" in self.group_data:
             self.max_points_auto_cb.setChecked(False)
             self.max_points_spin.setValue(self.group_data["max_points"])
-            self._on_max_points_auto_toggled(False)
         else:
             self.max_points_auto_cb.setChecked(True)
-            self._on_max_points_auto_toggled(True)
+            self.max_points_spin.setValue(int(self.global_ui_defaults.get("max_points", 10000)))
 
-        # Queue size with auto detection
+        # Queue size with inherit detection
         if "queue_size" in self.group_data:
             self.queue_size_auto_cb.setChecked(False)
             self.queue_size_spin.setValue(self.group_data["queue_size"])
-            self._on_queue_size_auto_toggled(False)
         else:
             self.queue_size_auto_cb.setChecked(True)
-            self._on_queue_size_auto_toggled(True)
+            self.queue_size_spin.setValue(int(self.global_ui_defaults.get("queue_size", 2)))
 
     def get_config(self) -> Dict[str, Any]:
         selected_items = self.plot_list.selectedItems()
@@ -2151,9 +2346,10 @@ class PlotGroupDialog(QtWidgets.QDialog):
             "enabled": self.enabled_cb.isChecked()
         }
 
-        # Always include refresh_hz and window_seconds
-        config["refresh_hz"] = self.refresh_hz_spin.value()
-        config["window_seconds"] = self.window_seconds_spin.value()
+        if self.refresh_override_cb.isChecked():
+            config["refresh_hz"] = self.refresh_hz_spin.value()
+        if self.window_override_cb.isChecked():
+            config["window_seconds"] = self.window_seconds_spin.value()
 
         # Only include max_points if not using auto
         if not self.max_points_auto_cb.isChecked():
@@ -2395,6 +2591,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plots: List[Dict[str, Any]] = []
         self.plugins: List[Dict[str, Any]] = []
         self.plot_groups: List[Dict[str, Any]] = []  # New: plot groups for multi-window UI
+        self._runtime_locked = False
         self.csv_config: Dict[str, Any] = {
             "enabled": True,
             "directory": "data",
@@ -2687,25 +2884,25 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         preset_layout = QtWidgets.QHBoxLayout()
         preset_layout.setSpacing(4)
 
-        btn_preset_short = QtWidgets.QPushButton("Short Run")
-        btn_preset_short.setToolTip("1 hour @ 1Hz: window=3600s, max=10k, display=2k")
-        btn_preset_short.clicked.connect(lambda: self._apply_ui_preset("short"))
-        preset_layout.addWidget(btn_preset_short)
+        self.btn_preset_short = QtWidgets.QPushButton("Short Run")
+        self.btn_preset_short.setToolTip("1 hour @ 1Hz: window=3600s, max=10k, display=2k")
+        self.btn_preset_short.clicked.connect(lambda: self._apply_ui_preset("short"))
+        preset_layout.addWidget(self.btn_preset_short)
 
-        btn_preset_medium = QtWidgets.QPushButton("Medium Run")
-        btn_preset_medium.setToolTip("12 hours @ 1Hz: window=43200s, max=50k, display=2k")
-        btn_preset_medium.clicked.connect(lambda: self._apply_ui_preset("medium"))
-        preset_layout.addWidget(btn_preset_medium)
+        self.btn_preset_medium = QtWidgets.QPushButton("Medium Run")
+        self.btn_preset_medium.setToolTip("12 hours @ 1Hz: window=43200s, max=50k, display=2k")
+        self.btn_preset_medium.clicked.connect(lambda: self._apply_ui_preset("medium"))
+        preset_layout.addWidget(self.btn_preset_medium)
 
-        btn_preset_long = QtWidgets.QPushButton("Long Run (24h)")
-        btn_preset_long.setToolTip("24 hours @ 1Hz: window=86400s, max=100k, display=2k")
-        btn_preset_long.clicked.connect(lambda: self._apply_ui_preset("long"))
-        preset_layout.addWidget(btn_preset_long)
+        self.btn_preset_long = QtWidgets.QPushButton("Long Run (24h)")
+        self.btn_preset_long.setToolTip("24 hours @ 1Hz: window=86400s, max=100k, display=2k")
+        self.btn_preset_long.clicked.connect(lambda: self._apply_ui_preset("long"))
+        preset_layout.addWidget(self.btn_preset_long)
 
-        btn_preset_verylong = QtWidgets.QPushButton("Very Long (72h)")
-        btn_preset_verylong.setToolTip("72 hours @ 1Hz: window=259200s, max=300k, display=2k, ingest_nth=3")
-        btn_preset_verylong.clicked.connect(lambda: self._apply_ui_preset("verylong"))
-        preset_layout.addWidget(btn_preset_verylong)
+        self.btn_preset_verylong = QtWidgets.QPushButton("Very Long (72h)")
+        self.btn_preset_verylong.setToolTip("72 hours @ 1Hz: window=259200s, max=300k, display=2k, ingest_nth=3")
+        self.btn_preset_verylong.clicked.connect(lambda: self._apply_ui_preset("verylong"))
+        preset_layout.addWidget(self.btn_preset_verylong)
 
         ui_settings_layout.addRow("Presets:", preset_layout)
 
@@ -2794,26 +2991,337 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         setup_table_shortcuts(self.plot_table, self._edit_plot, self._remove_plot)
         setup_table_shortcuts(self.groups_table, self._edit_group, self._remove_group)
 
+    def set_runtime_locked(self, locked: bool) -> None:
+        locked = bool(locked)
+        if self._runtime_locked == locked:
+            return
+        self._runtime_locked = locked
+        self._apply_runtime_lock_state()
+
+    def _apply_runtime_lock_state(self) -> None:
+        editable = not self._runtime_locked
+        controls = [
+            self.btn_add_dev,
+            self.btn_edit_dev,
+            self.btn_remove_dev,
+            self.btn_test_devs,
+            self.btn_scan,
+            self.btn_add_sig,
+            self.btn_edit_sig,
+            self.btn_remove_sig,
+            self.btn_add_all_channels,
+            self.btn_test_all,
+            self.btn_add_plugin,
+            self.btn_edit_plugin,
+            self.btn_dup_plugin,
+            self.btn_remove_plugin,
+            self.btn_add_plot,
+            self.btn_edit_plot,
+            self.btn_dup_plot,
+            self.btn_remove_plot,
+            self.btn_auto_plot,
+            self.btn_add_group,
+            self.btn_edit_group,
+            self.btn_dup_group,
+            self.btn_remove_group,
+            self.btn_auto_group,
+            self.btn_single_group,
+        ]
+        for control in controls:
+            control.setEnabled(editable)
+
+        global_controls = [
+            self.window_seconds_spin,
+            self.refresh_hz_spin,
+            self.max_points_spin,
+            self.display_points_spin,
+            self.ingest_nth_spin,
+            self.queue_size_spin,
+            self.decimation_combo,
+            self.btn_preset_short,
+            self.btn_preset_medium,
+            self.btn_preset_long,
+            self.btn_preset_verylong,
+            self.csv_widget,
+            self.debug_ui_widget,
+        ]
+        for control in global_controls:
+            control.setEnabled(editable)
+
+    def _ensure_editable(self) -> bool:
+        if not self._runtime_locked:
+            return True
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Acquisition Running",
+            "Configuration editing is locked while acquisition is active. Stop acquisition to modify configuration.",
+        )
+        return False
+
+    def _current_global_ui_defaults(self) -> Dict[str, Any]:
+        return {
+            "refresh_hz": self.refresh_hz_spin.value(),
+            "window_seconds": self.window_seconds_spin.value(),
+            "max_points": self.max_points_spin.value(),
+            "queue_size": self.queue_size_spin.value(),
+        }
+
+    @staticmethod
+    def _normalize_id(value: str) -> str:
+        return str(value or "").strip()
+
+    @staticmethod
+    def _dedupe_preserve_order(values: List[str]) -> List[str]:
+        seen: set[str] = set()
+        deduped: List[str] = []
+        for value in values:
+            if value in seen:
+                continue
+            seen.add(value)
+            deduped.append(value)
+        return deduped
+
+    def _collect_reserved_signal_ids(self, *, exclude_plugin_index: int | None = None) -> set[str]:
+        reserved = {self._normalize_id(sig.get("id", "")) for sig in self.signals}
+        for idx, plugin in enumerate(self.plugins):
+            if exclude_plugin_index is not None and idx == exclude_plugin_index:
+                continue
+            for output in plugin.get("outputs", []):
+                out_id = self._normalize_id(output.get("id", ""))
+                if out_id:
+                    reserved.add(out_id)
+        reserved.discard("")
+        return reserved
+
+    def _generate_plugin_id(
+        self,
+        plugin_type: str,
+        *,
+        preferred: str | None = None,
+        exclude_plugin_index: int | None = None,
+    ) -> str:
+        existing_ids = {
+            self._normalize_id(plugin.get("id", ""))
+            for idx, plugin in enumerate(self.plugins)
+            if exclude_plugin_index is None or idx != exclude_plugin_index
+        }
+        existing_ids.discard("")
+        preferred_id = self._normalize_id(preferred or "")
+        if preferred_id and preferred_id not in existing_ids:
+            return preferred_id
+
+        safe_type = re.sub(r"[^a-zA-Z0-9]+", "_", self._normalize_id(plugin_type).lower()).strip("_")
+        base = f"plugin_{safe_type or 'item'}"
+        candidate = base
+        suffix = 2
+        while candidate in existing_ids:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        return candidate
+
+    def _is_signal_id_available(self, signal_id: str, *, ignore_signal_index: int | None = None) -> bool:
+        candidate = self._normalize_id(signal_id)
+        if not candidate:
+            return False
+        for idx, signal in enumerate(self.signals):
+            if ignore_signal_index is not None and idx == ignore_signal_index:
+                continue
+            if self._normalize_id(signal.get("id", "")) == candidate:
+                return False
+        for plugin in self.plugins:
+            for output in plugin.get("outputs", []):
+                if self._normalize_id(output.get("id", "")) == candidate:
+                    return False
+        return True
+
+    def _apply_device_id_rename(self, old_id: str, new_id: str) -> None:
+        for signal in self.signals:
+            if signal.get("device") == old_id:
+                signal["device"] = new_id
+
+    @staticmethod
+    def _build_output_rename_map(
+        old_outputs: List[Dict[str, Any]],
+        new_outputs: List[Dict[str, Any]],
+    ) -> Dict[str, Optional[str]]:
+        old_ids = [str(out.get("id", "")).strip() for out in old_outputs]
+        new_ids = [str(out.get("id", "")).strip() for out in new_outputs]
+        rename_map: Dict[str, Optional[str]] = {}
+        for i in range(max(len(old_ids), len(new_ids))):
+            old_id = old_ids[i] if i < len(old_ids) else ""
+            new_id = new_ids[i] if i < len(new_ids) else ""
+            if old_id and old_id != new_id:
+                rename_map[old_id] = new_id or None
+        return rename_map
+
+    def _rewrite_signal_references(self, rename_map: Dict[str, Optional[str]]) -> ReferenceRewriteStats:
+        normalized_map: Dict[str, Optional[str]] = {}
+        for old_id, new_id in rename_map.items():
+            old_norm = self._normalize_id(old_id)
+            if not old_norm:
+                continue
+            if isinstance(new_id, str):
+                new_norm = self._normalize_id(new_id)
+                normalized_map[old_norm] = new_norm or None
+            else:
+                normalized_map[old_norm] = None
+
+        stats = ReferenceRewriteStats()
+        if not normalized_map:
+            return stats
+
+        def rewrite_curves(curves: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            rewritten: List[Dict[str, Any]] = []
+            for curve in curves:
+                signal_id = self._normalize_id(curve.get("signal_id", ""))
+                if signal_id in normalized_map:
+                    mapped = normalized_map[signal_id]
+                    if not mapped:
+                        stats.curves_removed += 1
+                        continue
+                    if mapped != signal_id:
+                        updated = dict(curve)
+                        updated["signal_id"] = mapped
+                        rewritten.append(updated)
+                        stats.curves_updated += 1
+                        continue
+                rewritten.append(curve)
+            return rewritten
+
+        for plot in self.plots:
+            plot["curves"] = rewrite_curves(list(plot.get("curves", [])))
+
+        for group in self.plot_groups:
+            for plot in group.get("plots", []):
+                plot["curves"] = rewrite_curves(list(plot.get("curves", [])))
+
+        for plugin in self.plugins:
+            rewritten_inputs: List[str] = []
+            for signal_id in plugin.get("inputs", []):
+                signal_norm = self._normalize_id(signal_id)
+                if signal_norm in normalized_map:
+                    mapped = normalized_map[signal_norm]
+                    if not mapped:
+                        stats.plugin_inputs_removed += 1
+                        continue
+                    if mapped != signal_norm:
+                        rewritten_inputs.append(mapped)
+                        stats.plugin_inputs_updated += 1
+                        continue
+                rewritten_inputs.append(signal_norm)
+            plugin["inputs"] = self._dedupe_preserve_order([sid for sid in rewritten_inputs if sid])
+
+        return stats
+
+    def _normalize_and_validate_plugin_config(
+        self,
+        plugin_cfg: Dict[str, Any],
+        *,
+        exclude_plugin_index: int | None = None,
+        preferred_plugin_id: str | None = None,
+    ) -> Optional[Dict[str, Any]]:
+        normalized = copy.deepcopy(plugin_cfg)
+        normalized["type"] = self._normalize_id(normalized.get("type", ""))
+        normalized["id"] = self._generate_plugin_id(
+            normalized["type"],
+            preferred=preferred_plugin_id,
+            exclude_plugin_index=exclude_plugin_index,
+        )
+        normalized["inputs"] = self._dedupe_preserve_order(
+            [self._normalize_id(sig_id) for sig_id in normalized.get("inputs", []) if self._normalize_id(sig_id)]
+        )
+
+        outputs = []
+        output_ids: List[str] = []
+        for output in normalized.get("outputs", []):
+            out_id = self._normalize_id(output.get("id", ""))
+            if not out_id:
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Validation Error",
+                    "Plugin output signal IDs cannot be empty.",
+                )
+                return None
+            output_entry = dict(output)
+            output_entry["id"] = out_id
+            outputs.append(output_entry)
+            output_ids.append(out_id)
+        if len(set(output_ids)) != len(output_ids):
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Validation Error",
+                "Plugin output signal IDs must be unique.",
+            )
+            return None
+
+        reserved = self._collect_reserved_signal_ids(exclude_plugin_index=exclude_plugin_index)
+        collisions = [out_id for out_id in output_ids if out_id in reserved]
+        if collisions:
+            collision_text = ", ".join(sorted(set(collisions)))
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Validation Error",
+                f"Plugin output signal ID(s) already exist: {collision_text}",
+            )
+            return None
+
+        normalized["outputs"] = outputs
+        return normalized
+
     def set_devices(self, devices: List[Dict[str, Any]]):
+        if self._runtime_locked:
+            logger.warning("Ignoring device list update while runtime lock is active")
+            return
         self.devices = devices
         self._refresh_device_table()
 
     def _add_device(self):
+        if not self._ensure_editable():
+            return
         dlg = DeviceConfigDialog(self)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.devices.append(dlg.get_config())
+            device_cfg = dlg.get_config()
+            device_cfg["id"] = self._normalize_id(device_cfg.get("id", ""))
+            device_cfg["resource"] = self._normalize_id(device_cfg.get("resource", ""))
+            if any(self._normalize_id(dev.get("id", "")) == device_cfg["id"] for dev in self.devices):
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Validation Error",
+                    f"Device ID '{device_cfg['id']}' already exists.",
+                )
+                return
+            self.devices.append(device_cfg)
             self._refresh_device_table()
             self.config_changed.emit()
 
     def _edit_device(self):
+        if not self._ensure_editable():
+            return
         row = self.device_table.currentRow()
         if row < 0: return
 
         dev = self.devices[row]
+        old_device_id = self._normalize_id(dev.get("id", ""))
         dlg = DeviceConfigDialog(self, dev)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.devices[row] = dlg.get_config()
+            updated = dlg.get_config()
+            updated["id"] = self._normalize_id(updated.get("id", ""))
+            updated["resource"] = self._normalize_id(updated.get("resource", ""))
+            if any(
+                idx != row and self._normalize_id(existing.get("id", "")) == updated["id"]
+                for idx, existing in enumerate(self.devices)
+            ):
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Validation Error",
+                    f"Device ID '{updated['id']}' already exists.",
+                )
+                return
+            self.devices[row] = updated
+            if old_device_id and old_device_id != updated["id"]:
+                self._apply_device_id_rename(old_device_id, updated["id"])
             self._refresh_device_table()
+            self._refresh_signal_table()
             self.config_changed.emit()
 
     def _refresh_device_table(self):
@@ -2860,6 +3368,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 self.device_table.setItem(i, 3, QtWidgets.QTableWidgetItem(""))
 
     def _test_all_devices(self):
+        if not self._ensure_editable():
+            return
         if not self.devices:
             QtWidgets.QMessageBox.information(self, "Info", "No devices configured.")
             return
@@ -3069,77 +3579,98 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.plugin_table.setItem(i, 2, QtWidgets.QTableWidgetItem(outputs))
 
     def _get_all_signal_ids(self) -> List[str]:
-        ids = [s.get("id") for s in self.signals]
+        ids = [self._normalize_id(s.get("id", "")) for s in self.signals if self._normalize_id(s.get("id", ""))]
         for p in self.plugins:
             for o in p.get("outputs", []):
-                ids.append(o.get("id"))
-        return ids
+                out_id = self._normalize_id(o.get("id", ""))
+                if out_id:
+                    ids.append(out_id)
+        return self._dedupe_preserve_order(ids)
 
     def _add_plugin(self):
+        if not self._ensure_editable():
+            return
         available = self._get_all_signal_ids()
         dlg = PluginConfigDialog(self, available_signals=available)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.plugins.append(dlg.get_config())
+            plugin_cfg = self._normalize_and_validate_plugin_config(dlg.get_config())
+            if plugin_cfg is None:
+                return
+            self.plugins.append(plugin_cfg)
             self._refresh_plugin_table()
             self.config_changed.emit()
 
     def _edit_plugin(self):
-        row = self.plugin_table.currentRow()
-        if row < 0: return
-
-        plugin = self.plugins[row]
-        available = self._get_all_signal_ids()
-        dlg = PluginConfigDialog(self, plugin, available_signals=available)
-        if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.plugins[row] = dlg.get_config()
-            self._refresh_plugin_table()
-            self.config_changed.emit()
-
-    def _duplicate_plugin(self):
+        if not self._ensure_editable():
+            return
         row = self.plugin_table.currentRow()
         if row < 0: return
 
         plugin = copy.deepcopy(self.plugins[row])
+        available = self._get_all_signal_ids()
+        dlg = PluginConfigDialog(self, plugin, available_signals=available)
+        if dlg.exec_() == QtWidgets.QDialog.Accepted:
+            updated_plugin = self._normalize_and_validate_plugin_config(
+                dlg.get_config(),
+                exclude_plugin_index=row,
+                preferred_plugin_id=plugin.get("id"),
+            )
+            if updated_plugin is None:
+                return
+            rename_map = self._build_output_rename_map(
+                plugin.get("outputs", []),
+                updated_plugin.get("outputs", []),
+            )
+            self.plugins[row] = updated_plugin
+            self._rewrite_signal_references(rename_map)
+            self._refresh_plugin_table()
+            self._refresh_plot_table()
+            self._refresh_groups_table()
+            self.config_changed.emit()
 
-        # Generate new ID
-        base_id = plugin.get("id", "plugin")
-        new_id = f"{base_id}_copy"
-        counter = 1
-        while any(p.get("id") == new_id for p in self.plugins):
-            new_id = f"{base_id}_copy{counter}"
-            counter += 1
-        plugin["id"] = new_id
+    def _duplicate_plugin(self):
+        if not self._ensure_editable():
+            return
+        row = self.plugin_table.currentRow()
+        if row < 0: return
 
-        # Update output IDs to avoid collision
-        outputs = plugin.get("outputs", [])
-        for out in outputs:
-            base_out_id = out.get("id", "output")
-            new_out_id = f"{base_out_id}_copy"
-            counter = 1
-            # Check against all signals and other plugin outputs
-            # Note: _get_all_signal_ids includes current plugins, so we need to be careful
-            # But since we haven't added the new plugin yet, it's fine.
-            # However, we should check against the *new* IDs we are generating too if multiple outputs
-            all_ids = self._get_all_signal_ids()
-            while new_out_id in all_ids:
-                new_out_id = f"{base_out_id}_copy{counter}"
-                counter += 1
-            out["id"] = new_out_id
-            # Add to all_ids so next output in this loop doesn't collide (unlikely but good practice)
-            all_ids.append(new_out_id)
-
-        self.plugins.append(plugin)
+        plugin = copy.deepcopy(self.plugins[row])
+        plugin["id"] = self._generate_plugin_id(plugin.get("type", "plugin"))
+        reserved = self._collect_reserved_signal_ids()
+        generated_ids: set[str] = set()
+        for out in plugin.get("outputs", []):
+            base_out_id = f"{self._normalize_id(out.get('id', 'output'))}_copy"
+            candidate = base_out_id
+            suffix = 2
+            while candidate in reserved or candidate in generated_ids:
+                candidate = f"{base_out_id}_{suffix}"
+                suffix += 1
+            out["id"] = candidate
+            generated_ids.add(candidate)
+        normalized_plugin = self._normalize_and_validate_plugin_config(plugin)
+        if normalized_plugin is None:
+            return
+        self.plugins.append(normalized_plugin)
         self._refresh_plugin_table()
         self.config_changed.emit()
 
     def _remove_plugin(self):
+        if not self._ensure_editable():
+            return
         row = self.plugin_table.currentRow()
         if row >= 0:
+            plugin = self.plugins[row]
+            rename_map = {self._normalize_id(o.get("id", "")): None for o in plugin.get("outputs", [])}
             self.plugins.pop(row)
+            self._rewrite_signal_references(rename_map)
             self._refresh_plugin_table()
+            self._refresh_plot_table()
+            self._refresh_groups_table()
             self.config_changed.emit()
 
     def _test_all_channels(self):
+        if not self._ensure_editable():
+            return
         if not self.signals:
             QtWidgets.QMessageBox.information(self, "Info", "No signals configured.")
             return
@@ -3245,6 +3776,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         QtWidgets.QMessageBox.information(self, "Test Results", "\n".join(results))
 
     def _add_signal(self):
+        if not self._ensure_editable():
+            return
         if not self.devices:
             QtWidgets.QMessageBox.warning(self, "No Devices", "Please add or scan for devices first.")
             return
@@ -3252,7 +3785,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         try:
             dlg = SignalConfigDialog(self.devices, self)
             if dlg.exec_() == QtWidgets.QDialog.Accepted:
-                self.signals.append(dlg.get_config())
+                signal_cfg = dlg.get_config()
+                signal_cfg["id"] = self._normalize_id(signal_cfg.get("id", ""))
+                if not self._is_signal_id_available(signal_cfg["id"]):
+                    QtWidgets.QMessageBox.warning(
+                        self,
+                        "Validation Error",
+                        f"Signal ID '{signal_cfg['id']}' already exists.",
+                    )
+                    return
+                self.signals.append(signal_cfg)
                 self._refresh_signal_table()
                 self.config_changed.emit()
         except Exception as e:
@@ -3263,18 +3805,34 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             )
 
     def _edit_signal(self):
+        if not self._ensure_editable():
+            return
         row = self.signal_table.currentRow()
         if row < 0: return
 
         try:
             sig = self.signals[row]
+            old_signal_id = self._normalize_id(sig.get("id", ""))
             logger.debug(f"Editing signal: {sig.get('id')}, current config: {sig}")
             dlg = SignalConfigDialog(self.devices, self, sig)
             if dlg.exec_() == QtWidgets.QDialog.Accepted:
                 new_config = dlg.get_config()
+                new_config["id"] = self._normalize_id(new_config.get("id", ""))
+                if not self._is_signal_id_available(new_config["id"], ignore_signal_index=row):
+                    QtWidgets.QMessageBox.warning(
+                        self,
+                        "Validation Error",
+                        f"Signal ID '{new_config['id']}' already exists.",
+                    )
+                    return
                 logger.debug(f"New config from dialog: {new_config}")
                 self.signals[row] = new_config
+                if old_signal_id and old_signal_id != new_config["id"]:
+                    self._rewrite_signal_references({old_signal_id: new_config["id"]})
                 self._refresh_signal_table()
+                self._refresh_plot_table()
+                self._refresh_groups_table()
+                self._refresh_plugin_table()
                 self.config_changed.emit()
             else:
                 logger.debug("Signal edit cancelled")
@@ -3287,26 +3845,25 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _cleanup_signal_references(self, signal_id: str):
         """Remove references to a signal from plots and plugins."""
-        # Remove from plots curves
-        for plot in self.plots:
-            if "curves" in plot:
-                plot["curves"] = [c for c in plot["curves"] if c.get("signal_id") != signal_id]
-
-        # Remove from plugins inputs
-        for plugin in self.plugins:
-            if "inputs" in plugin:
-                plugin["inputs"] = [sid for sid in plugin.get("inputs", []) if sid != signal_id]
+        self._rewrite_signal_references({self._normalize_id(signal_id): None})
 
     def _remove_signal(self):
+        if not self._ensure_editable():
+            return
         row = self.signal_table.currentRow()
         if row >= 0:
             sig_id = self.signals[row]['id']
             self.signals.pop(row)
             self._cleanup_signal_references(sig_id)
             self._refresh_signal_table()
+            self._refresh_plot_table()
+            self._refresh_groups_table()
+            self._refresh_plugin_table()
             self.config_changed.emit()
 
     def _add_all_channels(self):
+        if not self._ensure_editable():
+            return
         if not self.devices:
             QtWidgets.QMessageBox.warning(self, "No Devices", "Please add or scan for devices first.")
             return
@@ -3337,6 +3894,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                         sig_id = f"{dev['id']}_ch{ch}"
                         # Sanitize ID
                         sig_id = sig_id.replace(" ", "_").replace("-", "_").lower()
+                        if not self._is_signal_id_available(sig_id):
+                            base_sig_id = sig_id
+                            suffix = 2
+                            while not self._is_signal_id_available(f"{base_sig_id}_{suffix}"):
+                                suffix += 1
+                            sig_id = f"{base_sig_id}_{suffix}"
 
                         # Determine default options from capabilities - START EMPTY
                         options = {}
@@ -3410,6 +3973,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             QtWidgets.QMessageBox.information(self, "Info", "No new channels found to add.")
 
     def _remove_device(self):
+        if not self._ensure_editable():
+            return
         row = self.device_table.currentRow()
         if row >= 0:
             dev_id = self.devices[row]['id']
@@ -3426,6 +3991,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
             # Refresh plots table just in case (though visible columns don't show curves)
             self._refresh_plot_table()
+            self._refresh_groups_table()
+            self._refresh_plugin_table()
 
             self.devices.pop(row)
             self._refresh_device_table()
@@ -3433,6 +4000,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.config_changed.emit()
 
     def _add_plot(self):
+        if not self._ensure_editable():
+            return
         all_signals = [{"id": sid} for sid in self._get_all_signal_ids()]
         if not all_signals:
             QtWidgets.QMessageBox.warning(self, "No Signals", "Please add signals or plugins first.")
@@ -3445,6 +4014,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.config_changed.emit()
 
     def _edit_plot(self):
+        if not self._ensure_editable():
+            return
         row = self.plot_table.currentRow()
         if row < 0: return
 
@@ -3457,6 +4028,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.config_changed.emit()
 
     def _duplicate_plot(self):
+        if not self._ensure_editable():
+            return
         row = self.plot_table.currentRow()
         if row < 0: return
 
@@ -3474,6 +4047,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.config_changed.emit()
 
     def _remove_plot(self):
+        if not self._ensure_editable():
+            return
         row = self.plot_table.currentRow()
         if row >= 0:
             self.plots.pop(row)
@@ -3481,6 +4056,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.config_changed.emit()
 
     def _auto_generate_plots(self):
+        if not self._ensure_editable():
+            return
         all_signals = self._get_all_signal_ids()
         if not all_signals:
             QtWidgets.QMessageBox.information(self, "Info", "No signals or plugin outputs found.")
@@ -3531,11 +4108,17 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _add_group(self):
         """Add a new plot group."""
+        if not self._ensure_editable():
+            return
         if not self.plots:
             QtWidgets.QMessageBox.warning(self, "No Plots", "Please configure plots first.")
             return
 
-        dlg = PlotGroupDialog(self, available_plots=self.plots)
+        dlg = PlotGroupDialog(
+            self,
+            available_plots=self.plots,
+            global_ui_defaults=self._current_global_ui_defaults(),
+        )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             self.plot_groups.append(dlg.get_config())
             self._refresh_groups_table()
@@ -3543,12 +4126,19 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _edit_group(self):
         """Edit an existing plot group."""
+        if not self._ensure_editable():
+            return
         row = self.groups_table.currentRow()
         if row < 0:
             return
 
         group = self.plot_groups[row]
-        dlg = PlotGroupDialog(self, group, self.plots)
+        dlg = PlotGroupDialog(
+            self,
+            group,
+            self.plots,
+            global_ui_defaults=self._current_global_ui_defaults(),
+        )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             self.plot_groups[row] = dlg.get_config()
             self._refresh_groups_table()
@@ -3556,6 +4146,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _duplicate_group(self):
         """Duplicate an existing plot group."""
+        if not self._ensure_editable():
+            return
         row = self.groups_table.currentRow()
         if row < 0:
             return
@@ -3580,6 +4172,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _remove_group(self):
         """Remove a plot group."""
+        if not self._ensure_editable():
+            return
         row = self.groups_table.currentRow()
         if row >= 0:
             self.plot_groups.pop(row)
@@ -3588,6 +4182,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _auto_create_groups(self):
         """Automatically create groups by device."""
+        if not self._ensure_editable():
+            return
         if not self.devices or not self.signals:
             QtWidgets.QMessageBox.warning(
                 self,
@@ -3618,7 +4214,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         for device_id, signal_ids in device_groups.items():
             # Check if group already exists
             group_id = f"group_{device_id}"
-            if any(g.get("id") == group_id for g in self.signal_groups):
+            if any(g.get("id") == group_id for g in self.plot_groups):
                 continue
 
             # Find device name
@@ -3635,7 +4231,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                     "curves": [{"signal_id": sig_id}]
                 })
 
-            self.signal_groups.append({
+            self.plot_groups.append({
                 "id": group_id,
                 "name": f"{device_name} Measurements",
                 "signal_ids": signal_ids,
@@ -3661,6 +4257,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _create_single_default_group(self):
         """Create a single default group containing all plots."""
+        if not self._ensure_editable():
+            return
         if not self.plots:
             QtWidgets.QMessageBox.warning(
                 self,
@@ -3689,9 +4287,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "name": "All Plots",
             "plots": copy.deepcopy(self.plots),
             "enabled": True,
-            "refresh_hz": 30,
-            "window_seconds": 60
-            # max_points and queue_size will auto-calculate
         }
 
         self.plot_groups.append(default_group)
@@ -3706,6 +4301,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _auto_create_groups_by_device(self):
         """Automatically create plot groups by device - groups plots that show signals from the same device."""
+        if not self._ensure_editable():
+            return
         if not self.devices or not self.plots:
             QtWidgets.QMessageBox.warning(
                 self,
@@ -3726,7 +4323,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             plot_devices = set()
             for sig_id in plot_signal_ids:
                 # Find signal configuration
-                signal_cfg = next((s for s in self.devices if s.get("id") == sig_id), None)
+                signal_cfg = next((s for s in self.signals if s.get("id") == sig_id), None)
                 if signal_cfg:
                     device_id = signal_cfg.get("device")
                     if device_id:
@@ -3765,8 +4362,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "name": f"{device_name} Measurements",
                 "plots": copy.deepcopy(plots),
                 "enabled": True,
-                "refresh_hz": 30,
-                "window_seconds": 60
             })
             count += 1
 
@@ -3787,6 +4382,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
     def _apply_ui_preset(self, preset_name: str):
         """Apply UI configuration preset for different experiment durations."""
+        if not self._ensure_editable():
+            return
         presets = {
             "short": {
                 "window_seconds": 3600,      # 1 hour
@@ -3917,6 +4514,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         }
 
     def load_config(self, config: Dict[str, Any]):
+        if self._runtime_locked:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Acquisition Running",
+                "Cannot load configuration while acquisition is active.",
+            )
+            return
         self.devices = config.get("devices", [])
         self.signals = config.get("signals", [])
         ui_config = config.get("ui", {})
