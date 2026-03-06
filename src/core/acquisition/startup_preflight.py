@@ -11,8 +11,15 @@ from src.core.acquisition.discovery import DeviceDiscoveryError, build_channel_s
 from src.core.config.loader import load_system_config
 from src.core.config.models import SystemConfig
 from src.drivers.base import BaseReadDevice
+from src.drivers.session.factory import device_uses_visa
 
 logger = logging.getLogger(__name__)
+
+
+_SLOW_PASSIVE_PROBE_MODEL_TOKENS: tuple[str, ...] = (
+    "34970",
+    "34972",
+)
 
 
 @dataclass(frozen=True)
@@ -99,19 +106,29 @@ def run_startup_preflight(config_path: str | Path) -> StartupPreflightResult:
     resource_manager: pyvisa.ResourceManager | None = None
     devices: dict[str, BaseReadDevice] = {}
 
-    try:
-        resource_manager = pyvisa.ResourceManager()
-    except Exception as exc:
-        return StartupPreflightResult.fail_result(
-            [
-                StartupPreflightIssue(
-                    stage="resource_manager",
-                    code="visa_resource_manager_failed",
-                    message="Failed to initialize VISA resource manager for startup preflight.",
-                    details=str(exc),
-                )
-            ]
+    requires_visa = any(
+        device_uses_visa(
+            resource_name=device.resource,
+            backend=device.session_backend,
+            driver_hint=device.driver_hint,
         )
+        for device in config.devices
+    )
+
+    if requires_visa:
+        try:
+            resource_manager = pyvisa.ResourceManager()
+        except Exception as exc:
+            return StartupPreflightResult.fail_result(
+                [
+                    StartupPreflightIssue(
+                        stage="resource_manager",
+                        code="visa_resource_manager_failed",
+                        message="Failed to initialize VISA resource manager for startup preflight.",
+                        details=str(exc),
+                    )
+                ]
+            )
 
     try:
         try:
@@ -177,6 +194,15 @@ def run_startup_preflight(config_path: str | Path) -> StartupPreflightResult:
                         message="Signal configuration is invalid for the selected device/driver.",
                         details=str(exc),
                     )
+                )
+                continue
+
+            if _should_use_passive_preflight_probe(device_cfg=device_cfg, driver=driver):
+                logger.info(
+                    "Startup preflight: using passive probe for device=%s driver=%s; "
+                    "skipping start/read to avoid long blocking startup",
+                    device_id,
+                    driver.__class__.__name__,
                 )
                 continue
 
@@ -383,6 +409,17 @@ def _contains_non_nan(values: Any) -> bool:
             return True
         if checked >= 2048:
             break
+    return False
+
+
+def _should_use_passive_preflight_probe(*, device_cfg: Any, driver: BaseReadDevice) -> bool:
+    candidates = [
+        str(getattr(device_cfg, "driver_hint", "") or "").strip().lower(),
+        driver.__class__.__name__.strip().lower(),
+    ]
+    for candidate in candidates:
+        if any(token in candidate for token in _SLOW_PASSIVE_PROBE_MODEL_TOKENS):
+            return True
     return False
 
 
