@@ -3,10 +3,10 @@ from __future__ import annotations
 import logging
 import multiprocessing
 import os
+import html
 import re
 import sys
 import time
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -22,256 +22,32 @@ from src.core.services.protocol import (
     send_supervisor_command,
 )
 from src.ui.config_editor import ConfigEditorWidget
+from src.ui.main_window_helpers import (
+    DeviceScanThread,
+    LogHandler,
+    StartErrorPresentation,
+    map_start_error,
+    map_start_error_response,
+)
 from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.8.4-beta"
+VERSION = "v0.8.14-beta"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
 DESCRIPTION = "Data acquisition system for EP Magnet R&D team at CERN"
 MAX_UI_LOG_LINES = 5000
-MAX_UI_LOG_MESSAGE_CHARS = 400
+MAX_UI_LOG_MESSAGE_CHARS = 1200
 UI_SUPERVISOR_CALL_TIMEOUT_S = 0.15
 UI_SUPERVISOR_BACKOFF_BASE_S = 2.0
 UI_SUPERVISOR_BACKOFF_MAX_S = 15.0
-UI_START_RUN_TIMEOUT_S = 20.0
-UI_START_RECONCILE_TIMEOUT_S = 12.0
+UI_START_RUN_TIMEOUT_S = 45.0
+UI_START_RECONCILE_TIMEOUT_S = 75.0
 UI_START_RECONCILE_POLL_S = 0.3
 ACTIVE_ACQ_STATES = {"starting", "running", "restarting", "stopping"}
-
-
-@dataclass(frozen=True)
-class StartErrorPresentation:
-    title: str
-    message: str
-    details: str | None = None
-
-
-def _sanitize_resource_id_label(resource: str) -> str:
-    label = str(resource or "").strip().replace(" ", "")
-    if label.upper().endswith("::INSTR"):
-        label = label[:-7]
-    return label or "UNKNOWN"
-
-
-def _normalize_driver_id_label(driver_key: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "", str(driver_key or "unknown"))
-    return (cleaned or "UNKNOWN").upper()
-
-
-def _build_default_device_id(driver_key: str, resource: str, used_ids: set[str]) -> str:
-    base = f"{_normalize_driver_id_label(driver_key)}-{_sanitize_resource_id_label(resource)}"
-    candidate = base
-    suffix = 2
-    while candidate in used_ids:
-        candidate = f"{base}-{suffix}"
-        suffix += 1
-    used_ids.add(candidate)
-    return candidate
-
-
-def _format_preflight_failure_entry(issue: dict) -> str:
-    stage = str(issue.get("stage") or "preflight")
-    code = str(issue.get("code") or "unknown_issue")
-    device_id = str(issue.get("device_id") or "").strip()
-    channel = str(issue.get("channel") or "").strip()
-    signal_ids = issue.get("signal_ids")
-    signal_part = ""
-    if isinstance(signal_ids, list):
-        normalized_signal_ids = [str(item).strip() for item in signal_ids if str(item).strip()]
-        if normalized_signal_ids:
-            signal_part = f" signals={','.join(normalized_signal_ids)}"
-
-    location_parts: list[str] = []
-    if device_id:
-        location_parts.append(f"device={device_id}")
-    if channel:
-        location_parts.append(f"channel={channel}")
-    location_text = f" ({', '.join(location_parts)})" if location_parts else ""
-    message = str(issue.get("message") or "Preflight validation issue.")
-    details = str(issue.get("details") or "").strip()
-    parts = [f"[{stage}/{code}]{location_text}{signal_part} {message}"]
-    if details:
-        parts.append(f"  details: {details}")
-    return "\n".join(parts)
-
-
-def map_start_error_response(response: dict | None) -> StartErrorPresentation:
-    if isinstance(response, dict) and response.get("error") == "preflight_failed":
-        preflight = response.get("preflight")
-        summary = str(response.get("message") or "").strip()
-        details_lines: list[str] = []
-        if isinstance(preflight, dict):
-            preflight_summary = str(preflight.get("summary") or "").strip()
-            if preflight_summary and preflight_summary != summary:
-                details_lines.append(preflight_summary)
-            issues = preflight.get("issues")
-            if isinstance(issues, list):
-                for issue in issues[:25]:
-                    if isinstance(issue, dict):
-                        details_lines.append(_format_preflight_failure_entry(issue))
-            if isinstance(issues, list) and len(issues) > 25:
-                details_lines.append(f"... {len(issues) - 25} additional issue(s) omitted")
-        if not summary:
-            summary = "Acquisition startup preflight failed. Fix the reported device/signal issues and retry."
-        return StartErrorPresentation(
-            title="Acquisition Preflight Failed",
-            message=summary,
-            details="\n".join(details_lines) if details_lines else None,
-        )
-    error = response.get("error") if isinstance(response, dict) else None
-    return map_start_error(error)
-
-
-def map_start_error(error: str | None) -> StartErrorPresentation:
-    raw = str(error or "").strip()
-    lowered = raw.lower()
-    if raw == "run_already_active":
-        return StartErrorPresentation(
-            title="Acquisition Already Running",
-            message="An acquisition session is already active. Stop the current run before starting another one.",
-            details=raw,
-        )
-    if raw == "missing_config_path":
-        return StartErrorPresentation(
-            title="Configuration Error",
-            message="The run configuration snapshot path is missing. Save configuration and try again.",
-            details=raw,
-        )
-    if raw.startswith("config_not_found:"):
-        path = raw.partition(":")[2]
-        return StartErrorPresentation(
-            title="Configuration Error",
-            message="The run configuration snapshot could not be found. Please retry starting acquisition.",
-            details=path or raw,
-        )
-    if raw == "supervisor_unreachable":
-        return StartErrorPresentation(
-            title="Supervisor Error",
-            message="Could not contact the acquisition supervisor. Ensure supervisor is running and retry.",
-            details=raw,
-        )
-    if "ni-visa preflight failed" in lowered:
-        return StartErrorPresentation(
-            title="NI-VISA Not Available",
-            message=(
-                "NI-VISA preflight failed. Verify NI-VISA is installed and no external process "
-                "is holding VISA resources."
-            ),
-            details=raw,
-        )
-    if raw.startswith("start_failed:"):
-        detail = raw.partition(":")[2].strip() or raw
-        detail_lower = detail.lower()
-        if "duplicate signal ids" in detail_lower or "duplicate device ids" in detail_lower:
-            return StartErrorPresentation(
-                title="Configuration Error",
-                message="Configuration contains duplicate IDs. Resolve duplicates and retry.",
-                details=detail,
-            )
-        if "references unknown" in detail_lower:
-            return StartErrorPresentation(
-                title="Configuration Error",
-                message="Configuration contains broken references. Update device/signal references and retry.",
-                details=detail,
-            )
-        if "not found at resource" in detail_lower or "device not found at" in detail_lower:
-            return StartErrorPresentation(
-                title="Device Not Found",
-                message="One or more configured devices were not found at their VISA resources.",
-                details=detail,
-            )
-        if "timeout connecting to device" in detail_lower or "timeout while connecting" in detail_lower:
-            return StartErrorPresentation(
-                title="Device Connection Timeout",
-                message="Connection to a configured device timed out. Verify resource address and power state.",
-                details=detail,
-            )
-        if "failed to connect to device" in detail_lower or "session error for device" in detail_lower:
-            return StartErrorPresentation(
-                title="Device Connection Error",
-                message="Failed to open a device session. Verify connection and check resource conflicts.",
-                details=detail,
-            )
-        return StartErrorPresentation(
-            title="Acquisition Start Failed",
-            message="Supervisor failed to start acquisition due to runtime initialization error.",
-            details=detail,
-        )
-    if raw:
-        return StartErrorPresentation(
-            title="Acquisition Error",
-            message="Failed to start acquisition.",
-            details=raw,
-        )
-    return StartErrorPresentation(
-        title="Acquisition Error",
-        message="Failed to start acquisition for an unknown reason.",
-    )
-
-
-class LogHandler(logging.Handler):
-    """Custom logging handler sending logs to a signal."""
-    def __init__(self, signal):
-        super().__init__()
-        self.signal = signal
-
-    def emit(self, record):
-        msg = self.format(record)
-        self.signal.emit(msg)
-
-
-class DeviceScanThread(QtCore.QThread):
-    finished_signal = QtCore.pyqtSignal(list)
-    error_signal = QtCore.pyqtSignal(str)
-
-    def __init__(self, scanner):
-        super().__init__()
-        self.scanner = scanner
-
-    def run(self):
-        try:
-            # Use the scanner's scan method which performs detection
-            scanned_devices = self.scanner.scan()
-
-            devices = []
-            used_ids: set[str] = set()
-            if not scanned_devices:
-                # Fallback to raw resource listing if scan returns nothing (e.g. no drivers matched)
-                resources = self.scanner.list_resources()
-                for res in resources:
-                    devices.append({
-                        "id": _build_default_device_id("unknown", res, used_ids),
-                        "resource": res,
-                        "driver": "unknown"
-                    })
-            else:
-                from src.drivers.registry import get_driver_class, list_registered_drivers
-
-                # Map class names to registry keys
-                class_to_key = {}
-                for key in list_registered_drivers():
-                    cls = get_driver_class(key)
-                    if cls:
-                        class_to_key[cls.__name__] = key
-
-                for dev in scanned_devices:
-                    driver_key = class_to_key.get(dev.driver_name, "unknown")
-                    # If unknown, try to use the hint from scanner if it matches a registry key
-                    if driver_key == "unknown" and dev.driver_hint in class_to_key.values():
-                        driver_key = dev.driver_hint
-
-                    devices.append({
-                        "id": _build_default_device_id(driver_key, dev.resource, used_ids),
-                        "resource": dev.resource,
-                        "driver": driver_key
-                    })
-
-            self.finished_signal.emit(devices)
-        except Exception as e:
-            self.error_signal.emit(str(e))
+ANSI_ESCAPE_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -292,9 +68,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self._acquisition_active = False
         self._acquisition_state = "idle"
         self._start_request_in_flight = False
+        self._start_phase = "idle"
         self._last_lease_warning_s = 0.0
+        self._lease_degraded = False
         self._status_probe_backoff_s = 0.0
         self._next_status_probe_s = 0.0
+        self._status_poll_degraded = False
+        self._last_status_failure_log_s = 0.0
+        self._last_status_signature: Optional[tuple] = None
+        self._ui_log_handler: Optional[LogHandler] = None
 
         self._lease_timer = QtCore.QTimer(self)
         self._lease_timer.setInterval(1000)
@@ -350,6 +132,21 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.setSpacing(12)
         layout.setContentsMargins(16, 16, 16, 16)
 
+        status_group = QtWidgets.QGroupBox("Run Status")
+        status_layout = QtWidgets.QHBoxLayout(status_group)
+        status_layout.setSpacing(10)
+        self.run_state_value = QtWidgets.QLabel("IDLE")
+        self.run_state_value.setMinimumWidth(90)
+        self.run_state_value.setAlignment(QtCore.Qt.AlignCenter)
+        self.run_state_value.setStyleSheet(
+            "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2D3648; color: #C9D4E5;"
+        )
+        self.run_state_detail = QtWidgets.QLabel("Acquisition not active.")
+        self.run_state_detail.setStyleSheet("color: #9AA6B8;")
+        status_layout.addWidget(self.run_state_value)
+        status_layout.addWidget(self.run_state_detail, 1)
+        layout.addWidget(status_group)
+
         # Control Panel
         control_group = QtWidgets.QGroupBox("Acquisition Control")
         control_layout = QtWidgets.QHBoxLayout()
@@ -375,7 +172,7 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(control_group)
 
         # Tools Panel
-        tools_group = QtWidgets.QGroupBox("Tools & Modules")
+        tools_group = QtWidgets.QGroupBox("Tools")
         tools_layout = QtWidgets.QGridLayout()
         tools_layout.setSpacing(8)
 
@@ -397,11 +194,43 @@ class MainWindow(QtWidgets.QMainWindow):
         log_group = QtWidgets.QGroupBox("System Logs")
         log_layout = QtWidgets.QVBoxLayout()
         log_layout.setContentsMargins(8, 8, 8, 8)
+        log_toolbar = QtWidgets.QHBoxLayout()
+        self.log_auto_scroll = QtWidgets.QCheckBox("Auto-scroll")
+        self.log_auto_scroll.setChecked(True)
+        self.log_auto_scroll.setToolTip("Scroll to newest log lines automatically")
+        self.log_retention_label = QtWidgets.QLabel(f"Showing last {MAX_UI_LOG_LINES} lines")
+        self.log_retention_label.setStyleSheet("color: #8ea2bc;")
+        self.btn_clear_logs = QtWidgets.QPushButton("Clear Logs")
+        log_toolbar.addWidget(self.log_auto_scroll)
+        log_toolbar.addWidget(self.log_retention_label)
+        log_toolbar.addStretch(1)
+        log_toolbar.addWidget(self.btn_clear_logs)
+        log_layout.addLayout(log_toolbar)
+        self.log_columns = QtWidgets.QLabel("TIME                 LEVEL    LOGGER                      MESSAGE")
+        self.log_columns.setStyleSheet(
+            "color: #6f88a7; font-family: Consolas, 'Courier New', monospace; "
+            "font-weight: 600; padding: 2px 0px 4px 0px;"
+        )
+        log_layout.addWidget(self.log_columns)
         self.log_view = QtWidgets.QTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setUndoRedoEnabled(False)
+        self.log_view.setAcceptRichText(True)
         self.log_view.document().setMaximumBlockCount(MAX_UI_LOG_LINES)
         self.log_view.setMinimumHeight(200)
+        self.log_view.setStyleSheet(
+            "QTextEdit {"
+            " background-color: #111823;"
+            " color: #D7E3F1;"
+            " border: 1px solid #2a3a4f;"
+            " border-radius: 6px;"
+            " padding: 6px;"
+            " font-family: Consolas, 'Courier New', monospace;"
+            " font-size: 12px;"
+            " line-height: 1.25;"
+            "}"
+        )
+        self.btn_clear_logs.clicked.connect(self.log_view.clear)
         log_layout.addWidget(self.log_view)
         log_group.setLayout(log_layout)
         layout.addWidget(log_group)
@@ -425,6 +254,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_save.setMinimumHeight(36)
         toolbar.addWidget(self.btn_save)
 
+        self.btn_clear_config = QtWidgets.QPushButton("Clear Config")
+        self.btn_clear_config.clicked.connect(self.clear_config)
+        self.btn_clear_config.setMinimumHeight(36)
+        self.btn_clear_config.setToolTip("Remove all configuration entries and reset UI settings to defaults")
+        toolbar.addWidget(self.btn_clear_config)
+
         toolbar.addStretch()
         layout.addLayout(toolbar)
 
@@ -435,26 +270,107 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(self.config_editor)
 
     def _setup_logging(self):
+        if self._ui_log_handler is not None:
+            return
+
         handler = LogHandler(self.log_signal)
         handler.setLevel(logging.INFO)
-        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s',
-                                     datefmt='%Y-%m-%d %H:%M:%S')
+        formatter = logging.Formatter(
+            '%(asctime)s | %(levelname)-8s | %(name)s | %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        )
         handler.setFormatter(formatter)
 
+        def _ui_log_filter(record: logging.LogRecord) -> bool:
+            logger_name = str(record.name or "")
+            if logger_name.startswith("src."):
+                return record.levelno >= logging.INFO
+            return record.levelno >= logging.WARNING
+
+        handler.addFilter(_ui_log_filter)
+
         root_logger = logging.getLogger()
-        if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
-            root_logger.setLevel(logging.INFO)
+        root_logger.setLevel(logging.INFO)
+        logging.getLogger("pyvisa").setLevel(logging.INFO)
 
         root_logger.addHandler(handler)
+        self._ui_log_handler = handler
         self.log_signal.connect(self.append_log)
+        logger.info("UI logging initialized (verbose mode enabled for LabDAQ modules)")
 
     def append_log(self, msg):
+        if not isinstance(msg, str):
+            msg = str(msg)
+        msg = ANSI_ESCAPE_RE.sub("", msg)
         if len(msg) > MAX_UI_LOG_MESSAGE_CHARS:
             msg = f"{msg[:MAX_UI_LOG_MESSAGE_CHARS]} ... [truncated]"
-        self.log_view.append(msg)
-        # Auto-scroll to bottom to show latest logs
-        scrollbar = self.log_view.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+
+        self.log_view.append(self._format_log_html(msg))
+        if self.log_auto_scroll.isChecked():
+            scrollbar = self.log_view.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+
+    @staticmethod
+    def _level_color(level: str) -> str:
+        normalized = str(level or "").strip().upper()
+        if normalized in {"ERROR", "CRITICAL"}:
+            return "#ff6b7f"
+        if normalized == "WARNING":
+            return "#ffd166"
+        if normalized == "DEBUG":
+            return "#7fb3ff"
+        return "#8df0c8"
+
+    def _format_log_html(self, line: str) -> str:
+        parts = [part.strip() for part in line.split("|", 3)]
+        if len(parts) == 4:
+            ts, level, logger_name, message = parts
+        else:
+            # Fallback for unexpected log format.
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            level = "INFO"
+            logger_name = "ui"
+            message = line
+
+        level_color = self._level_color(level)
+        ts_html = html.escape(ts)
+        level_html = html.escape(level.upper()[:8])
+        logger_html = html.escape(logger_name)
+        msg_html = html.escape(message)
+
+        return (
+            f"<span style='color:#8ea2bc;'>{ts_html}</span> "
+            f"<span style='color:{level_color}; font-weight:700; display:inline-block; min-width:88px;'>[{level_html}]</span> "
+            f"<span style='color:#9fb4ce;'>{logger_html}</span> "
+            f"<span style='color:#d7e3f1;'>{msg_html}</span>"
+        )
+
+    def _update_runtime_badge(self) -> None:
+        state = (self._acquisition_state or "idle").upper()
+        if self._start_request_in_flight:
+            if self._start_phase == "preflight":
+                state = "PREFLIGHT"
+                detail = "Performing preflight checks and preparing acquisition startup."
+            elif self._start_phase == "awaiting_ack":
+                state = "STARTING"
+                detail = "Waiting for supervisor acknowledgement (slow devices may still be initializing)."
+            else:
+                state = "STARTING"
+                detail = "Starting acquisition..."
+            style = "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2F3A4F; color: #8FD3FF;"
+        elif self._acquisition_active:
+            detail = "Acquisition running. Configuration controls are locked."
+            style = "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #1E4A37; color: #7AE8B6;"
+        else:
+            detail = "Acquisition not active."
+            style = "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2D3648; color: #C9D4E5;"
+        self.run_state_value.setText(state)
+        self.run_state_value.setStyleSheet(style)
+        self.run_state_detail.setText(detail)
+
+    def _set_start_phase(self, phase: str) -> None:
+        self._start_phase = str(phase or "idle").strip().lower() or "idle"
+        self._update_runtime_badge()
 
     @staticmethod
     def _status_state(status: dict | None) -> str:
@@ -512,8 +428,10 @@ class MainWindow(QtWidgets.QMainWindow):
         runtime_locked = self._acquisition_active or self._start_request_in_flight
         self.btn_stop.setEnabled(self._acquisition_active and not self._start_request_in_flight)
         self.btn_load.setEnabled(not runtime_locked)
+        self.btn_clear_config.setEnabled(not runtime_locked)
         self.config_editor.set_runtime_locked(runtime_locked)
         self._refresh_start_button_state()
+        self._update_runtime_badge()
 
     def _ensure_supervisor(self) -> bool:
         try:
@@ -539,19 +457,34 @@ class MainWindow(QtWidgets.QMainWindow):
         effective_timeout = timeout_s
         if quiet and not ensure_running:
             effective_timeout = min(timeout_s, UI_SUPERVISOR_CALL_TIMEOUT_S)
+        if not quiet:
+            logger.debug(
+                "Supervisor command send command=%s timeout=%.2fs ensure_running=%s",
+                command,
+                effective_timeout,
+                ensure_running,
+            )
         try:
-            return send_supervisor_command(
+            response = send_supervisor_command(
                 command,
                 payload=payload,
                 timeout_s=effective_timeout,
             )
+            if not quiet:
+                if isinstance(response, dict) and response.get("ok"):
+                    logger.debug("Supervisor command '%s' acknowledged", command)
+                else:
+                    logger.warning("Supervisor command '%s' returned non-ok response: %s", command, response)
+            return response
         except SupervisorClientError as exc:
             if not quiet:
                 logger.error("Supervisor command '%s' failed: %s", command, exc)
             return None
 
-    def _wait_for_running_status(self, timeout_s: float) -> dict | None:
-        deadline = time.time() + max(0.0, float(timeout_s))
+    def _wait_for_running_status(self, timeout_s: float, *, status_prefix: str | None = None) -> dict | None:
+        timeout_value = max(0.0, float(timeout_s))
+        started = time.time()
+        deadline = started + timeout_value
         while time.time() < deadline:
             response = self._supervisor_command(
                 "status",
@@ -563,6 +496,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 status = response.get("status", {})
                 if self._status_indicates_active(status):
                     return status
+            if status_prefix and timeout_value > 0:
+                elapsed_s = min(timeout_value, max(0.0, time.time() - started))
+                self.status_bar.showMessage(
+                    f"{status_prefix} ({elapsed_s:.0f}/{timeout_value:.0f}s)..."
+                )
             QtWidgets.QApplication.processEvents()
             time.sleep(UI_START_RECONCILE_POLL_S)
         return None
@@ -592,8 +530,12 @@ class MainWindow(QtWidgets.QMainWindow):
             quiet=True,
         )
         if response and response.get("ok"):
+            if self._lease_degraded:
+                logger.info("UI lease heartbeat recovered")
+                self._lease_degraded = False
             self._last_lease_warning_s = 0.0
             return
+        self._lease_degraded = True
         now_s = time.time()
         if now_s - self._last_lease_warning_s >= 10.0:
             logger.warning("UI lease heartbeat not acknowledged by supervisor")
@@ -636,6 +578,16 @@ class MainWindow(QtWidgets.QMainWindow):
             quiet=True,
         )
         if not response or not response.get("ok"):
+            if self._acquisition_active:
+                if not self._status_poll_degraded:
+                    logger.warning(
+                        "Supervisor status polling unavailable during active acquisition; using last known state"
+                    )
+                    self._status_poll_degraded = True
+                    self._last_status_failure_log_s = now_s
+                elif now_s - self._last_status_failure_log_s >= 10.0:
+                    logger.warning("Supervisor status polling still unavailable")
+                    self._last_status_failure_log_s = now_s
             if not self._acquisition_active:
                 if self._status_probe_backoff_s <= 0.0:
                     self._status_probe_backoff_s = UI_SUPERVISOR_BACKOFF_BASE_S
@@ -647,11 +599,37 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._next_status_probe_s = now_s + self._status_probe_backoff_s
             return
 
+        if self._status_poll_degraded:
+            logger.info("Supervisor status polling recovered")
+            self._status_poll_degraded = False
         self._status_probe_backoff_s = 0.0
         self._next_status_probe_s = 0.0
         status = response.get("status", {})
         acq_state = self._status_state(status)
         acq_running = self._status_indicates_active(status)
+        status_signature = (
+            acq_state,
+            bool(status.get("acq_alive")),
+            str(status.get("ui_state") or "-"),
+            str(status.get("restart_attempt") or "0"),
+            str(status.get("acq_devices_healthy") or "0"),
+            str(status.get("acq_devices_degraded") or "0"),
+            str(status.get("acq_devices_restarting") or "0"),
+            str(status.get("acq_devices_unavailable") or "0"),
+        )
+        if status_signature != self._last_status_signature:
+            logger.info(
+                "Supervisor status: acq_state=%s alive=%s ui_state=%s restart=%s devices(H/D/R/U)=%s/%s/%s/%s",
+                status_signature[0],
+                status_signature[1],
+                status_signature[2],
+                status_signature[3],
+                status_signature[4],
+                status_signature[5],
+                status_signature[6],
+                status_signature[7],
+            )
+            self._last_status_signature = status_signature
         self._sync_runtime_controls(active=acq_running, state=acq_state)
 
         if acq_running:
@@ -850,6 +828,35 @@ class MainWindow(QtWidgets.QMainWindow):
                 return False
         return False
 
+    def clear_config(self) -> None:
+        if self._is_acquisition_running():
+            self._sync_runtime_controls(active=True, state=self._acquisition_state)
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Busy",
+                "Stop acquisition before clearing configuration.",
+            )
+            return
+
+        reply = QtWidgets.QMessageBox.question(
+            self,
+            "Clear Configuration",
+            (
+                "This will remove all devices, signals, plugins, plots, and groups,\n"
+                "and reset UI/csv/debug settings to defaults.\n\n"
+                "Do you want to continue?"
+            ),
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if reply != QtWidgets.QMessageBox.Yes:
+            return
+
+        self.config_editor.clear_configuration()
+        self.current_config_path = None
+        self.on_config_changed()
+        self.status_bar.showMessage("Configuration cleared")
+
 
     def start_acquisition(self):
         if self._start_request_in_flight:
@@ -865,17 +872,22 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         self._start_request_in_flight = True
+        self._set_start_phase("preflight")
         self._sync_runtime_controls(active=False, state="starting")
-        self.status_bar.showMessage("Starting acquisition...")
+        self.status_bar.showMessage("Running preflight checks...")
+        logger.info("Acquisition start requested; running preflight checks")
+        QtWidgets.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
 
         try:
             try:
                 config_dict = self.config_editor.get_full_config()
                 if not config_dict.get("devices"):
+                    logger.warning("Acquisition preflight failed: no devices configured")
                     QtWidgets.QMessageBox.warning(self, "Config Error", "No devices configured. Please add a device.")
                     self._sync_runtime_controls(active=False, state="idle")
                     return
                 if not config_dict.get("signals"):
+                    logger.warning("Acquisition preflight failed: no signals configured")
                     QtWidgets.QMessageBox.warning(self, "Config Error", "No signals configured. Please add a signal.")
                     self._sync_runtime_controls(active=False, state="idle")
                     return
@@ -887,14 +899,22 @@ class MainWindow(QtWidgets.QMainWindow):
                 snapshot_path = self._write_run_snapshot(config_dict)
                 logger.info("Saved run config snapshot to %s", snapshot_path)
             except Exception as e:
+                logger.exception("Acquisition preflight failed: invalid configuration")
                 QtWidgets.QMessageBox.critical(self, "Config Error", f"Invalid configuration: {e}")
                 self._sync_runtime_controls(active=False, state="idle")
                 return
 
             if not self._ensure_supervisor():
+                logger.warning("Acquisition start aborted: supervisor unavailable")
                 self._sync_runtime_controls(active=False, state="idle")
                 return
 
+            self._set_start_phase("awaiting_ack")
+            self.status_bar.showMessage(
+                "Preflight passed. Sending start request (slow GPIB devices may take up to ~1 minute)..."
+            )
+            logger.info("Preflight passed; sending start request to supervisor")
+            QtWidgets.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
             response = self._supervisor_command(
                 "start_run",
                 payload={
@@ -905,29 +925,44 @@ class MainWindow(QtWidgets.QMainWindow):
                 timeout_s=UI_START_RUN_TIMEOUT_S,
                 ensure_running=False,
             )
-            if not response or not response.get("ok"):
-                status = self._wait_for_running_status(UI_START_RECONCILE_TIMEOUT_S)
+            if response is None:
+                logger.warning(
+                    "start_run did not return within %.1fs; attempting status reconciliation for up to %.1fs",
+                    UI_START_RUN_TIMEOUT_S,
+                    UI_START_RECONCILE_TIMEOUT_S,
+                )
+                self._set_start_phase("awaiting_ack")
+                status = self._wait_for_running_status(
+                    UI_START_RECONCILE_TIMEOUT_S,
+                    status_prefix="Waiting for acquisition startup confirmation",
+                )
                 if self._status_indicates_active(status):
                     logger.warning(
                         "start_run acknowledgement missing, but acquisition is running; reconciling UI state"
                     )
                     self._apply_runtime_context_from_status(status)
                     self._sync_runtime_controls(active=True, state=self._status_state(status))
-                    self.status_bar.showMessage("Acquisition running...")
+                    self.status_bar.showMessage("Acquisition running (startup acknowledgement was delayed).")
                     if not self._lease_timer.isActive():
                         self._lease_timer.start()
                     return
 
-                if isinstance(response, dict):
-                    self._show_start_error_modal(map_start_error_response(response))
-                else:
-                    self._show_start_error_modal(map_start_error("supervisor_unreachable"))
+                self._show_start_error_modal(map_start_error("start_ack_timeout"))
+                clear_runtime_log_context()
+                self._active_run_context = None
+                self._sync_runtime_controls(active=False, state="idle")
+                self.status_bar.showMessage("Acquisition start timed out")
+                return
+
+            if not response.get("ok"):
+                self._show_start_error_modal(map_start_error_response(response))
                 clear_runtime_log_context()
                 self._active_run_context = None
                 self._sync_runtime_controls(active=False, state="idle")
                 self.status_bar.showMessage("Failed to start acquisition")
                 return
 
+            logger.info("Supervisor acknowledged acquisition start")
             status = response.get("status", {})
             if isinstance(status, dict):
                 self._apply_runtime_context_from_status(status)
@@ -941,6 +976,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._lease_timer.start()
         finally:
             self._start_request_in_flight = False
+            self._set_start_phase("idle")
             self._sync_runtime_controls(active=self._acquisition_active, state=self._acquisition_state)
 
     def stop_acquisition(self, *, reason: str = "ui_stop") -> None:
