@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, Iterable
+from typing import Dict, Iterable, Optional
 
 import pyvisa
 
@@ -15,7 +15,7 @@ from src.drivers.session.exceptions import (
     SessionNotFoundError,
     SessionTimeoutError,
 )
-from src.drivers.session.visa_session import VisaSession
+from src.drivers.session.factory import create_session
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ class DeviceDiscoveryError(RuntimeError):
 
 
 def discover_devices(
-    resource_manager: pyvisa.ResourceManager,
+    resource_manager: Optional[pyvisa.ResourceManager],
     device_configs: Iterable[DeviceConfig],
 ) -> Dict[str, BaseReadDevice]:
     """Discover and connect to devices specified in configuration."""
@@ -33,8 +33,22 @@ def discover_devices(
     for dev_cfg in device_configs:
         logger.info("Connecting to %s (%s)", dev_cfg.id, dev_cfg.resource)
 
+        session_backend = (
+            dev_cfg.session_backend
+            or dev_cfg.options.get("session_backend")
+            or dev_cfg.options.get("session")
+            or dev_cfg.options.get("session_type")
+        )
+        session_options = dev_cfg.session_options or dev_cfg.options.get("session_options") or {}
+
         try:
-            session = VisaSession(dev_cfg.resource, rm=resource_manager)
+            session = create_session(
+                dev_cfg.resource,
+                backend=session_backend,
+                rm=resource_manager,
+                driver_hint=dev_cfg.driver_hint,
+                session_options=session_options,
+            )
         except SessionNotFoundError as exc:
             logger.error("Device '%s' not found: %s", dev_cfg.id, exc)
             raise DeviceDiscoveryError(
@@ -89,11 +103,14 @@ def build_channel_settings(signals: Iterable[SignalConfig]) -> Dict[str, Dict[st
     result: Dict[str, Dict[str, ReadSettings]] = {}
     for sig_cfg in signals:
         settings = sig_cfg.read.to_read_settings()
+        option_channel_raw = settings.options.get("channel")
+        option_channel = str(option_channel_raw).strip() if option_channel_raw is not None else ""
+        channel_key = option_channel or str(sig_cfg.channel)
         per_device = result.setdefault(sig_cfg.device, {})
-        existing = per_device.get(sig_cfg.channel)
+        existing = per_device.get(channel_key)
         if existing and existing != settings:
             raise ValueError(
-                f"Conflicting ReadSettings for {sig_cfg.device}:{sig_cfg.channel}"
+                f"Conflicting ReadSettings for {sig_cfg.device}:{channel_key}"
             )
-        per_device[sig_cfg.channel] = settings
+        per_device[channel_key] = settings
     return result

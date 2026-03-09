@@ -242,11 +242,15 @@ class Daq6510Driver(BaseReadDevice):
         temp_configs = {}
         used_channels: Set[int] = set()
 
-        for ch_str, settings in channel_settings.items():
+        for signal_key, settings in channel_settings.items():
+            channel_raw = settings.options.get("channel", signal_key)
+            channel_text = str(channel_raw).strip()
             try:
-                ch_id = int(ch_str)
+                ch_id = int(channel_text)
             except ValueError:
-                raise ValueError(f"Invalid channel ID format '{ch_str}'.") from None
+                raise ValueError(
+                    f"Invalid channel ID format '{channel_text}' (signal key '{signal_key}')."
+                ) from None
 
             # Validate Hardware Capabilities (Model 7700)
             if ch_id not in _7700_GENERAL_CHANNELS and ch_id not in _7700_CURRENT_CHANNELS:
