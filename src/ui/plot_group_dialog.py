@@ -3,31 +3,17 @@
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict
 
-import numpy as np
-import pyvisa
-from PyQt5 import QtCore, QtGui, QtWidgets
-from src.core.models import ReadMode, ReadSettings
-from src.drivers.registry import (
-    discover_driver_cls,
-    get_driver_class,
-    get_driver_name,
-    list_registered_drivers,
-)
-from src.drivers.session.visa_session import VisaSession
-from src.plugins.registry import get_plugin_class, list_registered_plugins
+from PyQt5 import QtCore, QtWidgets
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     FormattedSpinBox,
-    create_help_label,
-    format_number_with_spaces,
-    setup_table_shortcuts,
 )
-from src.ui.theme import configure_table_modern
 
 logger = logging.getLogger(__name__)
+
 
 class PlotGroupDialog(QtWidgets.QDialog):
     """Dialog for creating/editing plot groups."""
@@ -58,7 +44,9 @@ class PlotGroupDialog(QtWidgets.QDialog):
         info_layout.addRow("Window Name:", self.name_edit)
 
         self.enabled_cb = QtWidgets.QCheckBox("Enabled")
-        self.enabled_cb.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
+        self.enabled_cb.setStyleSheet(
+            "QCheckBox { background: transparent; }"
+        )  # Fix dark background
         self.enabled_cb.setChecked(True)
         info_layout.addRow("", self.enabled_cb)
 
@@ -208,7 +196,9 @@ class PlotGroupDialog(QtWidgets.QDialog):
             self.window_seconds_spin.setValue(self.group_data["window_seconds"])
         else:
             self.window_override_cb.setChecked(False)
-            self.window_seconds_spin.setValue(int(self.global_ui_defaults.get("window_seconds", 60)))
+            self.window_seconds_spin.setValue(
+                int(self.global_ui_defaults.get("window_seconds", 60))
+            )
 
         # Max points with inherit detection
         if "max_points" in self.group_data:
@@ -234,7 +224,7 @@ class PlotGroupDialog(QtWidgets.QDialog):
             "id": self.id_edit.text() or f"group_{int(time.time())}",
             "name": self.name_edit.text() or "Unnamed Group",
             "plots": plots,
-            "enabled": self.enabled_cb.isChecked()
+            "enabled": self.enabled_cb.isChecked(),
         }
 
         if self.refresh_override_cb.isChecked():
@@ -251,5 +241,3 @@ class PlotGroupDialog(QtWidgets.QDialog):
             config["queue_size"] = self.queue_size_spin.value()
 
         return config
-
-

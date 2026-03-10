@@ -8,6 +8,7 @@ Collects comprehensive metrics including:
 
 Metrics are written to CSV files for post-run analysis and plotting.
 """
+
 from __future__ import annotations
 
 import csv
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class BusMetrics:
     """Metrics from the message bus."""
+
     published: int = 0
     reliable_published: int = 0
     enqueued: int = 0
@@ -38,6 +40,7 @@ class BusMetrics:
 @dataclass
 class UIMetrics:
     """Metrics from UI sink (if available)."""
+
     queue_size: int = 0
     queue_max: int = 0
     updates_sent: int = 0
@@ -52,6 +55,7 @@ class UIMetrics:
 @dataclass
 class AcquisitionMetrics:
     """Metrics from data acquisition."""
+
     batches_received: int = 0
     samples_received: int = 0
     rtt_mean_ms: Optional[float] = None
@@ -62,6 +66,7 @@ class AcquisitionMetrics:
 @dataclass
 class SystemMetrics:
     """System resource metrics."""
+
     cpu_percent: float = 0.0
     memory_rss_mb: float = 0.0
     memory_vms_mb: float = 0.0
@@ -72,6 +77,7 @@ class SystemMetrics:
 @dataclass
 class PerformanceSnapshot:
     """Complete performance snapshot at a point in time."""
+
     timestamp: float
     elapsed_s: float
     bus: BusMetrics = field(default_factory=BusMetrics)
@@ -90,7 +96,7 @@ class PerformanceMonitor:
         output_dir: Path,
         interval_s: float = 1.0,
         enable_tracemalloc: bool = False,
-        track_ui: bool = True
+        track_ui: bool = True,
     ):
         """Initialize performance monitor.
 
@@ -141,25 +147,44 @@ class PerformanceMonitor:
         # Open CSV file
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         csv_path = self.output_dir / f"performance_{timestamp_str}.csv"
-        self._csv_file = open(csv_path, 'w', newline='', encoding='utf-8')
+        self._csv_file = open(csv_path, "w", newline="", encoding="utf-8")
 
         fieldnames = [
             # Time
-            "timestamp", "elapsed_s",
+            "timestamp",
+            "elapsed_s",
             # Bus/IPC
-            "bus_published", "bus_reliable_published", "bus_enqueued", "bus_dropped", "bus_subscribers",
+            "bus_published",
+            "bus_reliable_published",
+            "bus_enqueued",
+            "bus_dropped",
+            "bus_subscribers",
             "bus_throughput_msg_s",
             # UI
-            "ui_queue_size", "ui_queue_max", "ui_updates_sent", "ui_updates_dropped",
-            "ui_incremental_updates", "ui_full_updates", "ui_bytes_sent",
-            "ui_lag_s", "ui_update_rate_hz",
+            "ui_queue_size",
+            "ui_queue_max",
+            "ui_updates_sent",
+            "ui_updates_dropped",
+            "ui_incremental_updates",
+            "ui_full_updates",
+            "ui_bytes_sent",
+            "ui_lag_s",
+            "ui_update_rate_hz",
             # Acquisition
-            "acq_batches", "acq_samples", "acq_batch_rate_hz",
-            "acq_rtt_mean_ms", "acq_rtt_max_ms", "acq_rtt_min_ms",
+            "acq_batches",
+            "acq_samples",
+            "acq_batch_rate_hz",
+            "acq_rtt_mean_ms",
+            "acq_rtt_max_ms",
+            "acq_rtt_min_ms",
             # System
-            "sys_cpu_percent", "sys_memory_rss_mb", "sys_memory_vms_mb",
-            "sys_threads", "sys_open_files",
-            "tracemalloc_current_mb", "tracemalloc_peak_mb",
+            "sys_cpu_percent",
+            "sys_memory_rss_mb",
+            "sys_memory_vms_mb",
+            "sys_threads",
+            "sys_open_files",
+            "tracemalloc_current_mb",
+            "tracemalloc_peak_mb",
         ]
 
         self._csv_writer = csv.DictWriter(self._csv_file, fieldnames=fieldnames)
@@ -169,9 +194,7 @@ class PerformanceMonitor:
         # Start monitoring thread
         self._stop_event.clear()
         self._monitor_thread = threading.Thread(
-            target=self._monitor_loop,
-            name="performance-monitor",
-            daemon=True
+            target=self._monitor_loop, name="performance-monitor", daemon=True
         )
         self._monitor_thread.start()
 
@@ -197,7 +220,9 @@ class PerformanceMonitor:
         """Update bus metrics from bus.stats()."""
         with self._lock:
             self._bus_metrics.published = stats.published
-            self._bus_metrics.reliable_published = getattr(stats, "reliable_published", stats.published)
+            self._bus_metrics.reliable_published = getattr(
+                stats, "reliable_published", stats.published
+            )
             self._bus_metrics.enqueued = stats.enqueued
             self._bus_metrics.dropped = stats.dropped
             self._bus_metrics.subscriber_count = stats.subscriber_count
@@ -211,7 +236,7 @@ class PerformanceMonitor:
         incremental_updates: int = 0,
         full_updates: int = 0,
         bytes_sent: int = 0,
-        lag_seconds: float = 0.0
+        lag_seconds: float = 0.0,
     ) -> None:
         """Update UI metrics (called from UI sink)."""
         with self._lock:
@@ -229,9 +254,9 @@ class PerformanceMonitor:
         """Record a received batch (called from bus subscriber)."""
         with self._lock:
             self._acq_metrics.batches_received += 1
-            if hasattr(batch, 'values'):
+            if hasattr(batch, "values"):
                 self._acq_metrics.samples_received += len(batch.values)
-            if hasattr(batch, 'rtt_ms') and batch.rtt_ms is not None:
+            if hasattr(batch, "rtt_ms") and batch.rtt_ms is not None:
                 self._rtt_samples.append(float(batch.rtt_ms))
 
     def _collect_system_metrics(self) -> SystemMetrics:
@@ -251,7 +276,7 @@ class PerformanceMonitor:
                 memory_rss_mb=mem_info.rss / (1024 * 1024),
                 memory_vms_mb=mem_info.vms / (1024 * 1024),
                 threads=threads,
-                open_files=open_files
+                open_files=open_files,
             )
         except Exception as e:
             logger.warning(f"Failed to collect system metrics: {e}")
@@ -278,7 +303,7 @@ class PerformanceMonitor:
                     reliable_published=self._bus_metrics.reliable_published,
                     enqueued=self._bus_metrics.enqueued,
                     dropped=self._bus_metrics.dropped,
-                    subscriber_count=self._bus_metrics.subscriber_count
+                    subscriber_count=self._bus_metrics.subscriber_count,
                 )
 
                 ui = UIMetrics(
@@ -289,12 +314,12 @@ class PerformanceMonitor:
                     incremental_updates=self._ui_metrics.incremental_updates,
                     full_updates=self._ui_metrics.full_updates,
                     bytes_sent=self._ui_metrics.bytes_sent,
-                    lag_seconds=self._ui_metrics.lag_seconds
+                    lag_seconds=self._ui_metrics.lag_seconds,
                 )
 
                 acq = AcquisitionMetrics(
                     batches_received=self._acq_metrics.batches_received,
-                    samples_received=self._acq_metrics.samples_received
+                    samples_received=self._acq_metrics.samples_received,
                 )
 
                 # Calculate RTT stats
@@ -308,7 +333,9 @@ class PerformanceMonitor:
 
             # Calculate rates
             bus_throughput = (bus.published - last_bus_published) / delta_t if delta_t > 0 else 0
-            acq_batch_rate = (acq.batches_received - last_acq_batches) / delta_t if delta_t > 0 else 0
+            acq_batch_rate = (
+                (acq.batches_received - last_acq_batches) / delta_t if delta_t > 0 else 0
+            )
             ui_update_rate = (ui.updates_sent - last_ui_updates) / delta_t if delta_t > 0 else 0
 
             # Tracemalloc
@@ -354,8 +381,12 @@ class PerformanceMonitor:
                     "sys_memory_vms_mb": round(sys_metrics.memory_vms_mb, 2),
                     "sys_threads": sys_metrics.threads,
                     "sys_open_files": sys_metrics.open_files,
-                    "tracemalloc_current_mb": round(tracemalloc_current_mb, 2) if tracemalloc_current_mb else None,
-                    "tracemalloc_peak_mb": round(tracemalloc_peak_mb, 2) if tracemalloc_peak_mb else None,
+                    "tracemalloc_current_mb": round(tracemalloc_current_mb, 2)
+                    if tracemalloc_current_mb
+                    else None,
+                    "tracemalloc_peak_mb": round(tracemalloc_peak_mb, 2)
+                    if tracemalloc_peak_mb
+                    else None,
                 }
 
                 self._csv_writer.writerow(row)
@@ -366,4 +397,3 @@ class PerformanceMonitor:
             last_bus_published = bus.published
             last_acq_batches = acq.batches_received
             last_ui_updates = ui.updates_sent
-

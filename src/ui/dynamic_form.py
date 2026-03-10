@@ -9,6 +9,7 @@ The key classes are:
 - DynamicFormBuilder: Creates form widgets from DriverParameter definitions
 - DynamicFormWidget: A container widget that manages dynamic forms with dependencies
 """
+
 from __future__ import annotations
 
 import logging
@@ -44,13 +45,17 @@ class DynamicFormWidget(QtWidgets.QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._parameters: List[DriverParameter] = []
-        self._widgets: Dict[str, Dict[str, Any]] = {}  # name -> {"widget": w, "label": l, "param": p}
+        self._widgets: Dict[
+            str, Dict[str, Any]
+        ] = {}  # name -> {"widget": w, "label": l, "param": p}
         self._layout: QtWidgets.QFormLayout = QtWidgets.QFormLayout(self)
         self._layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         self._layout.setLabelAlignment(QtCore.Qt.AlignRight)
         self._layout.setSpacing(8)
 
-    def set_parameters(self, parameters: List[DriverParameter], initial_values: Dict[str, Any] = None):
+    def set_parameters(
+        self, parameters: List[DriverParameter], initial_values: Dict[str, Any] = None
+    ):
         """
         Build the form from parameter definitions.
 
@@ -101,7 +106,9 @@ class DynamicFormWidget(QtWidgets.QWidget):
         self._widgets = {}
         self._parameters = []
 
-    def _create_widget_for_param(self, param: DriverParameter) -> Tuple[Optional[QtWidgets.QWidget], Optional[QtWidgets.QLabel]]:
+    def _create_widget_for_param(
+        self, param: DriverParameter
+    ) -> Tuple[Optional[QtWidgets.QWidget], Optional[QtWidgets.QLabel]]:
         """Create the appropriate widget for a parameter type."""
         label = QtWidgets.QLabel(f"{param.label}:")
         if param.description:
@@ -135,16 +142,14 @@ class DynamicFormWidget(QtWidgets.QWidget):
             widget.setDecimals(6)
             widget.setRange(
                 param.min if param.min is not None else -1e9,
-                param.max if param.max is not None else 1e9
+                param.max if param.max is not None else 1e9,
             )
             if param.step:
                 widget.setSingleStep(param.step)
             if param.unit:
                 widget.setSuffix(f" {param.unit}")
 
-            widget.valueChanged.connect(
-                lambda val, name=param.name: self._on_value_changed(name)
-            )
+            widget.valueChanged.connect(lambda val, name=param.name: self._on_value_changed(name))
 
         elif param.type == "int":
             widget = FormattedSpinBox()
@@ -152,16 +157,14 @@ class DynamicFormWidget(QtWidgets.QWidget):
                 widget.setToolTip(param.description)
             widget.setRange(
                 int(param.min) if param.min is not None else -999999,
-                int(param.max) if param.max is not None else 999999
+                int(param.max) if param.max is not None else 999999,
             )
             if param.step:
                 widget.setSingleStep(int(param.step))
             if param.unit:
                 widget.setSuffix(f" {param.unit}")
 
-            widget.valueChanged.connect(
-                lambda val, name=param.name: self._on_value_changed(name)
-            )
+            widget.valueChanged.connect(lambda val, name=param.name: self._on_value_changed(name))
 
         elif param.type == "bool":
             widget = QtWidgets.QCheckBox()
@@ -169,18 +172,14 @@ class DynamicFormWidget(QtWidgets.QWidget):
                 widget.setToolTip(param.description)
             widget.setStyleSheet("QCheckBox { background: transparent; }")
 
-            widget.toggled.connect(
-                lambda checked, name=param.name: self._on_value_changed(name)
-            )
+            widget.toggled.connect(lambda checked, name=param.name: self._on_value_changed(name))
 
         elif param.type == "text":
             widget = QtWidgets.QLineEdit()
             if param.description:
                 widget.setToolTip(param.description)
 
-            widget.textChanged.connect(
-                lambda text, name=param.name: self._on_value_changed(name)
-            )
+            widget.textChanged.connect(lambda text, name=param.name: self._on_value_changed(name))
 
         return widget, label
 
@@ -194,11 +193,15 @@ class DynamicFormWidget(QtWidgets.QWidget):
                 # When parent changes, update this param's options
                 if isinstance(parent_widget, QtWidgets.QComboBox):
                     parent_widget.currentIndexChanged.connect(
-                        lambda idx, child_name=param.name: self._update_dependent_options(child_name)
+                        lambda idx, child_name=param.name: self._update_dependent_options(
+                            child_name
+                        )
                     )
                 elif isinstance(parent_widget, QtWidgets.QCheckBox):
                     parent_widget.toggled.connect(
-                        lambda checked, child_name=param.name: self._update_dependent_options(child_name)
+                        lambda checked, child_name=param.name: self._update_dependent_options(
+                            child_name
+                        )
                     )
 
     def _update_dependent_options(self, param_name: str):
@@ -375,8 +378,7 @@ class DynamicFormWidget(QtWidgets.QWidget):
 
 
 def build_form_from_global_config(
-    definition: DeviceGlobalConfigDefinition,
-    initial_values: Dict[str, Any] = None
+    definition: DeviceGlobalConfigDefinition, initial_values: Dict[str, Any] = None
 ) -> DynamicFormWidget:
     """
     Build a DynamicFormWidget from a DeviceGlobalConfigDefinition.
@@ -394,8 +396,7 @@ def build_form_from_global_config(
 
 
 def build_form_from_signal_config(
-    definition: DeviceSignalConfigDefinition,
-    initial_values: Dict[str, Any] = None
+    definition: DeviceSignalConfigDefinition, initial_values: Dict[str, Any] = None
 ) -> DynamicFormWidget:
     """
     Build a DynamicFormWidget from a DeviceSignalConfigDefinition.
@@ -410,4 +411,3 @@ def build_form_from_signal_config(
     form = DynamicFormWidget()
     form.set_parameters(definition.parameters, initial_values)
     return form
-

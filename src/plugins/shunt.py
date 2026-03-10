@@ -23,15 +23,16 @@ class ShuntCurrentPlugin(BaseSignalPlugin):
     def describe(cls) -> Dict[str, Any]:
         return {
             "description": "Convert shunt voltage to current using Ohm's law (I = V / R).",
-            "inputs": [
-                {"label": "Voltage Input", "type": "signal"}
-            ],
-            "outputs": [
-                {"label": "Current Output", "type": "signal"}
-            ],
+            "inputs": [{"label": "Voltage Input", "type": "signal"}],
+            "outputs": [{"label": "Current Output", "type": "signal"}],
             "params": [
-                {"name": "resistance_ohms", "type": "float", "default": 0.001, "label": "Resistance (Ohms)"}
-            ]
+                {
+                    "name": "resistance_ohms",
+                    "type": "float",
+                    "default": 0.001,
+                    "label": "Resistance (Ohms)",
+                }
+            ],
         }
 
     def __init__(self, config: Dict[str, Any]) -> None:

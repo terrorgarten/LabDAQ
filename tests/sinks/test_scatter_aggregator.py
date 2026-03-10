@@ -1,4 +1,5 @@
 """Tests for scatter data handling in UI aggregator."""
+
 from __future__ import annotations
 
 import time
@@ -18,11 +19,14 @@ def test_aggregator_handles_scatter_data():
     )
 
     # Create scatter data: shape (N, 3) for [timestamp, current, voltage]
-    scatter_data = np.array([
-        [1.0, 0.1, 0.5],
-        [2.0, 0.2, 1.0],
-        [3.0, 0.3, 1.5],
-    ], dtype=float)
+    scatter_data = np.array(
+        [
+            [1.0, 0.1, 0.5],
+            [2.0, 0.2, 1.0],
+            [3.0, 0.3, 1.5],
+        ],
+        dtype=float,
+    )
 
     batch = SampleBatch(
         signal_id="iv_scatter",
@@ -69,10 +73,13 @@ def test_aggregator_handles_mixed_time_series_and_scatter():
     )
 
     # Scatter data (2D)
-    scatter_data = np.array([
-        [1.0, 0.1, 0.5],
-        [2.0, 0.2, 1.0],
-    ], dtype=float)
+    scatter_data = np.array(
+        [
+            [1.0, 0.1, 0.5],
+            [2.0, 0.2, 1.0],
+        ],
+        dtype=float,
+    )
 
     scatter_batch = SampleBatch(
         signal_id="iv_scatter",
@@ -108,10 +115,9 @@ def test_scatter_data_trimming():
     )
 
     # Create 10 scatter points (exceeds max_points)
-    scatter_data = np.array([
-        [float(i), float(i) * 0.5, float(i) * 0.1]
-        for i in range(10)
-    ], dtype=float)
+    scatter_data = np.array(
+        [[float(i), float(i) * 0.5, float(i) * 0.1] for i in range(10)], dtype=float
+    )
 
     batch = SampleBatch(
         signal_id="iv_scatter",
@@ -132,4 +138,3 @@ def test_scatter_data_trimming():
     # Should be the last 5 rows
     expected = scatter_data[-5:]
     np.testing.assert_array_almost_equal(snapshot["iv_scatter"].values, expected)
-

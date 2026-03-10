@@ -1,4 +1,5 @@
 """Tests for TVO Temperature Plugin"""
+
 import numpy as np
 import pytest
 from src.core.models import ReadMode, SampleChunk
@@ -177,4 +178,3 @@ class TestTvoTempPlugin:
         plugin = TvoTempPlugin(config)
         outputs = plugin.process({})
         assert outputs == []
-

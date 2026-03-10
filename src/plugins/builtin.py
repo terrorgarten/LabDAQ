@@ -1,4 +1,5 @@
 """Example built-in plugins demonstrating single-input and multi-input patterns."""
+
 from __future__ import annotations
 
 from src.plugins.cryofan_rpm import CryofanRpmPlugin

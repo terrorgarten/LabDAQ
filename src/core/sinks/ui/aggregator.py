@@ -21,13 +21,14 @@ class SeriesSnapshot:
 
 
 class Decimator(Protocol):
-    def apply(self, timestamps: np.ndarray, values: np.ndarray, target_points: int) -> tuple[np.ndarray, np.ndarray]:
-        ...
+    def apply(
+        self, timestamps: np.ndarray, values: np.ndarray, target_points: int
+    ) -> tuple[np.ndarray, np.ndarray]: ...
 
 
 class MinMaxDecimator:
     """Bins data and preserves envelope (min/max) for each bucket.
-    
+
     Vectorized implementation for high performance.
     """
 
@@ -199,8 +200,9 @@ class LTTBDecimator:
 
             for j in range(b_start, b_end):
                 # Triangle area calculation (simplified - just proportional)
-                area = abs((a_t - avg_t) * (values[j] - a_v) -
-                          (a_t - timestamps[j]) * (avg_v - a_v))
+                area = abs(
+                    (a_t - avg_t) * (values[j] - a_v) - (a_t - timestamps[j]) * (avg_v - a_v)
+                )
                 if area > max_area:
                     max_area = area
                     best_idx = j
@@ -285,7 +287,7 @@ class SignalSeries:
             if timestamps.size == 0:
                 return
 
-            for row_ts, row in zip(timestamps, values):
+            for row_ts, row in zip(timestamps, values, strict=False):
                 # Apply ingest-time subsampling
                 self._ingest_counter += 1
                 if self._ingest_counter % self._ingest_nth != 0:
@@ -305,7 +307,7 @@ class SignalSeries:
             new_timestamps = timestamps.ravel()
 
             # RING BUFFER WRITE with ingest-time subsampling
-            for t, v in zip(new_timestamps, new_values):
+            for t, v in zip(new_timestamps, new_values, strict=False):
                 # Apply ingest-time subsampling
                 self._ingest_counter += 1
                 if self._ingest_counter % self._ingest_nth != 0:

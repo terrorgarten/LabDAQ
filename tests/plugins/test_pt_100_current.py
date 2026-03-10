@@ -48,4 +48,3 @@ def test_plugin_process_missing_input():
     }
     plugin = Pt100CurrentPlugin(config)
     assert plugin.process({}) == []
-

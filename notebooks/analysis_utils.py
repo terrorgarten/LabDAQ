@@ -65,9 +65,7 @@ def discover_run(run_root: str | Path) -> RunArtifacts:
         config_candidates = [root / "big.yaml"]
 
     csv_candidates = sorted(
-        path
-        for path in data_dir.glob("*.csv")
-        if not path.name.startswith("ui_debug_metrics")
+        path for path in data_dir.glob("*.csv") if not path.name.startswith("ui_debug_metrics")
     )
     metrics_candidates = sorted(metrics_dir.glob("*_supervisor_metrics.csv"))
     events_candidates = sorted(metrics_dir.glob("*_supervisor_events.jsonl"))
@@ -135,7 +133,7 @@ def build_signal_catalog(config: dict[str, Any]) -> pd.DataFrame:
             }
         )
 
-    for plugin in ((config.get("plugins") or {}).get("global_plugins") or []):
+    for plugin in (config.get("plugins") or {}).get("global_plugins") or []:
         plugin_id = str(plugin.get("id", "")).strip() or None
         plugin_type = plugin.get("type")
         inputs = tuple(str(item) for item in (plugin.get("inputs") or []))
@@ -185,7 +183,9 @@ def build_signal_catalog(config: dict[str, Any]) -> pd.DataFrame:
     return catalog.sort_values(["source_kind", "signal_id"]).reset_index(drop=True)
 
 
-def build_ui_group_signal_map(config: dict[str, Any]) -> tuple[dict[str, list[str]], dict[str, str]]:
+def build_ui_group_signal_map(
+    config: dict[str, Any],
+) -> tuple[dict[str, list[str]], dict[str, str]]:
     group_to_signals: dict[str, list[str]] = {}
     signal_to_group: dict[str, str] = {}
     ui_cfg = config.get("ui") or {}
@@ -281,9 +281,7 @@ def load_supervisor_metrics(metrics_path: str | Path | None) -> pd.DataFrame:
             frame[column] = value
 
     frame = frame.sort_values("timestamp_dt").reset_index(drop=True)
-    frame["elapsed_s"] = (
-        frame["timestamp_dt"] - frame["timestamp_dt"].iloc[0]
-    ).dt.total_seconds()
+    frame["elapsed_s"] = (frame["timestamp_dt"] - frame["timestamp_dt"].iloc[0]).dt.total_seconds()
     return frame
 
 
@@ -312,7 +310,9 @@ def load_ui_metrics(ui_metric_paths: Iterable[str | Path]) -> pd.DataFrame:
             continue
         group_name = path.stem.replace("ui_debug_metrics_", "")
         frame["ui_group"] = group_name
-        frame["timestamp_dt"] = pd.to_datetime(frame["timestamp"], unit="s", utc=True, errors="coerce")
+        frame["timestamp_dt"] = pd.to_datetime(
+            frame["timestamp"], unit="s", utc=True, errors="coerce"
+        )
         if "source_age_s" in frame.columns:
             if "lag_s" in frame.columns:
                 frame["lag_s"] = frame["source_age_s"].fillna(frame["lag_s"])
@@ -536,7 +536,9 @@ def summarize_measurements(
         signal_audit["non_null_values"] = signal_audit["non_null_values"].fillna(0).astype(int)
         signal_audit["non_null_value_x"] = signal_audit["non_null_value_x"].fillna(0).astype(int)
         signal_audit["non_null_value_y"] = signal_audit["non_null_value_y"].fillna(0).astype(int)
-        signal_audit["out_of_order_count"] = signal_audit["out_of_order_count"].fillna(0).astype(int)
+        signal_audit["out_of_order_count"] = (
+            signal_audit["out_of_order_count"].fillna(0).astype(int)
+        )
         expected = signal_audit["expected_rate_hz"].astype(float) * global_duration_s
         signal_audit["expected_samples"] = expected
         signal_audit["coverage_pct"] = np.where(
@@ -560,7 +562,9 @@ def summarize_measurements(
     ]
     bucket_frame = pd.DataFrame(bucket_rows)
     if not bucket_frame.empty:
-        bucket_frame = bucket_frame.sort_values(["bucket_start_dt", "signal_id"]).reset_index(drop=True)
+        bucket_frame = bucket_frame.sort_values(["bucket_start_dt", "signal_id"]).reset_index(
+            drop=True
+        )
         if signal_catalog is not None and not signal_catalog.empty:
             bucket_frame = bucket_frame.merge(signal_catalog, how="left", on="signal_id")
 
@@ -573,9 +577,13 @@ def summarize_measurements(
         if not np.isnan(global_max_ts)
         else pd.NaT,
         "run_duration_s": global_duration_s,
-        "signals_seen": int(signal_audit["samples"].gt(0).sum()) if not signal_audit.empty else len(states),
+        "signals_seen": int(signal_audit["samples"].gt(0).sum())
+        if not signal_audit.empty
+        else len(states),
     }
-    return CsvSummary(signal_audit=signal_audit, bucket_counts=bucket_frame, run_summary=run_summary)
+    return CsvSummary(
+        signal_audit=signal_audit, bucket_counts=bucket_frame, run_summary=run_summary
+    )
 
 
 def build_plugin_audit(signal_audit: pd.DataFrame, config: dict[str, Any]) -> pd.DataFrame:
@@ -585,7 +593,7 @@ def build_plugin_audit(signal_audit: pd.DataFrame, config: dict[str, Any]) -> pd
     rate_lookup = signal_audit.set_index("signal_id")["observed_rate_hz"].to_dict()
 
     rows: list[dict[str, Any]] = []
-    for plugin in ((config.get("plugins") or {}).get("global_plugins") or []):
+    for plugin in (config.get("plugins") or {}).get("global_plugins") or []:
         plugin_id = plugin.get("id")
         inputs = [str(item) for item in (plugin.get("inputs") or [])]
         input_samples = [sample_lookup.get(item, 0) for item in inputs]
@@ -660,7 +668,9 @@ def build_run_overview(
     )
     ui_summary = build_ui_summary(ui_metrics)
     latest_metrics = metrics.tail(1).iloc[0].to_dict() if not metrics.empty else {}
-    log_error_count = int(log_events["level"].isin(["ERROR", "CRITICAL"]).sum()) if not log_events.empty else 0
+    log_error_count = (
+        int(log_events["level"].isin(["ERROR", "CRITICAL"]).sum()) if not log_events.empty else 0
+    )
     log_warning_count = int((log_events["level"] == "WARNING").sum()) if not log_events.empty else 0
 
     rows = [
@@ -778,9 +788,9 @@ def build_issue_log(
             )
 
     if not log_events.empty:
-        for row in log_events.loc[log_events["level"].isin(["WARNING", "ERROR", "CRITICAL"])].itertuples(
-            index=False
-        ):
+        for row in log_events.loc[
+            log_events["level"].isin(["WARNING", "ERROR", "CRITICAL"])
+        ].itertuples(index=False):
             issues.append(
                 {
                     "timestamp_dt": row.timestamp_dt,
@@ -805,7 +815,9 @@ def build_run_catalog(base_dir: str | Path, *, chunk_rows: int = 250_000) -> pd.
         artifacts = discover_run(run_root)
         config = load_config(artifacts.config_path)
         signal_catalog = build_signal_catalog(config)
-        csv_summary = summarize_measurements(artifacts.csv_path, signal_catalog, chunk_rows=chunk_rows)
+        csv_summary = summarize_measurements(
+            artifacts.csv_path, signal_catalog, chunk_rows=chunk_rows
+        )
         metrics = load_supervisor_metrics(artifacts.metrics_path)
         ui_metrics = load_ui_metrics(artifacts.ui_metric_paths)
         ui_summary = build_ui_summary(ui_metrics)
@@ -835,14 +847,14 @@ def build_run_catalog(base_dir: str | Path, *, chunk_rows: int = 250_000) -> pd.
             "ui_updates_dropped_total": int(ui_summary["updates_dropped"].fillna(0).sum())
             if not ui_summary.empty
             else 0,
-            "ui_max_lag_s": float(ui_summary["max_lag_s"].max()) if not ui_summary.empty else np.nan,
+            "ui_max_lag_s": float(ui_summary["max_lag_s"].max())
+            if not ui_summary.empty
+            else np.nan,
             "ui_max_queue_fill_pct": float(ui_summary["max_queue_fill_pct"].max())
             if not ui_summary.empty
             else np.nan,
             "bus_dropped_final": latest_metrics.get("acq_bus_dropped"),
-            "bus_reliable_blocked_final": latest_metrics.get(
-                "acq_bus_reliable_blocked_puts_total"
-            ),
+            "bus_reliable_blocked_final": latest_metrics.get("acq_bus_reliable_blocked_puts_total"),
             "csv_write_errors_final": latest_metrics.get("acq_csv_write_errors"),
             "plugin_dropped_final": latest_metrics.get("acq_plugin_total_dropped"),
             "hot_subscriber_final": latest_metrics.get("acq_bus_hot_subscriber"),
@@ -875,7 +887,9 @@ def build_run_catalog(base_dir: str | Path, *, chunk_rows: int = 250_000) -> pd.
     catalog = pd.DataFrame(rows)
     if catalog.empty:
         return catalog
-    return catalog.sort_values(["health_score", "run_root"], ascending=[False, True]).reset_index(drop=True)
+    return catalog.sort_values(["health_score", "run_root"], ascending=[False, True]).reset_index(
+        drop=True
+    )
 
 
 def plot_run_dashboard(
@@ -899,7 +913,9 @@ def plot_run_dashboard(
                 label="Reliable blocked puts",
             )
         if "acq_csv_write_errors" in metrics:
-            axes[0].plot(metrics["elapsed_s"], metrics["acq_csv_write_errors"], label="CSV write errors")
+            axes[0].plot(
+                metrics["elapsed_s"], metrics["acq_csv_write_errors"], label="CSV write errors"
+            )
         if "acq_plugin_total_dropped" in metrics:
             axes[0].plot(
                 metrics["elapsed_s"],
@@ -947,7 +963,9 @@ def plot_run_dashboard(
 
     if not csv_summary.bucket_counts.empty:
         bucket_totals = (
-            csv_summary.bucket_counts.groupby("bucket_start_dt", dropna=True)["samples"].sum().reset_index()
+            csv_summary.bucket_counts.groupby("bucket_start_dt", dropna=True)["samples"]
+            .sum()
+            .reset_index()
         )
         axes[3].plot(bucket_totals["bucket_start_dt"], bucket_totals["samples"])
         axes[3].set_title("CSV throughput by bucket")
@@ -1029,15 +1047,23 @@ def plot_signal_health(signal_audit: pd.DataFrame, *, top_n: int = 16) -> plt.Fi
         axes[0].text(0.5, 0.5, "No raw signal audit", ha="center", va="center")
         axes[0].set_axis_off()
 
-    worst_gap = signal_audit.sort_values("max_gap_s", ascending=False, na_position="last").head(top_n)
-    axes[1].barh(worst_gap["signal_id"].astype(str), worst_gap["max_gap_s"].fillna(0), color="firebrick")
+    worst_gap = signal_audit.sort_values("max_gap_s", ascending=False, na_position="last").head(
+        top_n
+    )
+    axes[1].barh(
+        worst_gap["signal_id"].astype(str), worst_gap["max_gap_s"].fillna(0), color="firebrick"
+    )
     axes[1].set_title(f"Largest per-signal gaps (top {top_n})")
     axes[1].set_xlabel("Max gap (s)")
     axes[1].invert_yaxis()
     axes[1].grid(True, alpha=0.3, axis="x")
 
-    worst_rtt = signal_audit.sort_values("rtt_ms_max", ascending=False, na_position="last").head(top_n)
-    axes[2].barh(worst_rtt["signal_id"].astype(str), worst_rtt["rtt_ms_max"].fillna(0), color="darkcyan")
+    worst_rtt = signal_audit.sort_values("rtt_ms_max", ascending=False, na_position="last").head(
+        top_n
+    )
+    axes[2].barh(
+        worst_rtt["signal_id"].astype(str), worst_rtt["rtt_ms_max"].fillna(0), color="darkcyan"
+    )
     axes[2].set_title(f"Highest RTT signals (top {top_n})")
     axes[2].set_xlabel("Max RTT (ms)")
     axes[2].invert_yaxis()
@@ -1056,7 +1082,9 @@ def plot_signal_health(signal_audit: pd.DataFrame, *, top_n: int = 16) -> plt.Fi
         axes[3].grid(True, alpha=0.3, axis="x")
     else:
         device_counts = (
-            raw_audit.groupby("device_id", dropna=False)["samples"].sum().sort_values(ascending=False)
+            raw_audit.groupby("device_id", dropna=False)["samples"]
+            .sum()
+            .sort_values(ascending=False)
         )
         axes[3].barh(device_counts.index.astype(str), device_counts.values, color="olive")
         axes[3].set_title("Samples by device")
@@ -1095,7 +1123,9 @@ def plot_run_comparison(catalog: pd.DataFrame) -> plt.Figure:
     axes[1].grid(True, alpha=0.3, axis="y")
     axes[1].legend()
 
-    axes[2].bar(labels, ordered["bus_dropped_final"].fillna(0), color="steelblue", label="Bus dropped")
+    axes[2].bar(
+        labels, ordered["bus_dropped_final"].fillna(0), color="steelblue", label="Bus dropped"
+    )
     axes[2].bar(
         labels,
         ordered["bus_reliable_blocked_final"].fillna(0),
@@ -1140,5 +1170,9 @@ def _normalize_measurements(frame: pd.DataFrame) -> pd.DataFrame:
     for column in ("timestamp", "dt", "value_index", "value", "value_x", "value_y", "rtt_ms"):
         if column in normalized.columns:
             normalized[column] = pd.to_numeric(normalized[column], errors="coerce")
-    normalized["timestamp_dt"] = pd.to_datetime(normalized["timestamp"], unit="s", utc=True, errors="coerce")
-    return normalized.sort_values(["timestamp_dt", "signal_id", "value_index"]).reset_index(drop=True)
+    normalized["timestamp_dt"] = pd.to_datetime(
+        normalized["timestamp"], unit="s", utc=True, errors="coerce"
+    )
+    return normalized.sort_values(["timestamp_dt", "signal_id", "value_index"]).reset_index(
+        drop=True
+    )

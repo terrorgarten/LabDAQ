@@ -12,18 +12,6 @@ import numpy as np
 
 from src.core.models import ReadMode, SampleBatch
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
-
-try:
-    import pyqtgraph as pg
-    from PyQt5 import QtCore, QtWidgets
-except ImportError as exc:  # pragma: no cover - optional dependency
-    raise RuntimeError("PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui]).") from exc
-
-logger = logging.getLogger(__name__)
-
-SnapshotPayload = Mapping[str, Any]
-
-from src.core.sinks.ui.debug_window import DebugMonitorWindow
 from src.core.sinks.ui.plot_autocenter import PlotAutoCenterController
 from src.core.sinks.ui.plot_style import (
     LIVE_CURVE_PALETTE,
@@ -31,6 +19,18 @@ from src.core.sinks.ui.plot_style import (
     configure_pyqtgraph_defaults,
     style_plot_widget,
 )
+
+try:
+    import pyqtgraph as pg
+    from PyQt5 import QtCore, QtWidgets
+except ImportError as exc:  # pragma: no cover - optional dependency
+    raise RuntimeError(
+        "PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui])."
+    ) from exc
+
+logger = logging.getLogger(__name__)
+
+SnapshotPayload = Mapping[str, Any]
 
 
 @dataclass
@@ -43,6 +43,7 @@ class CurveDescriptor:
 @dataclass
 class ConstantLine:
     """Descriptor for a constant horizontal line on a plot."""
+
     value: float
     label: str | None = None
     color: str | None = None
@@ -75,6 +76,7 @@ class TimeAxisItem(pg.AxisItem):
     def tickStrings(self, values, scale, spacing):
         """Override to format seconds as wall-clock time strings."""
         import time
+
         strings = []
         for v in values:
             if self._t0 is None:
@@ -132,11 +134,19 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._widgets: Dict[str, pg.PlotWidget] = {}
         self._value_labels: Dict[str, pg.LabelItem] = {}
         self._time_axes: Dict[str, TimeAxisItem] = {}  # Store time axis refs
-        self._crosshairs: Dict[str, Dict[str, Any]] = {}  # plot_id -> {v: line, h: {signal_id: line}}
-        self._markers: Dict[str, Dict[str, pg.ScatterPlotItem]] = {}  # plot_id -> {signal_id: scatter_item}
+        self._crosshairs: Dict[
+            str, Dict[str, Any]
+        ] = {}  # plot_id -> {v: line, h: {signal_id: line}}
+        self._markers: Dict[
+            str, Dict[str, pg.ScatterPlotItem]
+        ] = {}  # plot_id -> {signal_id: scatter_item}
         self._plot_auto_center_controls: Dict[str, PlotAutoCenterController] = {}
-        self._curve_visibility: Dict[str, bool] = {}  # signal_id -> is_visible (tracked via legend clicks)
-        self._constant_line_items: Dict[str, list[pg.InfiniteLine]] = {}  # plot_id -> list of constant lines
+        self._curve_visibility: Dict[
+            str, bool
+        ] = {}  # signal_id -> is_visible (tracked via legend clicks)
+        self._constant_line_items: Dict[
+            str, list[pg.InfiniteLine]
+        ] = {}  # plot_id -> list of constant lines
         self._data_queue: Any = None
         self._stop_event = stop_event
         self._t0: float | None = None  # Reference time for relative timestamps
@@ -163,7 +173,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._timer.start()
         self._latest_payload: SnapshotPayload | None = None
         self._last_versions: Dict[str, int] = {}
-        signal_ids = sorted({curve.signal_id for plot in self._plots_config for curve in plot.curves})
+        signal_ids = sorted(
+            {curve.signal_id for plot in self._plots_config for curve in plot.curves}
+        )
         self._local_aggregator = DataAggregator(
             signal_ids=signal_ids,
             window_seconds=float(window_seconds),
@@ -178,7 +190,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         try:
             self._snapshot_directory.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
-            logger.warning("Failed to create snapshot directory '%s': %s", self._snapshot_directory, exc)
+            logger.warning(
+                "Failed to create snapshot directory '%s': %s", self._snapshot_directory, exc
+            )
 
     def bind_snapshot_queue(self, data_queue: Any) -> None:
         self._data_queue = data_queue
@@ -360,13 +374,14 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
         lines = self._crosshairs.get(plot_id, {})
         if isinstance(lines, dict):
-            if lines.get('v'): lines['v'].setVisible(False)
+            if lines.get("v"):
+                lines["v"].setVisible(False)
             # Hide all horizontal lines
-            h_lines = lines.get('h', {})
+            h_lines = lines.get("h", {})
             if isinstance(h_lines, dict):
                 for h_line in h_lines.values():
                     h_line.setVisible(False)
-            elif hasattr(h_lines, 'setVisible'):
+            elif hasattr(h_lines, "setVisible"):
                 h_lines.setVisible(False)
 
         markers = self._markers.get(plot_id, {})
@@ -395,7 +410,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
             # Find the nearest data point across all curves
             best_x = x_val
-            min_dist = float('inf')
+            min_dist = float("inf")
 
             plot_cfg = next((p for p in self._plots_config if p.id == plot_id), None)
             if plot_cfg and self._latest_payload:
@@ -406,11 +421,13 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                         continue
 
                     data = self._latest_payload.get(curve_desc.signal_id)
-                    if not data: continue
+                    if not data:
+                        continue
                     timestamps, values = self._extract_signal_data(data)
                     ts_array = np.asarray(timestamps, dtype=float)
                     val_array = np.asarray(values, dtype=float)
-                    if ts_array.size == 0: continue
+                    if ts_array.size == 0:
+                        continue
 
                     # Skip scatter plots for snapping logic
                     if val_array.ndim == 2 and val_array.shape[1] >= 3:
@@ -424,7 +441,10 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                     # Find nearest index
                     idx = np.searchsorted(relative_time, x_val)
-                    if idx > 0 and (idx == len(relative_time) or abs(x_val - relative_time[idx-1]) < abs(x_val - relative_time[idx])):
+                    if idx > 0 and (
+                        idx == len(relative_time)
+                        or abs(x_val - relative_time[idx - 1]) < abs(x_val - relative_time[idx])
+                    ):
                         idx -= 1
 
                     if idx < len(relative_time):
@@ -435,7 +455,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                 # Second pass: update markers and horizontal lines - only for VISIBLE curves
                 markers = self._markers.get(plot_id, {})
-                h_lines = self._crosshairs.get(plot_id, {}).get('h', {})
+                h_lines = self._crosshairs.get(plot_id, {}).get("h", {})
 
                 for curve_desc in plot_cfg.curves:
                     marker = markers.get(curve_desc.signal_id)
@@ -449,12 +469,14 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                             h_line.setVisible(False)
                         continue
 
-                    if not marker: continue
+                    if not marker:
+                        continue
 
                     data = self._latest_payload.get(curve_desc.signal_id)
                     if not data:
                         marker.setVisible(False)
-                        if h_line: h_line.setVisible(False)
+                        if h_line:
+                            h_line.setVisible(False)
                         continue
 
                     timestamps, values = self._extract_signal_data(data)
@@ -464,7 +486,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     # Skip scatter plots
                     if val_array.ndim == 2 and val_array.shape[1] >= 3:
                         marker.setVisible(False)
-                        if h_line: h_line.setVisible(False)
+                        if h_line:
+                            h_line.setVisible(False)
                         continue
 
                     if self._t0 is not None:
@@ -474,7 +497,10 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                     # Find value at best_x
                     idx = np.searchsorted(relative_time, best_x)
-                    if idx > 0 and (idx == len(relative_time) or abs(best_x - relative_time[idx-1]) < abs(best_x - relative_time[idx])):
+                    if idx > 0 and (
+                        idx == len(relative_time)
+                        or abs(best_x - relative_time[idx - 1]) < abs(best_x - relative_time[idx])
+                    ):
                         idx -= 1
 
                     if idx < len(relative_time):
@@ -489,14 +515,15 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                             h_line.setVisible(True)
                     else:
                         marker.setVisible(False)
-                        if h_line: h_line.setVisible(False)
+                        if h_line:
+                            h_line.setVisible(False)
 
             # Show vertical crosshair
             lines = self._crosshairs.get(plot_id, {})
             if isinstance(lines, dict):
-                if lines.get('v'):
-                    lines['v'].setPos(best_x)
-                    lines['v'].setVisible(True)
+                if lines.get("v"):
+                    lines["v"].setPos(best_x)
+                    lines["v"].setVisible(True)
 
             # Update label with hovered values
             self._update_plot_label(plot_id, hover_x=best_x)
@@ -567,7 +594,10 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     idx = np.searchsorted(relative_time, hover_x)
 
                     # Check if prev or next is closer
-                    if idx > 0 and (idx == len(relative_time) or abs(hover_x - relative_time[idx-1]) < abs(hover_x - relative_time[idx])):
+                    if idx > 0 and (
+                        idx == len(relative_time)
+                        or abs(hover_x - relative_time[idx - 1]) < abs(hover_x - relative_time[idx])
+                    ):
                         idx -= 1
 
                     if idx < len(val_array):
@@ -613,14 +643,14 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         row = col = 0
         for idx, plot in enumerate(self._plots_config):
             # Create plot with time axis by default
-            time_axis = TimeAxisItem(orientation='bottom')
+            time_axis = TimeAxisItem(orientation="bottom")
 
             # Use custom HoverablePlotWidget to detect mouse leave events
             widget = HoverablePlotWidget(
                 plot_id=plot.id,
                 on_leave_callback=self._on_mouse_leave,
-                title=plot.title or f"Plot {idx+1}",
-                axisItems={'bottom': time_axis}
+                title=plot.title or f"Plot {idx + 1}",
+                axisItems={"bottom": time_axis},
             )
             widget.setMenuEnabled(False)
             style_plot_widget(
@@ -655,7 +685,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             if plot.constant_lines:
                 logger.info(f"Adding {len(plot.constant_lines)} constant line(s) to plot {plot.id}")
                 for const_line in plot.constant_lines:
-                    logger.info(f"  Constant line: value={const_line.value}, label={const_line.label}, color={const_line.color}, style={const_line.style}")
+                    logger.info(
+                        f"  Constant line: value={const_line.value}, label={const_line.label}, color={const_line.color}, style={const_line.style}"
+                    )
 
                     # Determine line style
                     if const_line.style == "dash":
@@ -676,7 +708,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                         movable=False,
                         pen=pen,
                         label=const_line.label or f"Threshold: {const_line.value}",
-                        labelOpts={'position': 0.95, 'color': line_color}
+                        labelOpts={"position": 0.95, "color": line_color},
                     )
                     widget.addItem(const_line_item)
                     self._constant_line_items[plot.id].append(const_line_item)
@@ -691,7 +723,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 logger.info(f"No constant lines for plot {plot.id}")
 
             # Add value label using LabelItem which has fixed positioning
-            value_label = pg.LabelItem(text="", color=PLOT_THEME["text"], size="10pt", parent=widget.getPlotItem())
+            value_label = pg.LabelItem(
+                text="", color=PLOT_THEME["text"], size="10pt", parent=widget.getPlotItem()
+            )
             # Position in top-right corner (justifyContent and anchors handled by LabelItem)
             value_label.anchor(itemPos=(1, 0), parentPos=(1, 0), offset=(-10, 10))
             self._value_labels[plot.id] = value_label
@@ -715,28 +749,34 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             widget.addItem(v_line)
 
             # Initialize crosshair structure
-            self._crosshairs[plot.id] = {'v': v_line, 'h': {}}
+            self._crosshairs[plot.id] = {"v": v_line, "h": {}}
 
             # Connect mouse move event for crosshair
             # Use a closure to capture plot_id
             def make_mouse_move_handler(pid):
                 def handler(evt):
                     self._on_mouse_move(pid, evt)
+
                 return handler
 
             # We need to keep a reference to the proxy to prevent garbage collection
-            if not hasattr(self, '_proxies'):
+            if not hasattr(self, "_proxies"):
                 self._proxies = []
-            proxy_move = pg.SignalProxy(widget.scene().sigMouseMoved, rateLimit=60, slot=make_mouse_move_handler(plot.id))
+            proxy_move = pg.SignalProxy(
+                widget.scene().sigMouseMoved, rateLimit=60, slot=make_mouse_move_handler(plot.id)
+            )
             self._proxies.append(proxy_move)
 
             # Connect mouse click event to clear crosshair
             def make_click_handler(pid):
                 def handler(evt):
                     self._on_mouse_click(pid, evt)
+
                 return handler
 
-            proxy_click = pg.SignalProxy(widget.scene().sigMouseClicked, slot=make_click_handler(plot.id))
+            proxy_click = pg.SignalProxy(
+                widget.scene().sigMouseClicked, slot=make_click_handler(plot.id)
+            )
             self._proxies.append(proxy_click)
 
             self._markers[plot.id] = {}
@@ -769,8 +809,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     size=10,
                     pen=pg.mkPen(PLOT_THEME["text"], width=1),
                     brush=pg.mkBrush(color),
-                    symbol='o',
-                    pxMode=True
+                    symbol="o",
+                    pxMode=True,
                 )
                 marker.setVisible(False)
                 widget.addItem(marker)
@@ -782,7 +822,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 h_line = pg.InfiniteLine(angle=0, movable=False, pen=h_pen)
                 h_line.setVisible(False)
                 widget.addItem(h_line)
-                self._crosshairs[plot.id]['h'][curve_desc.signal_id] = h_line
+                self._crosshairs[plot.id]["h"][curve_desc.signal_id] = h_line
 
             # Connect legend item clicks to track visibility
             if legend:
@@ -799,7 +839,6 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
 
     def _on_tick(self) -> None:
-
         if self._stop_event and self._stop_event.is_set():
             QtWidgets.QApplication.instance().quit()
             return
@@ -922,8 +961,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     # Use PyQtGraph's built-in downsampling
                     step = max(1, int(len(relative_time) / max_render_points))
                     downsample_args = {
-                        'downsample': step,
-                        'downsampleMethod': 'peak'  # Preserves envelope
+                        "downsample": step,
+                        "downsampleMethod": "peak",  # Preserves envelope
                     }
                 else:
                     downsample_args = {}
@@ -938,9 +977,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             is_hovering = False
             lines = self._crosshairs.get(plot.id)
             if isinstance(lines, dict):
-                if lines.get('v') and lines['v'].isVisible():
+                if lines.get("v") and lines["v"].isVisible():
                     is_hovering = True
-            elif lines and hasattr(lines, 'isVisible') and lines.isVisible():
+            elif lines and hasattr(lines, "isVisible") and lines.isVisible():
                 # Backward compatibility or if lines is just the object
                 is_hovering = True
 

@@ -23,7 +23,7 @@ from src.drivers.session.base import InstrumentSession
 class DemoComplexDriver(BaseReadDevice):
     """
     A demonstration driver that fully utilizes the Schema capabilities.
-    
+
     Features:
     - Global "Simulation Performance" setting.
     - Per-channel "Waveform Type" with dependencies.
@@ -36,10 +36,7 @@ class DemoComplexDriver(BaseReadDevice):
         self._channels: Dict[str, ReadSettings] = {}
 
         # Default global settings
-        self.device_settings = {
-            "performance_mode": "Normal",
-            "simulate_hardware_latency": False
-        }
+        self.device_settings = {"performance_mode": "Normal", "simulate_hardware_latency": False}
 
     # -------------------------------------------------------------------------
     # Schema Definition
@@ -55,9 +52,9 @@ class DemoComplexDriver(BaseReadDevice):
             options=[
                 ParameterOption(label="High Res (Slow)", value="High"),
                 ParameterOption(label="Normal", value="Normal"),
-                ParameterOption(label="Low Res (Fast)", value="Low")
+                ParameterOption(label="Low Res (Fast)", value="Low"),
             ],
-            description="Controls the simulated sampling fidelity."
+            description="Controls the simulated sampling fidelity.",
         )
 
         latency_param = DriverParameter(
@@ -65,12 +62,10 @@ class DemoComplexDriver(BaseReadDevice):
             label="Simulate Hardware Latency",
             type="bool",
             default=False,
-            description="If enabled, reads will artificial sleep to mimic slow bus."
+            description="If enabled, reads will artificial sleep to mimic slow bus.",
         )
 
-        return DeviceGlobalConfigDefinition(
-            parameters=[perf_param, latency_param]
-        )
+        return DeviceGlobalConfigDefinition(parameters=[perf_param, latency_param])
 
     @classmethod
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
@@ -84,8 +79,8 @@ class DemoComplexDriver(BaseReadDevice):
                 ParameterOption(label="Sine Wave", value="Sine"),
                 ParameterOption(label="Square Wave", value="Square"),
                 ParameterOption(label="Sawtooth", value="Sawtooth"),
-                ParameterOption(label="Constant DC", value="DC")
-            ]
+                ParameterOption(label="Constant DC", value="DC"),
+            ],
         )
 
         # 2. Frequency (Visible if not DC)
@@ -98,7 +93,7 @@ class DemoComplexDriver(BaseReadDevice):
             max=1000.0,
             step=0.1,
             # Simple visibility logic: Hide if waveform is DC
-            visible_if={"waveform": ["Sine", "Square", "Sawtooth"]}
+            visible_if={"waveform": ["Sine", "Square", "Sawtooth"]},
         )
 
         # 3. Amplitude (Visible if not DC)
@@ -109,25 +104,17 @@ class DemoComplexDriver(BaseReadDevice):
             default=5.0,
             min=0.0,
             max=20.0,
-            visible_if={"waveform": ["Sine", "Square", "Sawtooth"]}
+            visible_if={"waveform": ["Sine", "Square", "Sawtooth"]},
         )
 
         # 4. DC Offset
         offset_param = DriverParameter(
-            name="offset",
-            label="DC Offset (V)",
-            type="float",
-            default=0.0,
-            min=-10.0,
-            max=10.0
+            name="offset", label="DC Offset (V)", type="float", default=0.0, min=-10.0, max=10.0
         )
 
         # 5. Noise Toggle
         noise_param = DriverParameter(
-            name="add_noise",
-            label="Add Random Noise",
-            type="bool",
-            default=False
+            name="add_noise", label="Add Random Noise", type="bool", default=False
         )
 
         # 6. Noise Level (Visible if noise is on)
@@ -138,7 +125,7 @@ class DemoComplexDriver(BaseReadDevice):
             default=0.1,
             min=0.001,
             max=2.0,
-            visible_if={"add_noise": True}
+            visible_if={"add_noise": True},
         )
 
         return DeviceSignalConfigDefinition(
@@ -149,8 +136,8 @@ class DemoComplexDriver(BaseReadDevice):
                 amp_param,
                 offset_param,
                 noise_param,
-                noise_lvl_param
-            ]
+                noise_lvl_param,
+            ],
         )
 
     # -------------------------------------------------------------------------
@@ -206,7 +193,7 @@ class DemoComplexDriver(BaseReadDevice):
                 values=np.array([val], dtype=float),
                 mode=ReadMode.SINGLE,
                 meta={"simulated": True},
-                rtt_ms=0.0
+                rtt_ms=0.0,
             )
             results[ch] = chunk
         return results
@@ -224,17 +211,19 @@ class DemoComplexDriver(BaseReadDevice):
             val = amp * math.sin(2 * math.pi * freq * t_rel)
         elif wf == "Square":
             phase = (t_rel * freq) % 1.0
-            if phase < 0: phase += 1.0
+            if phase < 0:
+                phase += 1.0
             val = amp if phase < 0.5 else -amp
         elif wf == "Sawtooth":
             phase = (t_rel * freq) % 1.0
-            if phase < 0: phase += 1.0
+            if phase < 0:
+                phase += 1.0
             val = 2 * amp * (phase - 0.5)
 
         val += offset
 
         if opts.get("add_noise", False):
             noise_lvl = float(opts.get("noise_level", 0.1))
-            val += random.uniform(-noise_lvl/2, noise_lvl/2)
+            val += random.uniform(-noise_lvl / 2, noise_lvl / 2)
 
         return val

@@ -7,7 +7,11 @@ from typing import Any, Iterable
 
 import pyvisa
 
-from src.core.acquisition.discovery import DeviceDiscoveryError, build_channel_settings, discover_devices
+from src.core.acquisition.discovery import (
+    DeviceDiscoveryError,
+    build_channel_settings,
+    discover_devices,
+)
 from src.core.config.loader import load_system_config
 from src.core.config.models import SystemConfig
 from src.drivers.base import BaseReadDevice
@@ -258,7 +262,9 @@ def run_startup_preflight(config_path: str | Path) -> StartupPreflightResult:
             try:
                 resource_manager.close()
             except Exception:
-                logger.debug("Startup preflight: failed closing VISA resource manager", exc_info=True)
+                logger.debug(
+                    "Startup preflight: failed closing VISA resource manager", exc_info=True
+                )
 
     if issues:
         return StartupPreflightResult.fail_result(issues)

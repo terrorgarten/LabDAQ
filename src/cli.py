@@ -1,4 +1,5 @@
 """Command-line interface for LabDAQ."""
+
 from __future__ import annotations
 
 import argparse
@@ -273,6 +274,7 @@ def main() -> None:
     elif args.command == "gui":
         try:
             from src.ui.main_window import main as gui_main
+
             gui_main()
         except ImportError as exc:
             logger.error("Failed to launch GUI. Ensure 'ui' dependencies are installed: %s", exc)

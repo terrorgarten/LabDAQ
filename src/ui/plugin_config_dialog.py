@@ -3,31 +3,16 @@
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any, Dict, List, Optional
 
-import numpy as np
-import pyvisa
-from PyQt5 import QtCore, QtGui, QtWidgets
-from src.core.models import ReadMode, ReadSettings
-from src.drivers.registry import (
-    discover_driver_cls,
-    get_driver_class,
-    get_driver_name,
-    list_registered_drivers,
-)
-from src.drivers.session.visa_session import VisaSession
+from PyQt5 import QtCore, QtWidgets
 from src.plugins.registry import get_plugin_class, list_registered_plugins
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     FormattedSpinBox,
-    create_help_label,
-    format_number_with_spaces,
-    setup_table_shortcuts,
 )
-from src.ui.theme import configure_table_modern
 
 logger = logging.getLogger(__name__)
+
 
 class PluginConfigDialog(QtWidgets.QDialog):
     def __init__(self, parent=None, plugin_data=None, available_signals=None):
@@ -129,7 +114,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
             group = QtWidgets.QGroupBox("Inputs")
             layout = QtWidgets.QFormLayout(group)
             for i, inp in enumerate(inputs):
-                label = inp.get("label", f"Input {i+1}")
+                label = inp.get("label", f"Input {i + 1}")
                 combo = QtWidgets.QComboBox()
                 combo.addItems(sorted(self.available_signals))
                 layout.addRow(label + ":", combo)
@@ -142,7 +127,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
             group = QtWidgets.QGroupBox("Outputs")
             layout = QtWidgets.QFormLayout(group)
             for i, out in enumerate(outputs):
-                label = out.get("label", f"Output {i+1}")
+                label = out.get("label", f"Output {i + 1}")
                 edit = QtWidgets.QLineEdit()
                 edit.setPlaceholderText("New Signal ID")
                 layout.addRow(label + ":", edit)
@@ -174,7 +159,9 @@ class PluginConfigDialog(QtWidgets.QDialog):
                         widget.setValue(int(default))
                 elif ptype == "bool":
                     widget = QtWidgets.QCheckBox()
-                    widget.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
+                    widget.setStyleSheet(
+                        "QCheckBox { background: transparent; }"
+                    )  # Fix dark background
                     if default is not None:
                         widget.setChecked(bool(default))
                 elif ptype == "choice":
@@ -184,14 +171,14 @@ class PluginConfigDialog(QtWidgets.QDialog):
                     for choice in sorted(
                         choices,
                         key=lambda item: str(
-                            item.get("label", item.get("value"))
-                            if isinstance(item, dict)
-                            else item
+                            item.get("label", item.get("value")) if isinstance(item, dict) else item
                         ).casefold(),
                     ):
                         if isinstance(choice, dict):
                             # choice = {"value": ..., "label": ...}
-                            widget.addItem(str(choice.get("label", choice.get("value"))), choice.get("value"))
+                            widget.addItem(
+                                str(choice.get("label", choice.get("value"))), choice.get("value")
+                            )
                         else:
                             # Simple value
                             widget.addItem(str(choice), choice)
@@ -231,9 +218,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
             return
 
         reserved_ids = {
-            str(sig_id).strip()
-            for sig_id in self.available_signals
-            if str(sig_id).strip()
+            str(sig_id).strip() for sig_id in self.available_signals if str(sig_id).strip()
         }
         reserved_ids -= self._existing_output_ids
         collisions = [out_id for out_id in outputs if out_id in reserved_ids]
@@ -300,7 +285,5 @@ class PluginConfigDialog(QtWidgets.QDialog):
             "type": self.type_combo.currentText(),
             "inputs": inputs,
             "outputs": outputs,
-            "params": params
+            "params": params,
         }
-
-

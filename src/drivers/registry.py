@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 
 def register_driver(
-    hint: Optional[Union[str, Type[BaseReadDevice]]] = None
+    hint: Optional[Union[str, Type[BaseReadDevice]]] = None,
 ) -> Union[Type[BaseReadDevice], Callable[[Type[BaseReadDevice]], Type[BaseReadDevice]]]:
     """Decorator to register a driver class in the global registry.
 
@@ -28,6 +28,7 @@ def register_driver(
         class MyDriver(BaseReadDevice):
             ...
     """
+
     def decorator(cls: Type[BaseReadDevice]) -> Type[BaseReadDevice]:
         if cls not in _DRIVER_REGISTRY:
             _DRIVER_REGISTRY.append(cls)
@@ -72,8 +73,8 @@ def get_driver_name(cls: Type[BaseReadDevice]) -> Optional[str]:
 
 
 def discover_driver_cls(
-        session: InstrumentSession,
-        driver_hint: Optional[str] = None,
+    session: InstrumentSession,
+    driver_hint: Optional[str] = None,
 ) -> Optional[Type[BaseReadDevice]]:
     """
     Discover a driver class for a given session.
@@ -93,14 +94,15 @@ def discover_driver_cls(
                 if exact_match.detect(session):
                     return exact_match
             except Exception as exc:
-                logger.debug("Driver detect failed for hinted driver %s: %s", exact_match.__name__, exc)
+                logger.debug(
+                    "Driver detect failed for hinted driver %s: %s", exact_match.__name__, exc
+                )
 
     candidates = iter_registered_drivers()
     if driver_hint:
         hint = driver_hint.lower()
         preferred = [
-            d for d in candidates
-            if hint in d.__name__.lower() or hint in d.__module__.lower()
+            d for d in candidates if hint in d.__name__.lower() or hint in d.__module__.lower()
         ]
         others = [d for d in candidates if d not in preferred]
         ordered = preferred + others
@@ -119,9 +121,9 @@ def discover_driver_cls(
 
 
 def create_driver_for_session(
-        device_id: str,
-        session: InstrumentSession,
-        driver_hint: Optional[str] = None,
+    device_id: str,
+    session: InstrumentSession,
+    driver_hint: Optional[str] = None,
 ) -> Optional[BaseReadDevice]:
     """
     Convenience: discover a driver class for this session and instantiate it.

@@ -22,12 +22,8 @@ class Pt100CurrentPlugin(BaseSignalPlugin):
     def describe(cls) -> Dict[str, Any]:
         return {
             "description": "Convert PT100 voltage readout to current using I = V / R.",
-            "inputs": [
-                {"label": "PT100 Voltage", "type": "signal"}
-            ],
-            "outputs": [
-                {"label": "PT100 Current", "type": "signal"}
-            ],
+            "inputs": [{"label": "PT100 Voltage", "type": "signal"}],
+            "outputs": [{"label": "PT100 Current", "type": "signal"}],
             "params": [
                 {
                     "name": "resistance_ohms",
@@ -75,4 +71,3 @@ class Pt100CurrentPlugin(BaseSignalPlugin):
             },
         )
         return [output_chunk]
-

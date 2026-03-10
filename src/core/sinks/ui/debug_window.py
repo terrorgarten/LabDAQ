@@ -12,27 +12,31 @@ try:
     import pyqtgraph as pg
     from PyQt5 import QtCore, QtGui, QtWidgets
 except ImportError as exc:  # pragma: no cover - optional dependency
-    raise RuntimeError("PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui]).") from exc
+    raise RuntimeError(
+        "PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui])."
+    ) from exc
 
 try:
     import psutil
 except Exception:  # pragma: no cover - optional dependency
     psutil = None  # type: ignore[assignment]
 
+from src.core.sinks.ui.plot_autocenter import PlotAutoCenterController
 from src.core.sinks.ui.plot_style import (
     DEBUG_SERIES_COLORS,
     PLOT_THEME,
     configure_pyqtgraph_defaults,
     style_plot_widget,
 )
-from src.core.sinks.ui.plot_autocenter import PlotAutoCenterController
 
 logger = logging.getLogger(__name__)
+
 
 def _truncate_text(value: str, limit: int) -> str:
     if len(value) <= limit:
         return value
     return value[: max(0, limit - 3)] + "..."
+
 
 class DebugMonitorWindow(QtWidgets.QMainWindow):
     """Secondary window showing runtime health/diagnostics for long runs."""
@@ -232,7 +236,9 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             val = QtWidgets.QLabel("--")
             val.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
             val.setMinimumWidth(130)
-            val.setStyleSheet(f"font-family: Consolas, monospace; min-width: 130px; color: {PLOT_THEME['text']};")
+            val.setStyleSheet(
+                f"font-family: Consolas, monospace; min-width: 130px; color: {PLOT_THEME['text']};"
+            )
             self._metric_labels[key] = val
             grid.addWidget(lbl, idx, 0)
             grid.addWidget(val, idx, 1)
@@ -286,10 +292,14 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             pen=pg.mkPen(DEBUG_SERIES_COLORS["lag"], width=2.0), name="Source Age"
         )
         self._lag_warn_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine),
         )
         self._lag_critical_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["critical"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["critical"], width=1, style=QtCore.Qt.DashLine),
         )
         self._plot_lag.addItem(self._lag_warn_line)
         self._plot_lag.addItem(self._lag_critical_line)
@@ -299,10 +309,14 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             pen=pg.mkPen(DEBUG_SERIES_COLORS["sample_age"], width=2.0), name="Input Idle"
         )
         self._sample_age_warn_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine),
         )
         self._sample_age_critical_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["critical"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["critical"], width=1, style=QtCore.Qt.DashLine),
         )
         self._plot_sample_age.addItem(self._sample_age_warn_line)
         self._plot_sample_age.addItem(self._sample_age_critical_line)
@@ -312,18 +326,26 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             pen=pg.mkPen(DEBUG_SERIES_COLORS["transport_idle"], width=2.0), name="Transport Idle"
         )
         self._transport_warn_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine),
         )
         self._transport_critical_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["critical"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["critical"], width=1, style=QtCore.Qt.DashLine),
         )
         self._plot_transport_idle.addItem(self._transport_warn_line)
         self._plot_transport_idle.addItem(self._transport_critical_line)
 
         self._plot_queue = self._create_metric_plot("Queue Utilization", "Percent")
-        self._curve_queue = self._plot_queue.plot(pen=pg.mkPen(DEBUG_SERIES_COLORS["queue"], width=2.0), name="Queue (%)")
+        self._curve_queue = self._plot_queue.plot(
+            pen=pg.mkPen(DEBUG_SERIES_COLORS["queue"], width=2.0), name="Queue (%)"
+        )
         self._queue_warn_line = pg.InfiniteLine(
-            angle=0, movable=False, pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine)
+            angle=0,
+            movable=False,
+            pen=pg.mkPen(PLOT_THEME["warn"], width=1, style=QtCore.Qt.DashLine),
         )
         self._plot_queue.addItem(self._queue_warn_line)
         self._plot_queue.getPlotItem().getViewBox().setLimits(yMin=0.0)
@@ -438,9 +460,13 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         if not label:
             return
         if severity == "critical":
-            label.setStyleSheet(f"font-family: Consolas, monospace; color: {PLOT_THEME['critical']}; font-weight: 700;")
+            label.setStyleSheet(
+                f"font-family: Consolas, monospace; color: {PLOT_THEME['critical']}; font-weight: 700;"
+            )
         elif severity == "warn":
-            label.setStyleSheet(f"font-family: Consolas, monospace; color: {PLOT_THEME['warn']}; font-weight: 700;")
+            label.setStyleSheet(
+                f"font-family: Consolas, monospace; color: {PLOT_THEME['warn']}; font-weight: 700;"
+            )
         else:
             label.setStyleSheet(f"font-family: Consolas, monospace; color: {PLOT_THEME['text']};")
 
@@ -455,15 +481,23 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         transport_dropped = int(metrics.get("transport_dropped_updates", 0))
         inc = int(metrics.get("incremental_updates", 0))
         full = int(metrics.get("full_updates", 0))
-        source_age = float(metrics.get("source_age_s", metrics.get("sample_age_s", metrics.get("lag_s", 0.0))))
+        source_age = float(
+            metrics.get("source_age_s", metrics.get("sample_age_s", metrics.get("lag_s", 0.0)))
+        )
         input_idle = float(metrics.get("input_idle_s", source_age))
         transport_idle = float(metrics.get("transport_idle_s", 0.0))
         queue_size = int(metrics.get("queue_size", 0))
         queue_max = max(1, int(metrics.get("queue_max", 1)))
-        queue_percent = float(metrics.get("queue_fill_pct", (queue_size / queue_max) * 100.0 if queue_max > 0 else 0.0))
+        queue_percent = float(
+            metrics.get(
+                "queue_fill_pct", (queue_size / queue_max) * 100.0 if queue_max > 0 else 0.0
+            )
+        )
         pending_batches = int(metrics.get("pending_batches", 0))
         pending_limit = max(1, int(metrics.get("pending_batch_limit", 1) or 1))
-        pending_fill_percent = (pending_batches / pending_limit) * 100.0 if pending_limit > 0 else 0.0
+        pending_fill_percent = (
+            (pending_batches / pending_limit) * 100.0 if pending_limit > 0 else 0.0
+        )
         bytes_sent = int(metrics.get("bytes_sent", 0))
         uptime = float(metrics.get("uptime_s", 0.0))
 
@@ -499,8 +533,12 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._metric_labels["update_rate"].setText(f"{update_rate:.2f}")
         self._metric_labels["ratio"].setText(ratio)
         self._metric_labels["ipc_kb_s"].setText(f"{ipc_kb_s:.2f}")
-        self._metric_labels["backend_cpu"].setText("--" if backend_cpu is None else f"{float(backend_cpu):.1f}")
-        self._metric_labels["backend_mem"].setText("--" if backend_mem is None else f"{float(backend_mem):.1f}")
+        self._metric_labels["backend_cpu"].setText(
+            "--" if backend_cpu is None else f"{float(backend_cpu):.1f}"
+        )
+        self._metric_labels["backend_mem"].setText(
+            "--" if backend_mem is None else f"{float(backend_mem):.1f}"
+        )
         self._metric_labels["ui_cpu"].setText("--" if ui_cpu is None else f"{ui_cpu:.1f}")
         self._metric_labels["ui_mem"].setText("--" if ui_mem is None else f"{ui_mem:.1f}")
 
@@ -561,13 +599,31 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             if source_age >= lag_critical_s and input_idle >= lag_warn_s
             else ("warn" if source_age >= lag_warn_s and input_idle >= lag_warn_s else "ok")
         )
-        input_severity = "critical" if input_idle >= lag_critical_s else ("warn" if input_idle >= lag_warn_s else "ok")
-        idle_severity = "critical" if transport_idle >= lag_critical_s else ("warn" if transport_idle >= lag_warn_s else "ok")
+        input_severity = (
+            "critical"
+            if input_idle >= lag_critical_s
+            else ("warn" if input_idle >= lag_warn_s else "ok")
+        )
+        idle_severity = (
+            "critical"
+            if transport_idle >= lag_critical_s
+            else ("warn" if transport_idle >= lag_warn_s else "ok")
+        )
         self._set_metric_severity("source_age_s", source_severity)
         self._set_metric_severity("input_idle_s", input_severity)
         self._set_metric_severity("transport_idle_s", idle_severity)
-        self._set_metric_severity("queue", "critical" if queue_percent >= 100.0 else ("warn" if queue_percent >= queue_warn_percent else "ok"))
-        self._set_metric_severity("pending", "critical" if pending_fill_percent >= 100.0 else ("warn" if pending_fill_percent >= 80.0 else "ok"))
+        self._set_metric_severity(
+            "queue",
+            "critical"
+            if queue_percent >= 100.0
+            else ("warn" if queue_percent >= queue_warn_percent else "ok"),
+        )
+        self._set_metric_severity(
+            "pending",
+            "critical"
+            if pending_fill_percent >= 100.0
+            else ("warn" if pending_fill_percent >= 80.0 else "ok"),
+        )
         if dropped_warn == 0:
             dropped_sev = "warn" if dropped > 0 else "ok"
         else:
@@ -607,8 +663,12 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         total = int(summary.get("devices_total", metrics.get("devices_total", 0)) or 0)
         healthy = int(summary.get("devices_healthy", metrics.get("devices_healthy", 0)) or 0)
         degraded = int(summary.get("devices_degraded", metrics.get("devices_degraded", 0)) or 0)
-        restarting = int(summary.get("devices_restarting", metrics.get("devices_restarting", 0)) or 0)
-        unavailable = int(summary.get("devices_unavailable", metrics.get("devices_unavailable", 0)) or 0)
+        restarting = int(
+            summary.get("devices_restarting", metrics.get("devices_restarting", 0)) or 0
+        )
+        unavailable = int(
+            summary.get("devices_unavailable", metrics.get("devices_unavailable", 0)) or 0
+        )
         self._device_summary_label.setText(
             "Devices H/D/R/U: "
             f"<span style='color:{PLOT_THEME['ok']}; font-weight:700;'>{healthy}</span>/"
@@ -671,5 +731,3 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._curve_ui_cpu.setData(x, np.asarray(self._history_ui_cpu, dtype=float))
         self._curve_backend_mem.setData(x, np.asarray(self._history_backend_mem, dtype=float))
         self._curve_ui_mem.setData(x, np.asarray(self._history_ui_mem, dtype=float))
-
-

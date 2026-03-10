@@ -24,12 +24,8 @@ class ScalePlugin(BaseSignalPlugin):
     def describe(cls) -> Dict[str, Any]:
         return {
             "description": "Scale a signal with output = input * scale + offset.",
-            "inputs": [
-                {"label": "Input Signal", "type": "signal"}
-            ],
-            "outputs": [
-                {"label": "Scaled Output", "type": "signal"}
-            ],
+            "inputs": [{"label": "Input Signal", "type": "signal"}],
+            "outputs": [{"label": "Scaled Output", "type": "signal"}],
             "params": [
                 {"name": "scale", "type": "float", "default": 1.0, "label": "Scale"},
                 {"name": "offset", "type": "float", "default": 0.0, "label": "Offset"},

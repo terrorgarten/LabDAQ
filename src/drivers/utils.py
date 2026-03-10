@@ -4,6 +4,7 @@ Common utilities for device drivers.
 This module provides reusable functions to reduce verbosity in driver implementations
 and provide a consistent interface for driver developers.
 """
+
 from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
@@ -21,9 +22,7 @@ def resolve_mode(mode: ReadMode | str) -> ReadMode:
 
 
 def normalize_mode_name(
-    mode_input: str,
-    modes_map: Dict[str, str],
-    default: str = "DCV"
+    mode_input: str, modes_map: Dict[str, str], default: str = "DCV"
 ) -> Tuple[str, str]:
     """
     Normalize mode name to friendly name and SCPI command.
@@ -48,11 +47,7 @@ def normalize_mode_name(
     return default, modes_map.get(default, "VOLT:DC")
 
 
-def normalize_range(
-    range_input: Any,
-    available_ranges: List[str],
-    default: str = "AUTO"
-) -> str:
+def normalize_range(range_input: Any, available_ranges: List[str], default: str = "AUTO") -> str:
     """
     Normalize range value.
 
@@ -70,11 +65,7 @@ def normalize_range(
     return default
 
 
-def normalize_nplc(
-    nplc_input: Any,
-    valid_nplcs: List[float],
-    default: float = 1.0
-) -> float:
+def normalize_nplc(nplc_input: Any, valid_nplcs: List[float], default: float = 1.0) -> float:
     """
     Normalize NPLC value to closest valid option.
 
@@ -100,7 +91,7 @@ def normalize_dmm_options(
     modes_map: Dict[str, str],
     ranges_map: Dict[str, List[str]],
     nplc_options: List[float],
-    autozero_options: List[str] = None
+    autozero_options: List[str] = None,
 ) -> Dict[str, Any]:
     """
     Normalize options for DMM-type devices.
@@ -142,9 +133,7 @@ def normalize_dmm_options(
 
 
 def validate_single_channel(
-    channel: str | None,
-    valid_channels: List[str],
-    device_name: str = "device"
+    channel: str | None, valid_channels: List[str], device_name: str = "device"
 ) -> None:
     """
     Validate that channel is in the list of valid channels.
@@ -159,7 +148,5 @@ def validate_single_channel(
     """
     if channel and channel not in valid_channels:
         raise ValueError(
-            f"Invalid channel '{channel}' for {device_name}. "
-            f"Valid channels: {valid_channels}"
+            f"Invalid channel '{channel}' for {device_name}. Valid channels: {valid_channels}"
         )
-

@@ -39,9 +39,7 @@ def test_session_communication_error_on_write():
     mock_rm = Mock(spec=pyvisa.ResourceManager)
     mock_inst = MagicMock()
     mock_rm.open_resource.return_value = mock_inst
-    mock_inst.write.side_effect = pyvisa.errors.VisaIOError(
-        pyvisa.constants.StatusCode.error_io
-    )
+    mock_inst.write.side_effect = pyvisa.errors.VisaIOError(pyvisa.constants.StatusCode.error_io)
 
     session = VisaSession("TCPIP0::192.168.1.1::inst0::INSTR", rm=mock_rm)
 
@@ -65,4 +63,3 @@ def test_session_timeout_error_on_query():
         session.query("*IDN?")
 
     assert "Timeout querying" in str(exc_info.value)
-

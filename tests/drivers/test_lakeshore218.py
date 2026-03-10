@@ -14,7 +14,7 @@ class MockLakeshoreSession(InstrumentSession):
         self._resource_name = resource_name
         self.writes: list[str] = []
         self.queries: list[str] = []
-         # Map commands to canned responses
+        # Map commands to canned responses
         self.responses: Dict[str, str] = {
             "*IDN?": "LSCI,MODEL218,123456,1.0",
             "KRDG? 1": "295.12",
@@ -82,7 +82,7 @@ def test_channel_validation_cross_group_ok(mock_session):
     driver = Lakeshore218Driver("ls218", mock_session)
     driver.device_settings = {
         "group_a_sensor_type": "2.5V Diode",
-        "group_b_sensor_type": "250 Ohm Plat"
+        "group_b_sensor_type": "250 Ohm Plat",
     }
 
     settings = {
@@ -100,7 +100,7 @@ def test_acquisition_start(mock_session):
     driver = Lakeshore218Driver("ls218", mock_session)
     driver.device_settings = {
         "group_a_sensor_type": "2.5V Diode",
-        "group_b_sensor_type": "250 Ohm Plat"
+        "group_b_sensor_type": "250 Ohm Plat",
     }
 
     settings = {
@@ -121,8 +121,12 @@ def test_acquisition_start(mock_session):
 def test_read_polling(mock_session):
     driver = Lakeshore218Driver("ls218", mock_session)
     settings = {
-        "1": ReadSettings(ReadMode.SINGLE, 1.0, 1, {"sensor_type": "2.5V Diode", "units": "K", "channel": "1"}),
-        "2": ReadSettings(ReadMode.SINGLE, 1.0, 1, {"sensor_type": "2.5V Diode", "units": "C", "channel": "2"}),
+        "1": ReadSettings(
+            ReadMode.SINGLE, 1.0, 1, {"sensor_type": "2.5V Diode", "units": "K", "channel": "1"}
+        ),
+        "2": ReadSettings(
+            ReadMode.SINGLE, 1.0, 1, {"sensor_type": "2.5V Diode", "units": "C", "channel": "2"}
+        ),
     }
     driver.configure_channels(settings)
 
@@ -138,5 +142,3 @@ def test_read_polling(mock_session):
     assert "2" in chunks
     assert chunks["2"].values[0] == -270.5
     assert chunks["2"].meta["units"] == "C"
-
-

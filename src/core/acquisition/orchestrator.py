@@ -81,10 +81,7 @@ class AcquisitionOrchestrator:
         self._devices = discover_devices(self._visa_rm, self.config.devices)
         for device_id in self._devices:
             self._device_health.ensure_device(device_id)
-        device_options_by_id = {
-            dev.id: dict(dev.options or {})
-            for dev in self.config.devices
-        }
+        device_options_by_id = {dev.id: dict(dev.options or {}) for dev in self.config.devices}
         channel_settings = build_channel_settings(self.config.signals)
 
         dev_reliability = self.config.reliability.device
@@ -123,7 +120,9 @@ class AcquisitionOrchestrator:
                 except (TypeError, ValueError):
                     plugin_buffer_size = 1024
                 try:
-                    plugin_batch_interval = max(0.001, float(plugin_cfg.params.get("batch_interval_s", 0.05)))
+                    plugin_batch_interval = max(
+                        0.001, float(plugin_cfg.params.get("batch_interval_s", 0.05))
+                    )
                 except (TypeError, ValueError):
                     plugin_batch_interval = 0.05
 
@@ -148,15 +147,21 @@ class AcquisitionOrchestrator:
             except KeyError as exc:
                 logger.error("Missing required parameter for plugin %s: %s", plugin_cfg.id, exc)
             except (ImportError, TypeError) as exc:
-                logger.error("Failed to load plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc)
+                logger.error(
+                    "Failed to load plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc
+                )
             except Exception as exc:
-                logger.exception("Failed to start plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc)
+                logger.exception(
+                    "Failed to start plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc
+                )
 
         if not self._sinks:
             cfg = self.config.csv_sink
             if cfg.enabled:
                 optimal_flush = self._calculate_optimal_flush(self.config.signals)
-                logger.info(f"Using optimized flush_every: {optimal_flush} (based on {len(self.config.signals)} signals)")
+                logger.info(
+                    f"Using optimized flush_every: {optimal_flush} (based on {len(self.config.signals)} signals)"
+                )
 
                 self._sinks.append(
                     CsvSink(
@@ -194,7 +199,9 @@ class AcquisitionOrchestrator:
 
                         group_signal_ids = list(group_signal_ids)
                         if not group_signal_ids:
-                            logger.warning(f"Plot group '{group.id}' has no valid signals, skipping")
+                            logger.warning(
+                                f"Plot group '{group.id}' has no valid signals, skipping"
+                            )
                             continue
 
                         group_ui_cfg = ui_cfg.model_copy()
@@ -234,13 +241,15 @@ class AcquisitionOrchestrator:
                             group_ui_cfg.debug_metrics_directory = self.config.csv_sink.directory
                         group_ui_cfg.plots = group.plots
 
-                        logger.info(f"Creating UI sink for plot group '{group.id}' with {len(group.plots)} plots and {len(group_signal_ids)} signals")
+                        logger.info(
+                            f"Creating UI sink for plot group '{group.id}' with {len(group.plots)} plots and {len(group_signal_ids)} signals"
+                        )
                         self._sinks.append(
                             PyQtGraphSink(
                                 group_ui_cfg,
                                 group_signal_ids,
                                 group_id=group.id,
-                                window_title=group.name
+                                window_title=group.name,
                             )
                         )
                 else:
@@ -253,7 +262,7 @@ class AcquisitionOrchestrator:
                             ui_cfg,
                             all_signal_ids,
                             group_id="default",
-                            window_title="LabDAQ Live Plot"
+                            window_title="LabDAQ Live Plot",
                         )
                     )
         for sink in self._sinks:
@@ -348,7 +357,9 @@ class AcquisitionOrchestrator:
             try:
                 stats = worker.stats()
             except Exception:
-                logger.debug("Failed collecting plugin worker stats for %s", worker.name, exc_info=True)
+                logger.debug(
+                    "Failed collecting plugin worker stats for %s", worker.name, exc_info=True
+                )
                 continue
             snapshots.append(
                 {
@@ -377,8 +388,12 @@ class AcquisitionOrchestrator:
 
         total_rate = 0.0
         for sig in signals:
-            read_cfg = sig.read if hasattr(sig, 'read') else sig.get('read', {})
-            rate = read_cfg.get('rate_hz', 1.0) if isinstance(read_cfg, dict) else getattr(read_cfg, 'rate_hz', 1.0)
+            read_cfg = sig.read if hasattr(sig, "read") else sig.get("read", {})
+            rate = (
+                read_cfg.get("rate_hz", 1.0)
+                if isinstance(read_cfg, dict)
+                else getattr(read_cfg, "rate_hz", 1.0)
+            )
             total_rate += rate
 
         avg_rate = total_rate / signal_count if signal_count > 0 else 1.0
@@ -393,8 +408,10 @@ class AcquisitionOrchestrator:
         else:
             optimal = 200
 
-        logger.debug(f"Flush optimization: {signal_count} signals, avg rate {avg_rate:.2f} Hz, "
-                    f"~{samples_per_sec:.1f} samples/sec -> flush_every={optimal}")
+        logger.debug(
+            f"Flush optimization: {signal_count} signals, avg rate {avg_rate:.2f} Hz, "
+            f"~{samples_per_sec:.1f} samples/sec -> flush_every={optimal}"
+        )
 
         return optimal
 

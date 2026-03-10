@@ -22,12 +22,8 @@ class CryofanRpmPlugin(BaseSignalPlugin):
     def describe(cls) -> Dict[str, Any]:
         return {
             "description": "Convert cryofan voltage readout to RPM (value * 5500).",
-            "inputs": [
-                {"label": "Cryofan Voltage", "type": "signal"}
-            ],
-            "outputs": [
-                {"label": "Cryofan RPM", "type": "signal"}
-            ],
+            "inputs": [{"label": "Cryofan Voltage", "type": "signal"}],
+            "outputs": [{"label": "Cryofan RPM", "type": "signal"}],
             "params": [
                 {
                     "name": "scale",
@@ -73,4 +69,3 @@ class CryofanRpmPlugin(BaseSignalPlugin):
             },
         )
         return [output_chunk]
-

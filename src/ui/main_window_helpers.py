@@ -48,7 +48,11 @@ def _parse_tcpip_suffix(resource: str) -> str | None:
 
 def _parse_gpib_suffix(resource: str) -> str | None:
     # Example: GPIB1::12::INSTR -> GPIB:1:12
-    match = re.match(r"^\s*GPIB(?P<bus>\d*)::(?P<device>\d+)(?:::.*)?\s*$", str(resource or ""), flags=re.IGNORECASE)
+    match = re.match(
+        r"^\s*GPIB(?P<bus>\d*)::(?P<device>\d+)(?:::.*)?\s*$",
+        str(resource or ""),
+        flags=re.IGNORECASE,
+    )
     if not match:
         return None
     bus = int(match.group("bus") or "0")
@@ -200,13 +204,19 @@ def map_start_error(error: str | None) -> StartErrorPresentation:
                 message="One or more configured devices were not found at their VISA resources.",
                 details=detail,
             )
-        if "timeout connecting to device" in detail_lower or "timeout while connecting" in detail_lower:
+        if (
+            "timeout connecting to device" in detail_lower
+            or "timeout while connecting" in detail_lower
+        ):
             return StartErrorPresentation(
                 title="Device Connection Timeout",
                 message="Connection to a configured device timed out. Verify resource address and power state.",
                 details=detail,
             )
-        if "failed to connect to device" in detail_lower or "session error for device" in detail_lower:
+        if (
+            "failed to connect to device" in detail_lower
+            or "session error for device" in detail_lower
+        ):
             return StartErrorPresentation(
                 title="Device Connection Error",
                 message="Failed to open a device session. Verify connection and check resource conflicts.",

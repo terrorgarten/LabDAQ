@@ -140,7 +140,9 @@ def _summarize_plugin_workers(plugin_stats: list[dict[str, object]]) -> dict[str
     return {
         "workers": len(plugin_stats),
         "buffered_batches": sum(int(item.get("buffered_batches", 0) or 0) for item in plugin_stats),
-        "max_buffered_batches": max(int(item.get("max_buffered_batches", 0) or 0) for item in plugin_stats),
+        "max_buffered_batches": max(
+            int(item.get("max_buffered_batches", 0) or 0) for item in plugin_stats
+        ),
         "total_processed": sum(int(item.get("total_processed", 0) or 0) for item in plugin_stats),
         "total_dropped": sum(int(item.get("total_dropped", 0) or 0) for item in plugin_stats),
         "blocked_puts": sum(int(item.get("blocked_puts", 0) or 0) for item in plugin_stats),

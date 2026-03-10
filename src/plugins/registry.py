@@ -1,4 +1,5 @@
 """Plugin registry with decorator-based auto-registration."""
+
 from __future__ import annotations
 
 import logging
@@ -22,12 +23,14 @@ def register_plugin(plugin_type: str):
         class ShuntCurrentPlugin(BaseSignalPlugin):
             ...
     """
+
     def decorator(cls: Type["BaseSignalPlugin"]) -> Type["BaseSignalPlugin"]:
         if plugin_type in _PLUGIN_REGISTRY:
             logger.warning(f"Plugin '{plugin_type}' already registered, overwriting")
         _PLUGIN_REGISTRY[plugin_type] = cls
         logger.debug(f"Registered plugin: {plugin_type} -> {cls.__name__}")
         return cls
+
     return decorator
 
 
@@ -55,15 +58,11 @@ def list_registered_plugins() -> List[str]:
     return list(_PLUGIN_REGISTRY.keys())
 
 
-def create_plugin_instance(
-    plugin_type: str, config: Dict[str, Any]
-) -> "BaseSignalPlugin":
+def create_plugin_instance(plugin_type: str, config: Dict[str, Any]) -> "BaseSignalPlugin":
     """Factory: instantiate a plugin from config."""
     _ensure_builtin_plugins()
     cls = get_plugin_class(plugin_type)
     if cls is None:
         available = list_registered_plugins()
-        raise ValueError(
-            f"Unknown plugin type: '{plugin_type}'. Available: {available}"
-        )
+        raise ValueError(f"Unknown plugin type: '{plugin_type}'. Available: {available}")
     return cls(config)

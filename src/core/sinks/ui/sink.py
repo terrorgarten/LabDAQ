@@ -9,7 +9,6 @@ import queue
 import signal
 import threading
 import time
-from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 try:
@@ -24,10 +23,10 @@ from src.core.models import SampleBatch
 from src.core.output_paths import resolve_output_root
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
+from src.core.sinks.ui.debug_window import DebugMonitorWindow
 from src.core.sinks.ui.view import (
     ConstantLine,
     CurveDescriptor,
-    DebugMonitorWindow,
     LivePlotWindow,
     PlotDescriptor,
     UiApp,
@@ -104,7 +103,11 @@ def _batch_to_payload(batch: SampleBatch) -> tuple[dict[str, Any], float, int]:
     latest_ts = float(batch.t0)
     if batch.dt is not None and batch.dt > 0:
         try:
-            count = int(values.shape[0]) if hasattr(values, "shape") and len(values.shape) > 0 else int(values.size)
+            count = (
+                int(values.shape[0])
+                if hasattr(values, "shape") and len(values.shape) > 0
+                else int(values.size)
+            )
         except Exception:
             count = int(values.size)
         if count > 0:
@@ -229,7 +232,7 @@ class PyQtGraphSink(BaseSink):
         config: UiConfig,
         signal_ids: Iterable[str],
         group_id: str = "default",
-        window_title: str = "LabDAQ Live Plot"
+        window_title: str = "LabDAQ Live Plot",
     ) -> None:
         if not config.enabled:
             raise ValueError("UI sink initialized while disabled in config")
@@ -276,7 +279,8 @@ class PyQtGraphSink(BaseSink):
         self._proc = None
         self._device_health_provider: Callable[[], dict[str, dict[str, Any]]] | None = None
         self._signal_topics = tuple(
-            f"{self._config.topic_prefix}{signal_id}" for signal_id in dict.fromkeys(self._signal_ids)
+            f"{self._config.topic_prefix}{signal_id}"
+            for signal_id in dict.fromkeys(self._signal_ids)
         )
         if psutil is not None:
             try:
@@ -318,9 +322,7 @@ class PyQtGraphSink(BaseSink):
         """Set the performance monitor for metrics collection."""
         self._perf_monitor = monitor
 
-    def set_device_health_provider(
-        self, provider: Callable[[], dict[str, dict[str, Any]]]
-    ) -> None:
+    def set_device_health_provider(self, provider: Callable[[], dict[str, dict[str, Any]]]) -> None:
         self._device_health_provider = provider
 
     def detach(self) -> None:
@@ -338,7 +340,14 @@ class PyQtGraphSink(BaseSink):
         if self._control_queue:
             try:
                 self._control_queue.put_nowait("stop")
-            except (queue.Full, ValueError, BrokenPipeError, ConnectionResetError, EOFError, OSError):
+            except (
+                queue.Full,
+                ValueError,
+                BrokenPipeError,
+                ConnectionResetError,
+                EOFError,
+                OSError,
+            ):
                 pass
 
         self._stop_monitor()
@@ -424,7 +433,9 @@ class PyQtGraphSink(BaseSink):
             self._flush_pending_batches()
 
         self._dispatch_stop.clear()
-        self._dispatch_thread = threading.Thread(target=dispatch_loop, daemon=True, name="ui-dispatch")
+        self._dispatch_thread = threading.Thread(
+            target=dispatch_loop, daemon=True, name="ui-dispatch"
+        )
         self._dispatch_thread.start()
 
     def _flush_pending_batches(self) -> None:
@@ -648,7 +659,11 @@ class PyQtGraphSink(BaseSink):
         source_age = now - last_ts if last_ts > 0 else 0.0
         input_idle = now - last_input_arrival_ts if last_input_arrival_ts > 0 else 0.0
         transport_idle = now - last_transport_enqueue_ts if last_transport_enqueue_ts > 0 else 0.0
-        queue_fill_pct = (queue_size / self._transport_queue_size) * 100.0 if self._transport_queue_size > 0 else 0.0
+        queue_fill_pct = (
+            (queue_size / self._transport_queue_size) * 100.0
+            if self._transport_queue_size > 0
+            else 0.0
+        )
         counts, device_rows = self._summarize_device_health(device_health)
         return {
             "timestamp": now,
@@ -722,7 +737,9 @@ class PyQtGraphSink(BaseSink):
                 "devices_restarting",
                 "devices_unavailable",
             ]
-            self._debug_metrics_writer = csv.DictWriter(self._debug_metrics_fh, fieldnames=fieldnames)
+            self._debug_metrics_writer = csv.DictWriter(
+                self._debug_metrics_fh, fieldnames=fieldnames
+            )
             if self._debug_metrics_fh.tell() == 0:
                 self._debug_metrics_writer.writeheader()
             self._debug_metrics_fh.flush()
@@ -774,39 +791,43 @@ class PyQtGraphSink(BaseSink):
             for idx, plot_cfg in enumerate(self._config.plots):
                 # Convert constant_lines from config to ConstantLine objects
                 constant_lines = None
-                if hasattr(plot_cfg, 'constant_lines') and plot_cfg.constant_lines:
+                if hasattr(plot_cfg, "constant_lines") and plot_cfg.constant_lines:
                     constant_lines = [
                         ConstantLine(
-                            value=cl.get('value') if isinstance(cl, dict) else getattr(cl, 'value', 0.0),
-                            label=cl.get('label') if isinstance(cl, dict) else getattr(cl, 'label', None),
-                            color=cl.get('color') if isinstance(cl, dict) else getattr(cl, 'color', None),
-                            style=cl.get('style', 'solid') if isinstance(cl, dict) else getattr(cl, 'style', 'solid')
-                        ) for cl in plot_cfg.constant_lines
+                            value=cl.get("value")
+                            if isinstance(cl, dict)
+                            else getattr(cl, "value", 0.0),
+                            label=cl.get("label")
+                            if isinstance(cl, dict)
+                            else getattr(cl, "label", None),
+                            color=cl.get("color")
+                            if isinstance(cl, dict)
+                            else getattr(cl, "color", None),
+                            style=cl.get("style", "solid")
+                            if isinstance(cl, dict)
+                            else getattr(cl, "style", "solid"),
+                        )
+                        for cl in plot_cfg.constant_lines
                     ]
 
                 yield PlotDescriptor(
                     id=f"plot_{idx}",
                     title=plot_cfg.title,
                     curves=[
-                        CurveDescriptor(
-                            signal_id=c.signal_id,
-                            label=c.label,
-                            color=c.color
-                        ) for c in plot_cfg.curves
+                        CurveDescriptor(signal_id=c.signal_id, label=c.label, color=c.color)
+                        for c in plot_cfg.curves
                     ],
                     y_min=plot_cfg.y_min,
                     y_max=plot_cfg.y_max,
                     x_axis_label=plot_cfg.x_axis_label,
                     y_axis_label=plot_cfg.y_axis_label,
-                    constant_lines=constant_lines
+                    constant_lines=constant_lines,
                 )
         else:
             # Default: one plot per signal
             for sid in self._signal_ids:
                 yield PlotDescriptor(
-                    id=f"plot_{sid}",
-                    title=sid,
-                    curves=[CurveDescriptor(signal_id=sid, label=sid)]
+                    id=f"plot_{sid}", title=sid, curves=[CurveDescriptor(signal_id=sid, label=sid)]
                 )
 
     @property

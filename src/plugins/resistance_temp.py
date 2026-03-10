@@ -3,6 +3,7 @@
 Calibration data is sourced directly from ``src.plugins.tvo_temp`` so both TVO
 plugins always use the exact same polynomial dataset and serial normalization.
 """
+
 from __future__ import annotations
 
 import logging
@@ -40,21 +41,17 @@ class ResistanceTempPlugin(BaseSignalPlugin):
 
         return {
             "description": "Convert resistance to Temperature (K) using TVO thermometer calibration curves.",
-            "inputs": [
-                {"label": "Resistance Signal", "type": "signal"}
-            ],
-            "outputs": [
-                {"label": "Temperature Output", "type": "signal"}
-            ],
+            "inputs": [{"label": "Resistance Signal", "type": "signal"}],
+            "outputs": [{"label": "Temperature Output", "type": "signal"}],
             "params": [
                 {
                     "name": "serial_number",
                     "type": "choice",
                     "choices": serial_choices,
                     "default": TVO_SERIAL_NUMBERS[0],
-                    "label": "TVO Serial Number"
+                    "label": "TVO Serial Number",
                 },
-            ]
+            ],
         }
 
     def __init__(self, config: Dict[str, Any]) -> None:
@@ -67,14 +64,10 @@ class ResistanceTempPlugin(BaseSignalPlugin):
 
         if self._serial_number not in TVO_CALIBRATION_DATA:
             raise ValueError(
-                f"Invalid TVO serial number: {self._serial_number}. "
-                f"Available: {TVO_SERIAL_NUMBERS}"
+                f"Invalid TVO serial number: {self._serial_number}. Available: {TVO_SERIAL_NUMBERS}"
             )
 
-        logger.info(
-            "Resistance Temperature plugin initialized: serial=%s",
-            self._serial_number
-        )
+        logger.info("Resistance Temperature plugin initialized: serial=%s", self._serial_number)
 
     @property
     def input_signals(self) -> List[str]:

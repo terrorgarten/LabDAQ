@@ -56,6 +56,7 @@ _AUTZERO_OPTIONS = ["ON", "OFF", "ONCE"]
 _MAX_TRACE_POINTS = 27000
 _LOG_RESPONSE_PREVIEW_CHARS = 200
 
+
 @register_driver("dmm7510")
 class Dmm7510Driver(BaseReadDevice):
     """Driver for Keithley DMM7510 bench DMM (single channel)."""
@@ -71,9 +72,9 @@ class Dmm7510Driver(BaseReadDevice):
         self._buffer_name = "defbuffer1"
 
         # Buffered timing state to avoid seams across batches
-        self._buffer_started: bool = False          # Have we emitted first chunk yet?
-        self._buffer_t0_next: float | None = None   # t0 for next chunk
-        self._buffer_global_index: int = 0          # monotonically increasing sample index
+        self._buffer_started: bool = False  # Have we emitted first chunk yet?
+        self._buffer_t0_next: float | None = None  # t0 for next chunk
+        self._buffer_global_index: int = 0  # monotonically increasing sample index
 
     @classmethod
     def detect(cls, session: InstrumentSession) -> bool:
@@ -95,10 +96,7 @@ class Dmm7510Driver(BaseReadDevice):
             "nplc": _NPLC_OPTIONS,
             "modes": _MEASUREMENT_MODES,
             "ranges": _RANGES_BY_FUNCTION,
-            "defaults": {
-                "nplc": 1.0,
-                "mode": "DCV"
-            }
+            "defaults": {"nplc": 1.0, "mode": "DCV"},
         }
 
     @classmethod
@@ -108,23 +106,16 @@ class Dmm7510Driver(BaseReadDevice):
     @classmethod
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
         mode_options = [
-            ParameterOption(label=name, value=name)
-            for name in _MEASUREMENT_MODES.keys()
+            ParameterOption(label=name, value=name) for name in _MEASUREMENT_MODES.keys()
         ]
         mode_param = DriverParameter(
-            name="mode",
-            label="Mode",
-            type="select",
-            default="DCV",
-            options=mode_options
+            name="mode", label="Mode", type="select", default="DCV", options=mode_options
         )
 
         # Define Range Parameter (dependent on mode)
         range_options_map = {}
         for func, ranges in _RANGES_BY_FUNCTION.items():
-            range_options_map[func] = [
-                ParameterOption(label=r, value=r) for r in ranges
-            ]
+            range_options_map[func] = [ParameterOption(label=r, value=r) for r in ranges]
 
         range_param = DriverParameter(
             name="range",
@@ -132,7 +123,7 @@ class Dmm7510Driver(BaseReadDevice):
             type="select",
             default="AUTO",
             dependency="mode",
-            options_map=range_options_map
+            options_map=range_options_map,
         )
 
         nplc_param = DriverParameter(
@@ -141,13 +132,12 @@ class Dmm7510Driver(BaseReadDevice):
             type="float",
             default=1.0,
             options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
-            allow_custom=True
+            allow_custom=True,
         )
 
         channels = ["ch1"]
         return DeviceSignalConfigDefinition(
-            channels=channels,
-            parameters=[mode_param, range_param, nplc_param]
+            channels=channels, parameters=[mode_param, range_param, nplc_param]
         )
 
     def list_channels(self) -> List[str]:
@@ -178,11 +168,7 @@ class Dmm7510Driver(BaseReadDevice):
         )
 
         cfg = normalize_dmm_options(
-            normalized,
-            _MEASUREMENT_MODES,
-            _RANGES_BY_FUNCTION,
-            _NPLC_OPTIONS,
-            _AUTZERO_OPTIONS
+            normalized, _MEASUREMENT_MODES, _RANGES_BY_FUNCTION, _NPLC_OPTIONS, _AUTZERO_OPTIONS
         )
         cfg["sample_rate"] = normalized.rate_hz
         cfg["digits"] = 6
@@ -199,7 +185,6 @@ class Dmm7510Driver(BaseReadDevice):
         else:
             self._sample_rate = None
             self._sample_count = None
-
 
     def start_acquisition(self) -> None:
         if not self._channel_settings or self._mode is None:
@@ -276,9 +261,7 @@ class Dmm7510Driver(BaseReadDevice):
         self._write(":TRAC:FEED:CONT NEXT")
 
         # Use the 'SimpleLoop' trigger model
-        self._write(
-            f':TRIG:LOAD "SimpleLoop", {sample_count}, {interval}, "{self._buffer_name}"'
-        )
+        self._write(f':TRIG:LOAD "SimpleLoop", {sample_count}, {interval}, "{self._buffer_name}"')
 
         # Start the trigger model (finite: sample_count readings per :INIT)
         self._write(":INIT")
@@ -335,9 +318,7 @@ class Dmm7510Driver(BaseReadDevice):
             return {}
 
         # Read exactly one batch worth of data
-        resp = self._query(
-            f":TRAC:DATA? 1, {self._sample_count}, '{self._buffer_name}'"
-        )
+        resp = self._query(f":TRAC:DATA? 1, {self._sample_count}, '{self._buffer_name}'")
         values = self._parse_list(resp)
         if not values:
             return {}

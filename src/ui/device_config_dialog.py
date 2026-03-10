@@ -36,7 +36,9 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         layout.addRow("Device ID:", self.id_edit)
 
         self.resource_edit = QtWidgets.QLineEdit()
-        self.resource_edit.setPlaceholderText("e.g. TCPIP0::192.168.1.10::INSTR or MOCK_DMM6500::SIM")
+        self.resource_edit.setPlaceholderText(
+            "e.g. TCPIP0::192.168.1.10::INSTR or MOCK_DMM6500::SIM"
+        )
         layout.addRow("Resource:", self.resource_edit)
 
         self.driver_combo = QtWidgets.QComboBox()
@@ -66,7 +68,9 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         self.options_group.setVisible(False)
         layout.addRow(self.options_group)
 
-        btn_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        btn_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
         btn_box.accepted.connect(self.validate_and_accept)
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
@@ -94,7 +98,9 @@ class DeviceConfigDialog(QtWidgets.QDialog):
             global_def = cls.get_global_config_definition()
             params = list(global_def.parameters or [])
         except Exception as exc:
-            logger.error("Error loading global config definition for %s: %s", driver_name, exc, exc_info=True)
+            logger.error(
+                "Error loading global config definition for %s: %s", driver_name, exc, exc_info=True
+            )
             self.options_group.setVisible(False)
             return
 
@@ -138,7 +144,9 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         driver_name = self.driver_combo.currentText().strip()
         cls = get_driver_class(driver_name)
         if cls is None:
-            QtWidgets.QMessageBox.warning(self, "Validation Error", f"Driver '{driver_name}' is not available.")
+            QtWidgets.QMessageBox.warning(
+                self, "Validation Error", f"Driver '{driver_name}' is not available."
+            )
             return
 
         options = self._get_options()

@@ -128,4 +128,3 @@ def test_build_ui_payload_incremental_sends_only_new_tail() -> None:
     assert payload["a"]["append"] is True
     assert payload["a"]["timestamps"].tolist() == [12.0]
     assert payload["a"]["values"].tolist() == [3.0]
-

@@ -3,31 +3,16 @@
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
-import numpy as np
-import pyvisa
 from PyQt5 import QtCore, QtGui, QtWidgets
-from src.core.models import ReadMode, ReadSettings
-from src.drivers.registry import (
-    discover_driver_cls,
-    get_driver_class,
-    get_driver_name,
-    list_registered_drivers,
-)
-from src.drivers.session.visa_session import VisaSession
-from src.plugins.registry import get_plugin_class, list_registered_plugins
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
-    FormattedSpinBox,
-    create_help_label,
-    format_number_with_spaces,
     setup_table_shortcuts,
 )
-from src.ui.theme import configure_table_modern
 
 logger = logging.getLogger(__name__)
+
 
 class PlotConfigDialog(QtWidgets.QDialog):
     def __init__(self, signals: List[Dict[str, Any]], parent=None, plot_data=None):
@@ -60,7 +45,9 @@ class PlotConfigDialog(QtWidgets.QDialog):
         self.y_min_spin.setRange(-1e9, 1e9)
         self.y_min_spin.setValue(0)
         self.y_min_check = QtWidgets.QCheckBox("Enable Y Min")
-        self.y_min_check.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
+        self.y_min_check.setStyleSheet(
+            "QCheckBox { background: transparent; }"
+        )  # Fix dark background
         self.y_min_check.toggled.connect(self.y_min_spin.setEnabled)
         self.y_min_spin.setEnabled(False)
         self.y_min_spin.setToolTip("Fixed minimum value for vertical axis. Uncheck to auto-scale.")
@@ -74,7 +61,9 @@ class PlotConfigDialog(QtWidgets.QDialog):
         self.y_max_spin.setRange(-1e9, 1e9)
         self.y_max_spin.setValue(10)
         self.y_max_check = QtWidgets.QCheckBox("Enable Y Max")
-        self.y_max_check.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
+        self.y_max_check.setStyleSheet(
+            "QCheckBox { background: transparent; }"
+        )  # Fix dark background
         self.y_max_check.toggled.connect(self.y_max_spin.setEnabled)
         self.y_max_spin.setEnabled(False)
         self.y_max_spin.setToolTip("Fixed maximum value for vertical axis. Uncheck to auto-scale.")
@@ -92,7 +81,9 @@ class PlotConfigDialog(QtWidgets.QDialog):
         self.curves_table.setColumnCount(2)
         self.curves_table.setHorizontalHeaderLabels(["Signal ID", "Include"])
         self.curves_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
-        self.curves_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        self.curves_table.horizontalHeader().setSectionResizeMode(
+            1, QtWidgets.QHeaderView.ResizeToContents
+        )
         self.curves_table.verticalHeader().setVisible(False)
         self.curves_table.setMinimumHeight(300)  # Much taller for scrolling through many signals
         self.curves_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
@@ -101,7 +92,7 @@ class PlotConfigDialog(QtWidgets.QDialog):
         self.curves_table.setRowCount(len(self.signals))
         for i, sig in enumerate(self.signals):
             # Signal ID (non-editable)
-            id_item = QtWidgets.QTableWidgetItem(sig['id'])
+            id_item = QtWidgets.QTableWidgetItem(sig["id"])
             id_item.setFlags(id_item.flags() & ~QtCore.Qt.ItemIsEditable)
             self.curves_table.setItem(i, 0, id_item)
 
@@ -128,13 +119,23 @@ class PlotConfigDialog(QtWidgets.QDialog):
         self.const_lines_table.setColumnCount(4)
         self.const_lines_table.setHorizontalHeaderLabels(["Value", "Label", "Color", "Style"])
         self.const_lines_table.horizontalHeader().setStretchLastSection(False)
-        self.const_lines_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
-        self.const_lines_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
-        self.const_lines_table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
-        self.const_lines_table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
+        self.const_lines_table.horizontalHeader().setSectionResizeMode(
+            0, QtWidgets.QHeaderView.ResizeToContents
+        )
+        self.const_lines_table.horizontalHeader().setSectionResizeMode(
+            1, QtWidgets.QHeaderView.Stretch
+        )
+        self.const_lines_table.horizontalHeader().setSectionResizeMode(
+            2, QtWidgets.QHeaderView.ResizeToContents
+        )
+        self.const_lines_table.horizontalHeader().setSectionResizeMode(
+            3, QtWidgets.QHeaderView.ResizeToContents
+        )
         self.const_lines_table.setMinimumHeight(200)
         self.const_lines_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.const_lines_table.verticalHeader().setDefaultSectionSize(60)  # Even taller rows to fit text properly
+        self.const_lines_table.verticalHeader().setDefaultSectionSize(
+            60
+        )  # Even taller rows to fit text properly
         const_lines_layout.addWidget(self.const_lines_table)
 
         # Buttons for managing constant lines
@@ -151,7 +152,9 @@ class PlotConfigDialog(QtWidgets.QDialog):
         const_lines_group.setLayout(const_lines_layout)
         layout.addRow(const_lines_group)
 
-        btn_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        btn_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
         btn_box.accepted.connect(self.accept)
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
@@ -327,7 +330,7 @@ class PlotConfigDialog(QtWidgets.QDialog):
                 const_line = {
                     "value": value,
                     "color": color_combo.currentData(),
-                    "style": style_combo.currentData()
+                    "style": style_combo.currentData(),
                 }
                 if label_edit and label_edit.text():
                     const_line["label"] = label_edit.text()
@@ -344,7 +347,7 @@ class PlotConfigDialog(QtWidgets.QDialog):
             "y_axis_label": self.y_label_edit.text(),
             "y_min": self.y_min_spin.value() if self.y_min_check.isChecked() else None,
             "y_max": self.y_max_spin.value() if self.y_max_check.isChecked() else None,
-            "curves": curves
+            "curves": curves,
         }
 
         # Only add constant_lines if there are any
@@ -352,5 +355,3 @@ class PlotConfigDialog(QtWidgets.QDialog):
             config["constant_lines"] = constant_lines
 
         return config
-
-

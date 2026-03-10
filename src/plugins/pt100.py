@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 @register_plugin("pt100_temp")
 class Pt100TempPlugin(BaseSignalPlugin):
     """Convert voltage and current (or fixed current) to Temperature (K) using PT-100 calibration.
-    
+
     Calculates R = V / I, then applies CERN cryolab calibration for Platinum RTD.
     """
 
@@ -25,15 +25,23 @@ class Pt100TempPlugin(BaseSignalPlugin):
             "description": "Convert voltage and current to Temperature (K) using PT-100 calibration.",
             "inputs": [
                 {"label": "Voltage Signal", "type": "signal"},
-                {"label": "Current Signal (Optional)", "type": "signal"}
+                {"label": "Current Signal (Optional)", "type": "signal"},
             ],
-            "outputs": [
-                {"label": "Temperature Output", "type": "signal"}
-            ],
+            "outputs": [{"label": "Temperature Output", "type": "signal"}],
             "params": [
-                {"name": "fixed_current", "type": "float", "default": 0.001, "label": "Fixed Current (A)"},
-                {"name": "use_fixed_current", "type": "bool", "default": False, "label": "Use Fixed Current"}
-            ]
+                {
+                    "name": "fixed_current",
+                    "type": "float",
+                    "default": 0.001,
+                    "label": "Fixed Current (A)",
+                },
+                {
+                    "name": "use_fixed_current",
+                    "type": "bool",
+                    "default": False,
+                    "label": "Use Fixed Current",
+                },
+            ],
         }
 
     def __init__(self, config: Dict[str, Any]) -> None:
@@ -85,10 +93,12 @@ class Pt100TempPlugin(BaseSignalPlugin):
                 v_chunk_vals = v_chunk.values
 
         # Avoid division by zero
-        valid_mask = (np.abs(current_vals) > 1e-9)
+        valid_mask = np.abs(current_vals) > 1e-9
 
         # Calculate Resistance where valid: R = V / I
-        r_values = np.divide(v_chunk_vals, current_vals, where=valid_mask, out=np.full_like(v_chunk_vals, np.nan))
+        r_values = np.divide(
+            v_chunk_vals, current_vals, where=valid_mask, out=np.full_like(v_chunk_vals, np.nan)
+        )
 
         # Calculate Temperature
         final_values = calculate_pt100_temperature(r_values)
@@ -99,11 +109,7 @@ class Pt100TempPlugin(BaseSignalPlugin):
             dt=v_chunk.dt,
             values=final_values,
             mode=v_chunk.mode,
-            meta={
-                **v_chunk.meta,
-                "derived_from": v_chunk.signal_id,
-                "plugin": "pt100_temp"
-            },
+            meta={**v_chunk.meta, "derived_from": v_chunk.signal_id, "plugin": "pt100_temp"},
             rtt_ms=v_chunk.rtt_ms,
         )
         return [output_chunk]
@@ -126,7 +132,7 @@ def calculate_pt100_temperature(r_values: np.ndarray) -> np.ndarray:
         log_r = np.log(valid_r)
         t_calc = np.zeros_like(valid_r)
         for i in range(7):
-            t_calc += Kn[i] * (log_r ** i)
+            t_calc += Kn[i] * (log_r**i)
         temp_values[r_valid_mask] = t_calc
 
     # Filter valid T range (1 to 400 K)
@@ -147,13 +153,9 @@ class Pt100ResistancePlugin(BaseSignalPlugin):
     def describe(cls) -> Dict[str, Any]:
         return {
             "description": "Convert resistance to Temperature (K) using PT-100 calibration.",
-            "inputs": [
-                {"label": "Resistance Signal", "type": "signal"}
-            ],
-            "outputs": [
-                {"label": "Temperature Output", "type": "signal"}
-            ],
-            "params": []
+            "inputs": [{"label": "Resistance Signal", "type": "signal"}],
+            "outputs": [{"label": "Temperature Output", "type": "signal"}],
+            "params": [],
         }
 
     def __init__(self, config: Dict[str, Any]) -> None:
@@ -186,11 +188,7 @@ class Pt100ResistancePlugin(BaseSignalPlugin):
             dt=r_chunk.dt,
             values=temp_values,
             mode=r_chunk.mode,
-            meta={
-                **r_chunk.meta,
-                "derived_from": r_chunk.signal_id,
-                "plugin": "pt100_resistance"
-            },
+            meta={**r_chunk.meta, "derived_from": r_chunk.signal_id, "plugin": "pt100_resistance"},
             rtt_ms=r_chunk.rtt_ms,
         )
         return [output_chunk]

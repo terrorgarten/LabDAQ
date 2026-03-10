@@ -23,4 +23,3 @@ class SessionNotFoundError(SessionConnectionError):
 
 class SessionConfigurationError(SessionError):
     pass
-

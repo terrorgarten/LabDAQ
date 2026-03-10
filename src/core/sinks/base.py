@@ -17,4 +17,3 @@ class BaseSink(ABC):
     def detach(self) -> None:
         """Unsubscribe and release any resources."""
         ...
-

@@ -23,12 +23,12 @@ class VisaSession(InstrumentSession):
     """PyVISA-based implementation of InstrumentSession."""
 
     def __init__(
-            self,
-            resource_name: str,
-            rm: Optional[pyvisa.ResourceManager] = None,
-            timeout_ms: int = 5000,
-            chunk_size: int = 102400,
-            encoding: str = "ascii",
+        self,
+        resource_name: str,
+        rm: Optional[pyvisa.ResourceManager] = None,
+        timeout_ms: int = 5000,
+        chunk_size: int = 102400,
+        encoding: str = "ascii",
     ):
         super().__init__()
         self._rm = rm if rm is not None else pyvisa.ResourceManager()
@@ -85,9 +85,13 @@ class VisaSession(InstrumentSession):
             try:
                 self._inst.read_termination = "\n"
                 self._inst.write_termination = "\n"
-                logger.debug("Set termination to \\n for SOCKET connection: %s", self._resource_name)
+                logger.debug(
+                    "Set termination to \\n for SOCKET connection: %s", self._resource_name
+                )
             except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
-                logger.warning("Failed to set termination for SOCKET %s: %s", self._resource_name, exc)
+                logger.warning(
+                    "Failed to set termination for SOCKET %s: %s", self._resource_name, exc
+                )
 
     @property
     def resource_name(self) -> str:
@@ -151,9 +155,7 @@ class VisaSession(InstrumentSession):
                 result = str(self._inst.read())
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_timeout:
-                raise SessionTimeoutError(
-                    f"Timeout reading from '{self._resource_name}'"
-                ) from exc
+                raise SessionTimeoutError(f"Timeout reading from '{self._resource_name}'") from exc
             else:
                 raise SessionCommunicationError(
                     f"Failed to read from '{self._resource_name}': {exc}"

@@ -32,7 +32,9 @@ class SubprocessService:
         if self._process and self._process.is_alive():
             logger.debug("Subprocess %s already running", self._name)
             return
-        proc = mp.Process(name=self._name, target=self._target, args=self._args, daemon=self._daemon)
+        proc = mp.Process(
+            name=self._name, target=self._target, args=self._args, daemon=self._daemon
+        )
         proc.start()
         self._process = proc
         logger.debug("Subprocess %s started (pid=%s)", self._name, proc.pid)

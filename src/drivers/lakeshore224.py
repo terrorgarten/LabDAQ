@@ -115,8 +115,7 @@ def _sensor_type_option_key(input_name: str) -> str:
 
 
 _INPUT_SENSOR_OPTION_MAP: Dict[str, str] = {
-    input_name: _sensor_type_option_key(input_name)
-    for input_name in INPUT_ORDER
+    input_name: _sensor_type_option_key(input_name) for input_name in INPUT_ORDER
 }
 
 # INTYPE range codes by sensor type.
@@ -223,6 +222,7 @@ def _normalize_diode_current(value: Any) -> str:
         f"Invalid diode_current: {value!r}. Expected one of {list(_DIODE_CURRENTS.keys())}."
     )
 
+
 # Readout kinds exposed by this driver
 # Each entry: (SCPI query command, engineering units label)
 _READOUTS: Dict[str, Tuple[str, str]] = {
@@ -260,9 +260,11 @@ _DEFAULT_MAX_TRANSACTIONS_PER_SECOND = 20
 # Data Classes
 # =============================================================================
 
+
 @dataclass(frozen=True)
 class _InputConfig:
     """Resolved configuration for a physical input."""
+
     input_name: str
     sensor_type: str
     sensor_type_code: int
@@ -280,6 +282,7 @@ class _InputConfig:
 @dataclass(frozen=True)
 class _SignalSpec:
     """Internal signal specification."""
+
     signal_id: str
     input_name: str  # One of INPUT_ORDER
     readout: str  # key into _READOUTS
@@ -293,6 +296,7 @@ class _SignalSpec:
 @dataclass
 class _PacingState:
     """Rate limiting state for communication."""
+
     last_command_time: float = 0.0
     min_inter_command_delay_s: float = _DEFAULT_MIN_INTER_COMMAND_DELAY_S
 
@@ -300,6 +304,7 @@ class _PacingState:
 # =============================================================================
 # Driver Implementation
 # =============================================================================
+
 
 @register_driver("lakeshore224")
 class Lakeshore224Driver(BaseReadDevice):
@@ -318,9 +323,9 @@ class Lakeshore224Driver(BaseReadDevice):
         super().__init__(device_id, session)
 
         # Configure termination for socket connections
-        if hasattr(session, 'resource_name') and 'SOCKET' in session.resource_name.upper():
-            session.read_termination = '\n'
-            session.write_termination = '\n'
+        if hasattr(session, "resource_name") and "SOCKET" in session.resource_name.upper():
+            session.read_termination = "\n"
+            session.write_termination = "\n"
 
         # Signal and configuration state
         self._signals: Dict[str, _SignalSpec] = {}
@@ -375,10 +380,8 @@ class Lakeshore224Driver(BaseReadDevice):
                 "sensor_units": "Sensor Units",
             },
             "sensor_map_strategy": "per_signal",
-
             "ranges_by_sensor_type": {
-                stype: list(ranges.keys())
-                for stype, ranges in _RANGES_BY_SENSOR_TYPE.items()
+                stype: list(ranges.keys()) for stype, ranges in _RANGES_BY_SENSOR_TYPE.items()
             },
             "preferred_units": list(_PREFERRED_UNITS.keys()),
             "diode_currents": list(_DIODE_CURRENTS.keys()),
@@ -425,7 +428,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 ParameterOption(label="Force Individual", value="force_individual"),
             ],
             default="auto",
-            description="Controls how readings are fetched. Auto chooses bulk when beneficial."
+            description="Controls how readings are fetched. Auto chooses bulk when beneficial.",
         )
 
         bulk_threshold = DriverParameter(
@@ -435,7 +438,7 @@ class Lakeshore224Driver(BaseReadDevice):
             default=3,
             min=1,
             max=12,
-            description="Number of channels that triggers bulk read (auto strategy)."
+            description="Number of channels that triggers bulk read (auto strategy).",
         )
 
         curve_policy = DriverParameter(
@@ -448,7 +451,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 ParameterOption(label="Set Curves", value="set"),
             ],
             default="verify",
-            description="Controls temperature curve handling at startup."
+            description="Controls temperature curve handling at startup.",
         )
 
         missing_curve_policy = DriverParameter(
@@ -461,7 +464,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 ParameterOption(label="Warn Only", value="warn_only"),
             ],
             default="warn_only",
-            description="Action when a temperature readout has no valid curve."
+            description="Action when a temperature readout has no valid curve.",
         )
 
         disable_unused = DriverParameter(
@@ -469,7 +472,7 @@ class Lakeshore224Driver(BaseReadDevice):
             label="Disable Unused Inputs",
             type="bool",
             default=True,
-            description="Turn off unused inputs to improve scan rate."
+            description="Turn off unused inputs to improve scan rate.",
         )
 
         verify_input_programming = DriverParameter(
@@ -485,7 +488,7 @@ class Lakeshore224Driver(BaseReadDevice):
             label="Enable Status Polling",
             type="bool",
             default=False,
-            description="Periodically query RDGST for status flags."
+            description="Periodically query RDGST for status flags.",
         )
 
         status_period_s = DriverParameter(
@@ -497,7 +500,7 @@ class Lakeshore224Driver(BaseReadDevice):
             max=60.0,
             step=0.1,
             visible_if={"status_enabled": True},
-            description="How often to poll input status."
+            description="How often to poll input status.",
         )
 
         min_inter_command_delay_s = DriverParameter(
@@ -508,7 +511,7 @@ class Lakeshore224Driver(BaseReadDevice):
             min=0.0,
             max=1.0,
             step=0.01,
-            description="Minimum delay between commands (for socket stability)."
+            description="Minimum delay between commands (for socket stability).",
         )
 
         return DeviceGlobalConfigDefinition(
@@ -529,8 +532,7 @@ class Lakeshore224Driver(BaseReadDevice):
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
         """Define per-signal/channel configuration parameters."""
         sensor_type_options = [
-            ParameterOption(label=name, value=name)
-            for name in _SENSOR_TYPE_NAMES
+            ParameterOption(label=name, value=name) for name in _SENSOR_TYPE_NAMES
         ]
         sensor_type = DriverParameter(
             name="sensor_type",
@@ -538,7 +540,7 @@ class Lakeshore224Driver(BaseReadDevice):
             type="select",
             options=sensor_type_options,
             default=_DEFAULT_SENSOR_TYPE,
-            description="INTYPE sensor type for this physical input."
+            description="INTYPE sensor type for this physical input.",
         )
 
         preferred_units = DriverParameter(
@@ -547,7 +549,7 @@ class Lakeshore224Driver(BaseReadDevice):
             type="select",
             options=[ParameterOption(label=name, value=name) for name in _PREFERRED_UNITS.keys()],
             default=_DEFAULT_PREFERRED_UNITS,
-            description="INTYPE units: Kelvin, Celsius, or Sensor."
+            description="INTYPE units: Kelvin, Celsius, or Sensor.",
         )
 
         autorange = DriverParameter(
@@ -556,14 +558,13 @@ class Lakeshore224Driver(BaseReadDevice):
             type="bool",
             default=True,
             visible_if={"sensor_type": ["PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
-            description="RTD autorange (ignored for Diode and Disabled)."
+            description="RTD autorange (ignored for Diode and Disabled).",
         )
 
         range_options_map: Dict[str, List[ParameterOption]] = {}
         for stype, ranges in _RANGES_BY_SENSOR_TYPE.items():
             range_options_map[stype] = [
-                ParameterOption(label=name, value=name)
-                for name in ranges.keys()
+                ParameterOption(label=name, value=name) for name in ranges.keys()
             ]
 
         default_range = list(_DIODE_RANGES.keys())[0] if _DIODE_RANGES else ""
@@ -575,7 +576,7 @@ class Lakeshore224Driver(BaseReadDevice):
             dependency="sensor_type",
             options_map=range_options_map,
             visible_if={"sensor_type": ["Diode", "PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
-            description="For RTD sensors this is used when autorange is off. Diode uses fixed range selection."
+            description="For RTD sensors this is used when autorange is off. Diode uses fixed range selection.",
         )
 
         compensation = DriverParameter(
@@ -584,7 +585,7 @@ class Lakeshore224Driver(BaseReadDevice):
             type="bool",
             default=True,
             visible_if={"sensor_type": ["PTC RTD (Platinum)", "NTC RTD (Cernox)"]},
-            description="Current reversal compensation for RTD sensors (ignored for Diode)."
+            description="Current reversal compensation for RTD sensors (ignored for Diode).",
         )
 
         diode_current = DriverParameter(
@@ -594,7 +595,7 @@ class Lakeshore224Driver(BaseReadDevice):
             options=[ParameterOption(label=name, value=name) for name in _DIODE_CURRENTS.keys()],
             default=_DEFAULT_DIODE_CURRENT,
             visible_if={"sensor_type": ["Diode"]},
-            description="10 uA (calibrated) or 1 mA (not calibrated for standard Lake Shore diodes)."
+            description="10 uA (calibrated) or 1 mA (not calibrated for standard Lake Shore diodes).",
         )
 
         filter_on = DriverParameter(
@@ -602,7 +603,7 @@ class Lakeshore224Driver(BaseReadDevice):
             label="Filter Enable",
             type="bool",
             default=_DEFAULT_FILTER_ON,
-            description="Enable per-input reading filter (FILTER command)."
+            description="Enable per-input reading filter (FILTER command).",
         )
         filter_points = DriverParameter(
             name="filter_points",
@@ -634,7 +635,7 @@ class Lakeshore224Driver(BaseReadDevice):
             type="select",
             options=readout_options,
             default="sensor_units",
-            description="Value to read from this input."
+            description="Value to read from this input.",
         )
 
         use_existing_curve = DriverParameter(
@@ -643,7 +644,7 @@ class Lakeshore224Driver(BaseReadDevice):
             type="bool",
             default=True,
             visible_if={"readout": ["temperature_K", "temperature_C"]},
-            description="Don't modify curve assignment (use what's on instrument)."
+            description="Don't modify curve assignment (use what's on instrument).",
         )
 
         curve_number = DriverParameter(
@@ -654,7 +655,7 @@ class Lakeshore224Driver(BaseReadDevice):
             min=0,
             max=_USER_CURVE_MAX,
             visible_if={"readout": ["temperature_K", "temperature_C"], "use_existing_curve": False},
-            description="Calibration curve: 0=none, 1-20=standard, 21-59=user."
+            description="Calibration curve: 0=none, 1-20=standard, 21-59=user.",
         )
 
         return DeviceSignalConfigDefinition(
@@ -672,7 +673,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 readout,
                 use_existing_curve,
                 curve_number,
-            ]
+            ],
         )
 
     @classmethod
@@ -690,7 +691,9 @@ class Lakeshore224Driver(BaseReadDevice):
             bool(settings["verify_input_programming"])
 
     @classmethod
-    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+    def validate_signal_configuration(
+        cls, settings: ReadSettings, channel: str | None = None
+    ) -> None:
         """Validate per-signal configuration."""
         opts = settings.options
 
@@ -699,7 +702,9 @@ class Lakeshore224Driver(BaseReadDevice):
             raise ValueError(f"Invalid channel '{channel}'. Must be one of {INPUT_ORDER}")
 
         sensor_type = _normalize_sensor_type(opts.get("sensor_type", _DEFAULT_SENSOR_TYPE))
-        preferred_units = _normalize_preferred_units(opts.get("preferred_units", _DEFAULT_PREFERRED_UNITS))
+        preferred_units = _normalize_preferred_units(
+            opts.get("preferred_units", _DEFAULT_PREFERRED_UNITS)
+        )
         _ = preferred_units  # normalized for validation side effect
         diode_current = _normalize_diode_current(opts.get("diode_current", _DEFAULT_DIODE_CURRENT))
         _ = diode_current
@@ -729,7 +734,9 @@ class Lakeshore224Driver(BaseReadDevice):
         if readout not in _READOUTS:
             raise ValueError(f"Invalid readout: {readout}")
 
-        if readout in {"temperature_K", "temperature_C"} and not bool(opts.get("use_existing_curve", True)):
+        if readout in {"temperature_K", "temperature_C"} and not bool(
+            opts.get("use_existing_curve", True)
+        ):
             curve_number = opts.get("curve_number", 0)
             curve_number = int(curve_number)
             if curve_number != 0 and not (_STANDARD_CURVE_MIN <= curve_number <= _USER_CURVE_MAX):
@@ -769,7 +776,11 @@ class Lakeshore224Driver(BaseReadDevice):
 
         # Helper to get options from device_settings or defaults
         def get_device_opt(key: str, default: Any) -> Any:
-            if hasattr(self, 'device_settings') and self.device_settings and key in self.device_settings:
+            if (
+                hasattr(self, "device_settings")
+                and self.device_settings
+                and key in self.device_settings
+            ):
                 return self.device_settings[key]
             return default
 
@@ -791,7 +802,7 @@ class Lakeshore224Driver(BaseReadDevice):
                 get_device_opt("preferred_units", _DEFAULT_PREFERRED_UNITS)
             ),
         }
-        for input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
+        for _input_name, opt_key in _INPUT_SENSOR_OPTION_MAP.items():
             self._device_opts[opt_key] = _normalize_sensor_type(
                 get_device_opt(opt_key, _DEFAULT_SENSOR_TYPE)
             )
@@ -889,9 +900,7 @@ class Lakeshore224Driver(BaseReadDevice):
         )
 
     def _resolve_input_config(
-        self,
-        input_name: str,
-        sources: List[Tuple[str, Dict[str, Any]]]
+        self, input_name: str, sources: List[Tuple[str, Dict[str, Any]]]
     ) -> _InputConfig:
         """Resolve configuration for a physical input."""
         sensor_types: List[str] = []
@@ -953,8 +962,12 @@ class Lakeshore224Driver(BaseReadDevice):
             autorange = False
             compensation = False
         else:
-            autorange = self._consistent_or_default(autoranges, True, f"autorange for input {input_name}")
-            compensation = self._consistent_or_default(compensations, True, f"compensation for input {input_name}")
+            autorange = self._consistent_or_default(
+                autoranges, True, f"autorange for input {input_name}"
+            )
+            compensation = self._consistent_or_default(
+                compensations, True, f"compensation for input {input_name}"
+            )
 
         available_ranges = _RANGES_BY_SENSOR_TYPE.get(sensor_type, {})
         default_range = list(available_ranges.keys())[0] if available_ranges else None
@@ -964,7 +977,9 @@ class Lakeshore224Driver(BaseReadDevice):
             # With autorange enabled, user-selected range is ignored by the instrument.
             range_code = 0
         else:
-            range_name = self._consistent_or_default(ranges, default_range, f"range for input {input_name}")
+            range_name = self._consistent_or_default(
+                ranges, default_range, f"range for input {input_name}"
+            )
             if range_name not in available_ranges:
                 raise ValueError(
                     f"Invalid range '{range_name}' for input {input_name} and sensor_type '{sensor_type}'. "
@@ -972,7 +987,9 @@ class Lakeshore224Driver(BaseReadDevice):
                 )
             range_code = available_ranges[range_name]
 
-        curve_number = self._consistent_or_default(curve_numbers, 0, f"curve_number for input {input_name}")
+        curve_number = self._consistent_or_default(
+            curve_numbers, 0, f"curve_number for input {input_name}"
+        )
 
         sensor_type_code = _SENSOR_TYPES[sensor_type]
 
@@ -987,7 +1004,9 @@ class Lakeshore224Driver(BaseReadDevice):
             diode_current = None
             diode_current_code = None
 
-        f_on = self._consistent_or_default(filters_on, _DEFAULT_FILTER_ON, f"filter_on for input {input_name}")
+        f_on = self._consistent_or_default(
+            filters_on, _DEFAULT_FILTER_ON, f"filter_on for input {input_name}"
+        )
         f_points = self._consistent_or_default(
             filters_points, _DEFAULT_FILTER_POINTS, f"filter_points for input {input_name}"
         )
@@ -995,9 +1014,13 @@ class Lakeshore224Driver(BaseReadDevice):
             filters_window, _DEFAULT_FILTER_WINDOW, f"filter_window for input {input_name}"
         )
         if not (2 <= int(f_points) <= 64):
-            raise ValueError(f"Invalid filter_points for input {input_name}: {f_points}. Must be 2..64.")
+            raise ValueError(
+                f"Invalid filter_points for input {input_name}: {f_points}. Must be 2..64."
+            )
         if not (1 <= int(f_window) <= 10):
-            raise ValueError(f"Invalid filter_window for input {input_name}: {f_window}. Must be 1..10.")
+            raise ValueError(
+                f"Invalid filter_window for input {input_name}: {f_window}. Must be 1..10."
+            )
         if sensor_type == "Disabled":
             f_on = False
 
@@ -1023,10 +1046,12 @@ class Lakeshore224Driver(BaseReadDevice):
         )
 
     def _consistent_or_default(self, values: List[Any], default: Any, label: str) -> Any:
-        if not values: return default
+        if not values:
+            return default
         first = values[0]
         for v in values[1:]:
-            if v != first: raise ValueError(f"Inconsistent {label}: {values}")
+            if v != first:
+                raise ValueError(f"Inconsistent {label}: {values}")
         return first
 
     # =========================================================================
@@ -1046,7 +1071,9 @@ class Lakeshore224Driver(BaseReadDevice):
             logger.info(f"{self._log_prefix} Step 0: Disabling unused inputs...")
             for input_name in INPUT_ORDER:
                 if input_name not in self._used_inputs:
-                    self._write_paced(f"INTYPE {input_name},0,0,0,0,{_PREFERRED_UNITS[_DEFAULT_PREFERRED_UNITS]}")
+                    self._write_paced(
+                        f"INTYPE {input_name},0,0,0,0,{_PREFERRED_UNITS[_DEFAULT_PREFERRED_UNITS]}"
+                    )
 
         # Step 1: Configure INTYPE
         logger.info(f"{self._log_prefix} Step 1: Configuring input types (INTYPE)...")
@@ -1082,7 +1109,9 @@ class Lakeshore224Driver(BaseReadDevice):
 
         # Step 2: Configure curves (INCRV).
         curve_policy = str(self._device_opts.get("curve_policy", "verify")).lower()
-        missing_curve_policy = str(self._device_opts.get("missing_curve_policy", "warn_only")).lower()
+        missing_curve_policy = str(
+            self._device_opts.get("missing_curve_policy", "warn_only")
+        ).lower()
         inputs_needing_curves = self._inputs_using_temperature()
 
         if inputs_needing_curves:
@@ -1104,9 +1133,7 @@ class Lakeshore224Driver(BaseReadDevice):
         resp = self._query_paced(f"INTYPE? {input_name}").strip()
         parts = [p.strip() for p in resp.split(",")]
         if len(parts) < 5:
-            raise ValueError(
-                f"INTYPE verify failed for {input_name}: malformed response {resp!r}"
-            )
+            raise ValueError(f"INTYPE verify failed for {input_name}: malformed response {resp!r}")
 
         sensor_code = int(parts[0])
         autorange_code = int(parts[1])
@@ -1347,24 +1374,27 @@ class Lakeshore224Driver(BaseReadDevice):
 
             if is_missing_curve:
                 meta["error"] = "missing_curve"
-                if "status" not in meta: meta["status"] = {}
+                if "status" not in meta:
+                    meta["status"] = {}
                 # Ensure status is a dict (it might be if we just loaded it)
                 if isinstance(meta["status"], dict):
                     meta["status"]["missing_curve"] = True
 
                 if missing_policy == "fail":
                     # If policy is fail, we should probably raise visibility or just log error
-                    logger.error(f"{self._log_prefix} Signal {spec.signal_id}: Missing curve detected (val={val}).")
-                    val = float('nan')
+                    logger.error(
+                        f"{self._log_prefix} Signal {spec.signal_id}: Missing curve detected (val={val})."
+                    )
+                    val = float("nan")
                 elif missing_policy == "warn_only":
-                    val = float('nan')
+                    val = float("nan")
                 elif missing_policy == "fallback_to_sensor_units":
                     # We can't actually provide sensor units here without another query,
                     # which breaks the read() flow.
                     # We will emit NaN but with a specific note.
                     # Or we could try to read SRDG? on demand, but that might be slow.
                     # For now, treat as NaN with metadata hint.
-                    val = float('nan')
+                    val = float("nan")
                     meta["fallback_suggestion"] = "Use sensor_units readout"
 
             out[spec.signal_id] = SampleChunk(
@@ -1392,15 +1422,12 @@ class Lakeshore224Driver(BaseReadDevice):
                 vals.append(float(parts[i]))
             except Exception as e:
                 raise ValueError(
-                    f"Failed parsing bulk value {i+1} for '{cmd} 0': {parts[i]!r}"
+                    f"Failed parsing bulk value {i + 1} for '{cmd} 0': {parts[i]!r}"
                 ) from e
         return vals
 
     def _try_individual_read(
-        self,
-        cmd: str,
-        input_name: str,
-        out: Dict[Tuple[str, str], float]
+        self, cmd: str, input_name: str, out: Dict[Tuple[str, str], float]
     ) -> None:
         """Try to read a single input individually."""
         try:
@@ -1530,7 +1557,8 @@ class Lakeshore224Driver(BaseReadDevice):
                             "format": data_format,
                             "limit": limit,
                             "coefficient": coeff,
-                            "display": f"{name} (curve {slot})" + (f" SN:{serial}" if serial else ""),
+                            "display": f"{name} (curve {slot})"
+                            + (f" SN:{serial}" if serial else ""),
                         }
             except Exception as e:
                 logger.debug(f"{self._log_prefix} Failed to query curve {slot}: {e}")
@@ -1564,7 +1592,9 @@ class Lakeshore224Driver(BaseReadDevice):
                 sensor_code = int(parts[0])
                 units_code = int(parts[4])
                 return {
-                    "sensor_type": _SENSOR_TYPE_FROM_CODE.get(sensor_code, f"Unknown ({sensor_code})"),
+                    "sensor_type": _SENSOR_TYPE_FROM_CODE.get(
+                        sensor_code, f"Unknown ({sensor_code})"
+                    ),
                     "sensor_type_code": sensor_code,
                     "autorange": bool(int(parts[1])),
                     "range_code": int(parts[2]),
@@ -1588,4 +1618,3 @@ class Lakeshore224Driver(BaseReadDevice):
         except Exception as e:
             logger.warning(f"{self._log_prefix} Failed to query INCRV for {input_name}: {e}")
             return 0
-

@@ -199,11 +199,13 @@ class TestTopologyDiscovery:
 
     def test_discover_cards(self):
         """Discover installed cards."""
-        sess = MockSession(installed_cards={
-            100: "34901A",
-            200: "34902A",
-            300: None,
-        })
+        sess = MockSession(
+            installed_cards={
+                100: "34901A",
+                200: "34902A",
+                300: None,
+            }
+        )
         driver = Keysight34970ADriver("dev1", sess)
         channels = driver.list_channels()
 
@@ -219,11 +221,13 @@ class TestTopologyDiscovery:
 
     def test_non_scannable_not_exposed(self):
         """Non-scannable modules don't expose channels."""
-        sess = MockSession(installed_cards={
-            100: "34903A",  # Actuator
-            200: "34901A",
-            300: None,
-        })
+        sess = MockSession(
+            installed_cards={
+                100: "34903A",  # Actuator
+                200: "34901A",
+                300: None,
+            }
+        )
         driver = Keysight34970ADriver("dev1", sess)
         channels = driver.list_channels()
 
@@ -423,4 +427,3 @@ class TestAcquisition:
         driver.stop_acquisition()
 
         assert any("ABOR" in w for w in sess.writes)
-

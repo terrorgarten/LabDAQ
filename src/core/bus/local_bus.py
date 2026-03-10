@@ -116,12 +116,12 @@ class LocalBus(AbstractBus):
                 self._reliable_published += 1
 
     def subscribe(
-            self,
-            topic_prefix: str | Iterable[str],
-            handler: Callable[[str, Any], None],
-            queue_size: int | None = None,
-            drop_if_full: bool = True,
-            name: str | None = None,
+        self,
+        topic_prefix: str | Iterable[str],
+        handler: Callable[[str, Any], None],
+        queue_size: int | None = None,
+        drop_if_full: bool = True,
+        name: str | None = None,
     ) -> Subscription:
         with self._lock:
             if self._closed:
@@ -136,6 +136,7 @@ class LocalBus(AbstractBus):
 
             def worker_loop() -> None:
                 import logging
+
                 log = logging.getLogger(__name__)
                 while True:
                     item = q.get()

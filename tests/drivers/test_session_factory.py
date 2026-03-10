@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.drivers.session.exceptions import SessionConfigurationError
 from src.drivers.session.factory import (
     create_session,

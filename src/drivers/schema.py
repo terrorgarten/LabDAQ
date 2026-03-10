@@ -7,8 +7,10 @@ from pydantic import BaseModel, Field
 
 class ParameterOption(BaseModel):
     """Represents a single option in a selection list."""
+
     label: str
     value: Any
+
 
 class DriverParameter(BaseModel):
     """
@@ -45,6 +47,7 @@ class DriverParameter(BaseModel):
                     e.g. {"mode": ["DCV", "ACV"]} - visible when mode is DCV or ACV
                     e.g. {"add_noise": True} - visible when add_noise is True
     """
+
     name: str
     label: str
     type: Literal["select", "float", "int", "bool", "text"]
@@ -126,6 +129,7 @@ class DeviceGlobalConfigDefinition(BaseModel):
         - DAQ6510: Power line frequency setting
         - Demo driver: Simulation quality mode
     """
+
     parameters: List[DriverParameter] = Field(default_factory=list)
 
 
@@ -146,6 +150,7 @@ class DeviceSignalConfigDefinition(BaseModel):
         - LakeShore: readout type (temperature_K, sensor_units)
         - Demo: waveform, frequency, amplitude, noise settings
     """
+
     channels: List[str] = Field(default_factory=list)
     parameters: List[DriverParameter] = Field(default_factory=list)
 

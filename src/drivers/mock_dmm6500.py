@@ -54,7 +54,17 @@ _RANGES_BY_FUNCTION: Dict[str, List[str]] = {
 
 _NPLC_OPTIONS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0]
 _AUTOZERO_OPTIONS = ["ON", "OFF", "ONCE"]
-_WAVEFORMS = ["sine", "cosine", "triangle", "square", "sawtooth", "steps", "noise", "random_walk", "constant"]
+_WAVEFORMS = [
+    "sine",
+    "cosine",
+    "triangle",
+    "square",
+    "sawtooth",
+    "steps",
+    "noise",
+    "random_walk",
+    "constant",
+]
 _PERIODIC_WAVEFORMS = {"sine", "cosine", "triangle", "square", "sawtooth", "steps"}
 
 _DEFAULT_GLOBALS: Dict[str, Any] = {
@@ -294,7 +304,10 @@ class MockDmm6500(BaseReadDevice):
             label="Signal Waveform",
             type="select",
             default="sine",
-            options=[ParameterOption(label=name.replace("_", " ").title(), value=name) for name in _WAVEFORMS],
+            options=[
+                ParameterOption(label=name.replace("_", " ").title(), value=name)
+                for name in _WAVEFORMS
+            ],
             description="Synthetic source waveform emitted by the mock.",
         )
 
@@ -424,7 +437,9 @@ class MockDmm6500(BaseReadDevice):
             raise ValueError("random_seed must be >= -1.")
 
     @classmethod
-    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+    def validate_signal_configuration(
+        cls, settings: ReadSettings, channel: str | None = None
+    ) -> None:
         super().validate_signal_configuration(settings, channel)
 
         normalized_channel = str(channel or "").strip().lower()
@@ -485,7 +500,9 @@ class MockDmm6500(BaseReadDevice):
         if not channel_settings:
             raise ValueError("No channels configured.")
         if len(channel_settings) != 1:
-            raise ValueError("MockDmm6500 supports only one configured signal mapped to channel 'ch1'.")
+            raise ValueError(
+                "MockDmm6500 supports only one configured signal mapped to channel 'ch1'."
+            )
 
         signal_key, settings = next(iter(channel_settings.items()))
         channel_raw = settings.options.get("channel", signal_key)
@@ -719,7 +736,9 @@ class MockDmm6500(BaseReadDevice):
 
         now = time.monotonic()
         if reset or self._offline_next_start_monotonic is None:
-            initial_delay = max(0.0, float(self.device_settings.get("offline_initial_delay_s", 0.0)))
+            initial_delay = max(
+                0.0, float(self.device_settings.get("offline_initial_delay_s", 0.0))
+            )
             initial_delay += self._offline_jitter_seconds()
             self._offline_next_start_monotonic = max(now, now + initial_delay)
             self._offline_until_monotonic = None
@@ -756,9 +775,16 @@ class MockDmm6500(BaseReadDevice):
         if self._offline_until_monotonic is not None and now >= self._offline_until_monotonic:
             self._offline_until_monotonic = None
 
-        while self._offline_next_start_monotonic is not None and now >= self._offline_next_start_monotonic:
+        while (
+            self._offline_next_start_monotonic is not None
+            and now >= self._offline_next_start_monotonic
+        ):
             outage_end = self._offline_next_start_monotonic + self._offline_duration_seconds()
-            next_start = self._offline_next_start_monotonic + self._offline_period_seconds() + self._offline_jitter_seconds()
+            next_start = (
+                self._offline_next_start_monotonic
+                + self._offline_period_seconds()
+                + self._offline_jitter_seconds()
+            )
             self._offline_next_start_monotonic = max(next_start, outage_end)
 
             if now < outage_end:
@@ -767,4 +793,3 @@ class MockDmm6500(BaseReadDevice):
                 raise SessionCommunicationError(
                     f"{self.id}: simulated offline, recovering in {remaining:.2f}s."
                 )
-

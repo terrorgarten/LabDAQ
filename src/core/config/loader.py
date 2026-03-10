@@ -12,4 +12,3 @@ def load_system_config(path: str | Path) -> SystemConfig:
     with open(path, "r", encoding="utf-8") as fh:
         raw: Any = yaml.safe_load(fh)
     return SystemConfig.model_validate(raw)
-

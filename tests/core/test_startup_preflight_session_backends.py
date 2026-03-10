@@ -145,7 +145,9 @@ def test_run_startup_preflight_visa_path_uses_resource_manager(monkeypatch) -> N
         "src.core.acquisition.startup_preflight.load_system_config",
         lambda _path: config,
     )
-    monkeypatch.setattr("src.core.acquisition.startup_preflight.pyvisa.ResourceManager", lambda: fake_rm)
+    monkeypatch.setattr(
+        "src.core.acquisition.startup_preflight.pyvisa.ResourceManager", lambda: fake_rm
+    )
 
     def _discover(resource_manager, _device_configs):
         assert resource_manager is fake_rm
@@ -172,7 +174,9 @@ def test_run_startup_preflight_uses_passive_probe_for_34970_devices(monkeypatch)
         "src.core.acquisition.startup_preflight.load_system_config",
         lambda _path: config,
     )
-    monkeypatch.setattr("src.core.acquisition.startup_preflight.pyvisa.ResourceManager", lambda: fake_rm)
+    monkeypatch.setattr(
+        "src.core.acquisition.startup_preflight.pyvisa.ResourceManager", lambda: fake_rm
+    )
     monkeypatch.setattr(
         "src.core.acquisition.startup_preflight.discover_devices",
         lambda _resource_manager, _device_configs: {"dev1": fake_driver},

@@ -114,7 +114,9 @@ def test_configure_channels_accepts_signal_key_when_channel_option_present() -> 
 def test_read_single_and_buffered_shapes_and_meta() -> None:
     sess = MockSession("MOCK_DMM6500::SIM")
     dev = MockDmm6500("dev1", sess)
-    dev.configure_device({"transport_latency_ms": 0.0, "transport_jitter_ms": 0.0, "random_seed": 1})
+    dev.configure_device(
+        {"transport_latency_ms": 0.0, "transport_jitter_ms": 0.0, "random_seed": 1}
+    )
 
     single_settings = ReadSettings(
         mode=ReadMode.SINGLE,
@@ -217,4 +219,3 @@ def test_force_offline_blocks_all_reads() -> None:
 
     with pytest.raises(SessionCommunicationError):
         dev.read()
-

@@ -6,10 +6,9 @@ from typing import Any
 
 import numpy as np
 import pytest
-
-from src.core.models import ReadMode, SampleBatch
-from src.core.config.models import UiConfig
 import src.core.sinks.ui.sink as ui_sink_module
+from src.core.config.models import UiConfig
+from src.core.models import ReadMode, SampleBatch
 from src.core.sinks.ui.sink import PyQtGraphSink
 
 

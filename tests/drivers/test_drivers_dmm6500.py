@@ -77,7 +77,9 @@ def test_configure_channels_validates_channel_and_normalizes_batch(driver: Dmm65
         driver.configure_channels({"ch2": single_settings})
 
 
-def test_configure_channels_accepts_signal_id_key_when_channel_in_options(driver: Dmm6500Driver) -> None:
+def test_configure_channels_accepts_signal_id_key_when_channel_in_options(
+    driver: Dmm6500Driver,
+) -> None:
     settings = ReadSettings(
         mode=ReadMode.SINGLE,
         rate_hz=10.0,
@@ -88,7 +90,9 @@ def test_configure_channels_accepts_signal_id_key_when_channel_in_options(driver
     assert "ch1" in driver._channel_settings
 
 
-def test_start_acquisition_single_mode_emits_expected_scpi(driver: Dmm6500Driver, session: MockSession) -> None:
+def test_start_acquisition_single_mode_emits_expected_scpi(
+    driver: Dmm6500Driver, session: MockSession
+) -> None:
     settings = ReadSettings(mode=ReadMode.SINGLE, rate_hz=10.0, batch_size=1, options={})
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
@@ -106,14 +110,16 @@ def test_start_acquisition_single_mode_emits_expected_scpi(driver: Dmm6500Driver
 
 
 def test_start_acquisition_buffered_mode(driver: Dmm6500Driver, session: MockSession) -> None:
-    settings = ReadSettings(mode=ReadMode.BUFFERED, rate_hz=50.0, batch_size=4, options={"range": "10"})
+    settings = ReadSettings(
+        mode=ReadMode.BUFFERED, rate_hz=50.0, batch_size=4, options={"range": "10"}
+    )
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
 
     # Buffered mode uses a trigger block program and a circular trace buffer.
-    assert ":TRAC:CLE \"defbuffer1\"" in session.writes
+    assert ':TRAC:CLE "defbuffer1"' in session.writes
     assert any(cmd.startswith(":TRAC:POIN ") for cmd in session.writes)
-    assert ":TRIG:BLOC:MEAS 2, \"defbuffer1\"" in session.writes
+    assert ':TRIG:BLOC:MEAS 2, "defbuffer1"' in session.writes
     assert session.writes[-1] == ":INIT"
 
 
@@ -129,7 +135,9 @@ def test_read_single_mode_returns_chunk(driver: Dmm6500Driver, session: MockSess
     assert np.isclose(chunk.values[0], 1.23)
 
 
-def test_read_buffered_mode_returns_expected_dt(driver: Dmm6500Driver, session: MockSession) -> None:
+def test_read_buffered_mode_returns_expected_dt(
+    driver: Dmm6500Driver, session: MockSession
+) -> None:
     # Prime the specific buffer queries used by the implementation.
     session.prime_response(':TRAC:ACT:END? "defbuffer1"', ["4"])
     session.prime_response(':TRAC:ACT:STAR? "defbuffer1"', ["1", "1"])

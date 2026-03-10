@@ -1,4 +1,5 @@
 """Plugin worker: subscribes to signals, runs plugins, publishes outputs."""
+
 from __future__ import annotations
 
 import logging
@@ -193,13 +194,9 @@ class PluginWorker(threading.Thread):
         batches_to_process: List[Dict[str, SampleChunk]] = []
         with self._buffer_condition:
             while all(len(buf) > 0 for buf in self._buffers.values()):
-                head_batches = {
-                    sig_id: buf[0]
-                    for sig_id, buf in self._buffers.items()
-                }
+                head_batches = {sig_id: buf[0] for sig_id, buf in self._buffers.items()}
                 head_times = {
-                    sig_id: self._batch_time(batch)
-                    for sig_id, batch in head_batches.items()
+                    sig_id: self._batch_time(batch) for sig_id, batch in head_batches.items()
                 }
                 min_sig = min(head_times, key=head_times.get)
                 max_sig = max(head_times, key=head_times.get)
@@ -297,7 +294,11 @@ class PluginWorker(threading.Thread):
 
     @staticmethod
     def _batch_time(batch: SampleBatch) -> float:
-        count = int(batch.values.shape[0]) if getattr(batch.values, "ndim", 1) > 0 else int(batch.values.size)
+        count = (
+            int(batch.values.shape[0])
+            if getattr(batch.values, "ndim", 1) > 0
+            else int(batch.values.size)
+        )
         if batch.dt is not None and batch.dt > 0 and count > 1:
             return float(batch.t0) + (float(batch.dt) * float(count - 1) * 0.5)
         return float(batch.t0)
@@ -312,4 +313,3 @@ class PluginWorker(threading.Thread):
 
     def _subscriber_name(self) -> str:
         return f"plugin:{self._plugin_id()}"
-

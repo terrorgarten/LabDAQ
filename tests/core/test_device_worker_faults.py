@@ -96,7 +96,9 @@ class _RestartNeedsSessionRefreshDevice(_FlakyDevice):
     def start_acquisition(self) -> None:
         self.start_calls += 1
         if self._needs_session_refresh and self.session.reconnect_calls == 0:
-            raise SessionCommunicationError("Failed to write to 'TCPIP::1.2.3.4::INSTR': VI_ERROR_CONN_LOST")
+            raise SessionCommunicationError(
+                "Failed to write to 'TCPIP::1.2.3.4::INSTR': VI_ERROR_CONN_LOST"
+            )
         self._needs_session_refresh = False
         self.started = True
 

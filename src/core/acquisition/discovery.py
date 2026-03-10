@@ -63,7 +63,9 @@ def discover_devices(
             ) from exc
         except SessionConnectionError as exc:
             logger.error("Failed to connect to device '%s': %s", dev_cfg.id, exc)
-            raise DeviceDiscoveryError(f"Failed to connect to device '{dev_cfg.id}': {exc}") from exc
+            raise DeviceDiscoveryError(
+                f"Failed to connect to device '{dev_cfg.id}': {exc}"
+            ) from exc
         except SessionError as exc:
             logger.error("Session error for device '%s': %s", dev_cfg.id, exc)
             raise DeviceDiscoveryError(f"Session error for device '{dev_cfg.id}': {exc}") from exc
@@ -83,7 +85,9 @@ def discover_devices(
         except (ImportError, KeyError, TypeError, ValueError) as exc:
             session.close()
             logger.error("Failed to create driver for device '%s': %s", dev_cfg.id, exc)
-            raise DeviceDiscoveryError(f"Failed to create driver for device '{dev_cfg.id}': {exc}") from exc
+            raise DeviceDiscoveryError(
+                f"Failed to create driver for device '{dev_cfg.id}': {exc}"
+            ) from exc
         except Exception:
             session.close()
             logger.exception("Unexpected error creating driver for device '%s'", dev_cfg.id)

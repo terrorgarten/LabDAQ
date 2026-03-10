@@ -55,6 +55,7 @@ class CsvSink(BaseSink):
 
         if auto_timestamp:
             from datetime import datetime
+
             timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             self.filename = f"{timestamp}_{filename}"
         else:
@@ -170,7 +171,17 @@ class CsvSink(BaseSink):
 
     def _create_writer(self) -> csv.DictWriter:
         assert self._fh is not None
-        fieldnames = ["timestamp", "signal_id", "mode", "dt", "value_index", "value", "value_x", "value_y", "rtt_ms"]
+        fieldnames = [
+            "timestamp",
+            "signal_id",
+            "mode",
+            "dt",
+            "value_index",
+            "value",
+            "value_x",
+            "value_y",
+            "rtt_ms",
+        ]
         writer = csv.DictWriter(self._fh, fieldnames=fieldnames)
         if self._fh.tell() == 0:
             writer.writeheader()
@@ -178,6 +189,7 @@ class CsvSink(BaseSink):
 
     def _write_chunk(self, chunk: SampleChunk | SampleBatch) -> int:
         import numpy as np
+
         assert self._csv_writer is not None
 
         values_array = np.asarray(chunk.values)

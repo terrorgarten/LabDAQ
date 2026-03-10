@@ -48,23 +48,23 @@ _CURVE_MODES = {"existing", "standard", "user"}
 # Standard curve names from Model 218 manual
 # These are the factory-installed curves
 _STANDARD_CURVE_NAMES: Dict[int, str] = {
-    1: "DT-470",      # Silicon diode
-    2: "DT-500",      # Silicon diode
-    3: "CTI",         # Cernox
-    4: "DT-670",      # Silicon diode
-    6: "PT-100",      # Platinum RTD
-    7: "PT-1000",     # Platinum RTD
+    1: "DT-470",  # Silicon diode
+    2: "DT-500",  # Silicon diode
+    3: "CTI",  # Cernox
+    4: "DT-670",  # Silicon diode
+    6: "PT-100",  # Platinum RTD
+    7: "PT-1000",  # Platinum RTD
 }
 
 # Map sensor types to compatible standard curves
 # "During curve selection only curves appropriate for the sensor type will be displayed"
 _CURVES_BY_SENSOR_TYPE: Dict[str, List[int]] = {
-    "2.5V Diode": [1, 2, 4],       # DT-470, DT-500, DT-670
-    "7.5V Diode": [1, 2, 4],       # DT-470, DT-500, DT-670
-    "250 Ohm Plat": [6, 7],        # PT-100, PT-1000
-    "500 Ohm Plat": [6, 7],        # PT-100, PT-1000
-    "5k Ohm Plat": [6, 7],         # PT-100, PT-1000
-    "Cernox": [3],                 # CTI (Cernox curves)
+    "2.5V Diode": [1, 2, 4],  # DT-470, DT-500, DT-670
+    "7.5V Diode": [1, 2, 4],  # DT-470, DT-500, DT-670
+    "250 Ohm Plat": [6, 7],  # PT-100, PT-1000
+    "500 Ohm Plat": [6, 7],  # PT-100, PT-1000
+    "5k Ohm Plat": [6, 7],  # PT-100, PT-1000
+    "Cernox": [3],  # CTI (Cernox curves)
 }
 
 # Categorize sensor types for UI grouping
@@ -72,17 +72,20 @@ _DIODE_SENSOR_TYPES = {"2.5V Diode", "7.5V Diode"}
 _PLATINUM_SENSOR_TYPES = {"250 Ohm Plat", "500 Ohm Plat", "5k Ohm Plat"}
 _CERNOX_SENSOR_TYPES = {"Cernox"}
 
+
 # Standard curves (1-9) typically include factory diode and platinum curves
 # User curves (21-28) map to inputs 1-8 respectively
 def _user_curve_for_input(input_num: int) -> int:
     """Map input number (1-8) to its user curve slot (21-28)."""
     return 20 + input_num
 
+
 def _input_from_user_curve(curve_num: int) -> int:
     """Map user curve number (21-28) back to input (1-8)."""
     if 21 <= curve_num <= 28:
         return curve_num - 20
     return 0
+
 
 # Backward compatible mapping: prior driver used "units" selection to choose a query
 _UNITS_TO_READOUT: Dict[str, str] = {
@@ -135,9 +138,9 @@ class Lakeshore218Driver(BaseReadDevice):
     def __init__(self, device_id: str, session: InstrumentSession):
         super().__init__(device_id, session)
 
-        if hasattr(session, 'resource_name') and 'SOCKET' in session.resource_name:
-            session.read_termination = '\n'
-            session.write_termination = '\n'
+        if hasattr(session, "resource_name") and "SOCKET" in session.resource_name:
+            session.read_termination = "\n"
+            session.write_termination = "\n"
 
         self._signals: Dict[str, _SignalSpec] = {}
         self._raw_signal_options: Dict[str, Dict[str, Any]] = {}
@@ -180,15 +183,15 @@ class Lakeshore218Driver(BaseReadDevice):
         # Standard curve names from Model 218 manual
         # 1-5 Diode, 6-9 Platinum
         model_218_curves = {
-            1: "DT-470",      # Silicon diode
-            2: "DT-500",      # Silicon diode
-            3: "CTI (Diode)", # Cernox/Diode? Manual lists CTI in diode group
-            4: "DT-670",      # Silicon diode
-            5: "DT-500-D",    # Silicon diode (assumed)
-            6: "PT-100",      # Platinum RTD
-            7: "PT-1000",     # Platinum RTD
-            8: "PT-100 (Sub)",# Platinum RTD
-            9: "PT-1000 (Sub)"# Platinum RTD
+            1: "DT-470",  # Silicon diode
+            2: "DT-500",  # Silicon diode
+            3: "CTI (Diode)",  # Cernox/Diode? Manual lists CTI in diode group
+            4: "DT-670",  # Silicon diode
+            5: "DT-500-D",  # Silicon diode (assumed)
+            6: "PT-100",  # Platinum RTD
+            7: "PT-1000",  # Platinum RTD
+            8: "PT-100 (Sub)",  # Platinum RTD
+            9: "PT-1000 (Sub)",  # Platinum RTD
         }
 
         standard_curves_info = {}
@@ -196,7 +199,7 @@ class Lakeshore218Driver(BaseReadDevice):
             name = model_218_curves.get(curve_num, f"Standard Curve {curve_num}")
             standard_curves_info[curve_num] = {
                 "name": name,
-                "display": f"{name} (curve {curve_num})"
+                "display": f"{name} (curve {curve_num})",
             }
 
         # Simplified compatibility map - manual says checking type is key
@@ -218,37 +221,33 @@ class Lakeshore218Driver(BaseReadDevice):
             # Advertise friendly channel names A1-B8
             "channels": [f"A{i}" for i in range(1, 5)] + [f"B{i}" for i in range(5, 9)],
             "sensor_types": _SENSOR_TYPE_NAMES,
-
             "readouts": list(_READOUTS.keys()),
             "readout_map": {
                 "temperature_K": "Temperature (K)",
                 "temperature_C": "Temperature (°C)",
                 "sensor_units": "Sensor Units",
-                "linear": "Linear"
+                "linear": "Linear",
             },
-
             "standard_curves": standard_curves_info,
             "curves_by_sensor_type": {
                 stype: [
-                    {"number": num, "name": model_218_curves.get(num, f"Curve {num}"), "display": f"{model_218_curves.get(num, f'Curve {num}')} (curve {num})"}
+                    {
+                        "number": num,
+                        "name": model_218_curves.get(num, f"Curve {num}"),
+                        "display": f"{model_218_curves.get(num, f'Curve {num}')} (curve {num})",
+                    }
                     for num in nums
                 ]
                 for stype, nums in curves_by_sensor_map.items()
             },
-
             # Sensor Mapping Strategy
             "sensor_map_strategy": "global_groups",
             "sensor_groups": _INPUT_GROUPS,
-            "group_sensor_option_map": {
-                "A": "group_a_sensor_type",
-                "B": "group_b_sensor_type"
-            },
-
+            "group_sensor_option_map": {"A": "group_a_sensor_type", "B": "group_b_sensor_type"},
             "read_strategies": sorted(_READ_STRATEGIES),
             "curve_policies": sorted(_CURVE_POLICIES),
             "curve_modes": sorted(_CURVE_MODES),
             "filter_policies": sorted(_FILTER_POLICIES),
-
             "defaults": {
                 "group_a_sensor_type": "2.5V Diode",
                 "group_b_sensor_type": "2.5V Diode",
@@ -278,7 +277,7 @@ class Lakeshore218Driver(BaseReadDevice):
             type="select",
             default="2.5V Diode",
             options=sensor_options,
-            description="Sensor type for inputs 1-4."
+            description="Sensor type for inputs 1-4.",
         )
         group_b = DriverParameter(
             name="group_b_sensor_type",
@@ -286,7 +285,7 @@ class Lakeshore218Driver(BaseReadDevice):
             type="select",
             default="2.5V Diode",
             options=sensor_options,
-            description="Sensor type for inputs 5-8."
+            description="Sensor type for inputs 5-8.",
         )
 
         read_strategy = DriverParameter(
@@ -296,10 +295,10 @@ class Lakeshore218Driver(BaseReadDevice):
             options=[
                 ParameterOption(label="Auto", value="auto"),
                 ParameterOption(label="Force Bulk", value="force_bulk"),
-                ParameterOption(label="Force Individual", value="force_individual")
+                ParameterOption(label="Force Individual", value="force_individual"),
             ],
             default="auto",
-            description="Optimize reading efficiency."
+            description="Optimize reading efficiency.",
         )
 
         bulk_threshold = DriverParameter(
@@ -309,7 +308,7 @@ class Lakeshore218Driver(BaseReadDevice):
             default=2,
             min=2,
             max=8,
-            description="Minimum channels to trigger bulk read."
+            description="Minimum channels to trigger bulk read.",
         )
 
         curve_policy = DriverParameter(
@@ -319,10 +318,10 @@ class Lakeshore218Driver(BaseReadDevice):
             options=[
                 ParameterOption(label="Ignore", value="ignore"),
                 ParameterOption(label="Verify", value="verify"),
-                ParameterOption(label="Set", value="set")
+                ParameterOption(label="Set", value="set"),
             ],
             default="verify",
-            description="How to handle curve configuration."
+            description="How to handle curve configuration.",
         )
 
         missing_curve_policy = DriverParameter(
@@ -332,9 +331,9 @@ class Lakeshore218Driver(BaseReadDevice):
             options=[
                 ParameterOption(label="Fail", value="fail"),
                 ParameterOption(label="Warn Only", value="warn_only"),
-                ParameterOption(label="Fallback to Sensor Units", value="fallback_to_sensor_units")
+                ParameterOption(label="Fallback to Sensor Units", value="fallback_to_sensor_units"),
             ],
-            default="warn_only"
+            default="warn_only",
         )
 
         filter_policy = DriverParameter(
@@ -344,30 +343,40 @@ class Lakeshore218Driver(BaseReadDevice):
             options=[
                 ParameterOption(label="Leave Existing", value="leave"),
                 ParameterOption(label="Force Off", value="force_off"),
-                ParameterOption(label="Set Configured", value="set")
+                ParameterOption(label="Set Configured", value="set"),
             ],
             default="leave",
-            description="Controls input digital filtering."
+            description="Controls input digital filtering.",
         )
 
         filter_on = DriverParameter(
-            name="filter_on", label="Filter Enable (Default)", type="bool", default=False,
-            visible_if={"filter_policy": "set"}
+            name="filter_on",
+            label="Filter Enable (Default)",
+            type="bool",
+            default=False,
+            visible_if={"filter_policy": "set"},
         )
         filter_points = DriverParameter(
-            name="filter_points", label="Filter Points", type="int", default=5, min=2, max=64,
-            visible_if={"filter_policy": "set"}
+            name="filter_points",
+            label="Filter Points",
+            type="int",
+            default=5,
+            min=2,
+            max=64,
+            visible_if={"filter_policy": "set"},
         )
         filter_window = DriverParameter(
-            name="filter_window", label="Filter Window (%)", type="int", default=2, min=1, max=10,
-            visible_if={"filter_policy": "set"}
+            name="filter_window",
+            label="Filter Window (%)",
+            type="int",
+            default=2,
+            min=1,
+            max=10,
+            visible_if={"filter_policy": "set"},
         )
 
         status_enabled = DriverParameter(
-            name="status_enabled",
-            label="Enable Status Polling",
-            type="bool",
-            default=False
+            name="status_enabled", label="Enable Status Polling", type="bool", default=False
         )
 
         status_period_s = DriverParameter(
@@ -376,16 +385,23 @@ class Lakeshore218Driver(BaseReadDevice):
             type="float",
             default=1.0,
             min=0.1,
-            visible_if={"status_enabled": True}
+            visible_if={"status_enabled": True},
         )
 
         return DeviceGlobalConfigDefinition(
             parameters=[
-                group_a, group_b,
-                read_strategy, bulk_threshold,
-                curve_policy, missing_curve_policy,
-                filter_policy, filter_on, filter_points, filter_window,
-                status_enabled, status_period_s
+                group_a,
+                group_b,
+                read_strategy,
+                bulk_threshold,
+                curve_policy,
+                missing_curve_policy,
+                filter_policy,
+                filter_on,
+                filter_points,
+                filter_window,
+                status_enabled,
+                status_period_s,
             ]
         )
 
@@ -397,7 +413,7 @@ class Lakeshore218Driver(BaseReadDevice):
             "temperature_K": "Temperature (K)",
             "temperature_C": "Temperature (°C)",
             "sensor_units": "Sensor Units",
-            "linear": "Linear"
+            "linear": "Linear",
         }
         for key in _READOUTS.keys():
             label = friendly_map.get(key, key)
@@ -408,7 +424,7 @@ class Lakeshore218Driver(BaseReadDevice):
             label="Readout",
             type="select",
             default="sensor_units",
-            options=readout_options
+            options=readout_options,
         )
 
         # 2. Curve Mode Parameter (only relevant for temperature readouts)
@@ -422,7 +438,7 @@ class Lakeshore218Driver(BaseReadDevice):
                 ParameterOption(label="Standard Curve", value="standard"),
                 ParameterOption(label="User Curve (This Input)", value="user"),
             ],
-            description="How to configure the temperature curve for this input"
+            description="How to configure the temperature curve for this input",
         )
 
         # 3. Standard Curve Selection (only when curve_mode = "standard")
@@ -439,15 +455,14 @@ class Lakeshore218Driver(BaseReadDevice):
             type="select",
             default=1,
             options=standard_curve_options,
-            description="Factory-installed calibration curve for common sensors"
+            description="Factory-installed calibration curve for common sensors",
         )
 
         # Channels: expose friendly names A1-A4, B5-B8
         channels = [f"A{i}" for i in range(1, 5)] + [f"B{i}" for i in range(5, 9)]
 
         return DeviceSignalConfigDefinition(
-            channels=channels,
-            parameters=[readout_param, curve_mode_param, standard_curve_param]
+            channels=channels, parameters=[readout_param, curve_mode_param, standard_curve_param]
         )
 
     @classmethod
@@ -461,7 +476,9 @@ class Lakeshore218Driver(BaseReadDevice):
                 raise ValueError(f"Invalid Group B sensor type: {settings['group_b_sensor_type']}")
 
     @classmethod
-    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+    def validate_signal_configuration(
+        cls, settings: ReadSettings, channel: str | None = None
+    ) -> None:
         opts = settings.options
 
         # Validate Readout
@@ -469,7 +486,7 @@ class Lakeshore218Driver(BaseReadDevice):
         # Legacy "units" check omitted for brevity, assuming new config style
         if readout and readout not in _READOUTS:
             if readout in _UNITS_TO_READOUT:
-                pass # Legacy unit code
+                pass  # Legacy unit code
             else:
                 raise ValueError(f"Invalid readout: {readout}")
 
@@ -524,7 +541,11 @@ class Lakeshore218Driver(BaseReadDevice):
         # Helper to get option from device_settings OR channel_settings
         def get_opt(key: str, default: Any) -> Any:
             # Check explicit device settings first
-            if hasattr(self, 'device_settings') and self.device_settings and key in self.device_settings:
+            if (
+                hasattr(self, "device_settings")
+                and self.device_settings
+                and key in self.device_settings
+            ):
                 return self.device_settings[key]
             # Fallback to legacy behavior: check if defined in any channel
             return self._resolve_consistent_opt(channel_settings, key, default)
@@ -537,10 +558,8 @@ class Lakeshore218Driver(BaseReadDevice):
             "filter_policy": get_opt("filter_policy", default="leave"),
             "status_enabled": bool(get_opt("status_enabled", default=False)),
             "status_period_s": float(get_opt("status_period_s", default=1.0)),
-
             "group_a_sensor_type": get_opt("group_a_sensor_type", default=None),
             "group_b_sensor_type": get_opt("group_b_sensor_type", default=None),
-
             # filter defaults for filter_policy=set
             "filter_on": int(get_opt("filter_on", default=0)),
             "filter_points": int(get_opt("filter_points", default=2)),
@@ -549,7 +568,9 @@ class Lakeshore218Driver(BaseReadDevice):
 
         read_strategy = str(self._device_opts["read_strategy"]).lower()
         if read_strategy not in _READ_STRATEGIES:
-            raise ValueError(f"Invalid read_strategy '{read_strategy}'. Must be one of {sorted(_READ_STRATEGIES)}")
+            raise ValueError(
+                f"Invalid read_strategy '{read_strategy}'. Must be one of {sorted(_READ_STRATEGIES)}"
+            )
 
         bulk_threshold = int(self._device_opts["bulk_threshold"])
         if bulk_threshold < 1:
@@ -557,14 +578,20 @@ class Lakeshore218Driver(BaseReadDevice):
 
         curve_policy = str(self._device_opts["curve_policy"]).lower()
         if curve_policy not in _CURVE_POLICIES:
-            raise ValueError(f"Invalid curve_policy '{curve_policy}'. Must be one of {sorted(_CURVE_POLICIES)}")
+            raise ValueError(
+                f"Invalid curve_policy '{curve_policy}'. Must be one of {sorted(_CURVE_POLICIES)}"
+            )
 
         filter_policy = str(self._device_opts["filter_policy"]).lower()
         if filter_policy not in _FILTER_POLICIES:
-            raise ValueError(f"Invalid filter_policy '{filter_policy}'. Must be one of {sorted(_FILTER_POLICIES)}")
+            raise ValueError(
+                f"Invalid filter_policy '{filter_policy}'. Must be one of {sorted(_FILTER_POLICIES)}"
+            )
 
         self._status_enabled = bool(self._device_opts["status_enabled"])
-        self._status_period_s = max(0.1, float(self._device_opts["status_period_s"]))  # avoid too-fast spam
+        self._status_period_s = max(
+            0.1, float(self._device_opts["status_period_s"])
+        )  # avoid too-fast spam
 
         # Build per-signal specs
         signals: Dict[str, _SignalSpec] = {}
@@ -609,7 +636,9 @@ class Lakeshore218Driver(BaseReadDevice):
 
                 if curve_mode == "standard":
                     # Use standard curve 1-9
-                    curve_number = opts.get("standard_curve", opts.get("curve_number", opts.get("curve")))
+                    curve_number = opts.get(
+                        "standard_curve", opts.get("curve_number", opts.get("curve"))
+                    )
                     if curve_number is None:
                         raise ValueError(
                             f"Signal '{signal_id}' uses curve_mode='standard' but no standard_curve specified."
@@ -668,14 +697,20 @@ class Lakeshore218Driver(BaseReadDevice):
 
         # Validate sensor types
         if group_a not in _SENSOR_TYPES:
-            raise ValueError(f"Invalid group_a_sensor_type '{group_a}'. Must be one of {_SENSOR_TYPE_NAMES}")
+            raise ValueError(
+                f"Invalid group_a_sensor_type '{group_a}'. Must be one of {_SENSOR_TYPE_NAMES}"
+            )
         if group_b not in _SENSOR_TYPES:
-            raise ValueError(f"Invalid group_b_sensor_type '{group_b}'. Must be one of {_SENSOR_TYPE_NAMES}")
+            raise ValueError(
+                f"Invalid group_b_sensor_type '{group_b}'. Must be one of {_SENSOR_TYPE_NAMES}"
+            )
 
         self._group_sensor_type = {"A": group_a, "B": group_b}
         self._group_sensor_code = {"A": _SENSOR_TYPES[group_a], "B": _SENSOR_TYPES[group_b]}
 
-        logger.info(f"{self._log_prefix} Sensor types: Group A (1-4) = {group_a}, Group B (5-8) = {group_b}")
+        logger.info(
+            f"{self._log_prefix} Sensor types: Group A (1-4) = {group_a}, Group B (5-8) = {group_b}"
+        )
 
         # Compute filter configs per channel (used only when filter_policy=set)
         self._filter_cfg_by_channel = self._compute_filter_cfg_by_channel(signals, raw_opts)
@@ -706,7 +741,9 @@ class Lakeshore218Driver(BaseReadDevice):
             sensor_type = self._group_sensor_type[group_name]
             code = self._group_sensor_code[group_name]
             channels = "1-4" if group_name == "A" else "5-8"
-            logger.info(f"{self._log_prefix}   Group {group_name} (Ch {channels}): {sensor_type} (code {code})")
+            logger.info(
+                f"{self._log_prefix}   Group {group_name} (Ch {channels}): {sensor_type} (code {code})"
+            )
             self._write(f"INTYPE {group_name}, {code}")
 
         # STEP 2: Enable only needed channels; disable others to increase effective update rate
@@ -740,7 +777,9 @@ class Lakeshore218Driver(BaseReadDevice):
         channels_requiring_curve = self._channels_using_device_temperature()
 
         if channels_requiring_curve:
-            logger.info(f"{self._log_prefix} Step 4: Configuring temperature curves (INCRV), policy='{curve_policy}'...")
+            logger.info(
+                f"{self._log_prefix} Step 4: Configuring temperature curves (INCRV), policy='{curve_policy}'..."
+            )
 
             if curve_policy in {"set", "verify"}:
                 curve_map = self._curve_map_for_channels(channels_requiring_curve)
@@ -767,7 +806,9 @@ class Lakeshore218Driver(BaseReadDevice):
 
                         # Query the curve name for better logging
                         curve_name = self._query_curve_name(curve)
-                        logger.info(f"{self._log_prefix}   Setting Input {ch} → {curve_name} (curve {curve})")
+                        logger.info(
+                            f"{self._log_prefix}   Setting Input {ch} → {curve_name} (curve {curve})"
+                        )
                         self._write(f"INCRV {ch}, {curve}")
 
                 else:  # verify
@@ -784,11 +825,15 @@ class Lakeshore218Driver(BaseReadDevice):
                                         f"Configure a curve: set curve_mode='standard' or 'user' in signal options."
                                     )
                                 curve_name = self._query_curve_name(actual)
-                                logger.info(f"{self._log_prefix}   Input {ch}: using existing curve → {curve_name} (curve {actual})")
+                                logger.info(
+                                    f"{self._log_prefix}   Input {ch}: using existing curve → {curve_name} (curve {actual})"
+                                )
                             except ValueError:
                                 raise
                             except Exception as e:
-                                logger.warning(f"{self._log_prefix} Failed to verify INCRV? for input {ch}: {e}")
+                                logger.warning(
+                                    f"{self._log_prefix} Failed to verify INCRV? for input {ch}: {e}"
+                                )
                         else:
                             # Verify the curve matches what we expect
                             try:
@@ -802,13 +847,19 @@ class Lakeshore218Driver(BaseReadDevice):
                                         f"but instrument has {actual_name} (curve {actual}). Set curve_policy='set' to automatically configure curves."
                                     )
                                 curve_name = self._query_curve_name(actual)
-                                logger.info(f"{self._log_prefix}   Input {ch}: verified curve → {curve_name} (curve {actual})")
+                                logger.info(
+                                    f"{self._log_prefix}   Input {ch}: verified curve → {curve_name} (curve {actual})"
+                                )
                             except ValueError:
                                 raise
                             except Exception as e:
-                                logger.warning(f"{self._log_prefix} Failed to verify INCRV? for input {ch}: {e}")
+                                logger.warning(
+                                    f"{self._log_prefix} Failed to verify INCRV? for input {ch}: {e}"
+                                )
             elif curve_policy == "ignore":
-                logger.info(f"{self._log_prefix}   Curve policy is 'ignore', skipping curve configuration.")
+                logger.info(
+                    f"{self._log_prefix}   Curve policy is 'ignore', skipping curve configuration."
+                )
 
         logger.info(f"{self._log_prefix} Acquisition started successfully.")
 
@@ -901,7 +952,9 @@ class Lakeshore218Driver(BaseReadDevice):
     # ----------------------------
     # Helpers
     # ----------------------------
-    def _resolve_consistent_opt(self, channel_settings: Dict[str, ReadSettings], key: str, default: Any) -> Any:
+    def _resolve_consistent_opt(
+        self, channel_settings: Dict[str, ReadSettings], key: str, default: Any
+    ) -> Any:
         seen = []
         for settings in channel_settings.values():
             opts = settings.options or {}
@@ -945,7 +998,7 @@ class Lakeshore218Driver(BaseReadDevice):
 
         # Strip generic prefixes if any (though typically just A/B)
         # Filter for digits to handle "A1", "B5", "1", "Channel 1", etc.
-        digits = ''.join(filter(str.isdigit, s))
+        digits = "".join(filter(str.isdigit, s))
 
         if digits:
             try:
@@ -978,14 +1031,18 @@ class Lakeshore218Driver(BaseReadDevice):
         if len(s) == 1:
             return next(iter(s))
         if len(s) > 1:
-            raise ValueError(f"Hardware constraint violated: multiple sensor types in one group: {s}")
+            raise ValueError(
+                f"Hardware constraint violated: multiple sensor types in one group: {s}"
+            )
         return None
 
     def _validate_curve_number(self, curve_number: Any, signal_id: str) -> int:
         try:
             curve = int(curve_number)
         except Exception as e:
-            raise ValueError(f"Invalid curve_number for signal '{signal_id}': {curve_number}") from e
+            raise ValueError(
+                f"Invalid curve_number for signal '{signal_id}': {curve_number}"
+            ) from e
         if not (curve == 0 or 1 <= curve <= 9 or 21 <= curve <= 28):
             raise ValueError(
                 f"Invalid curve_number {curve} for signal '{signal_id}'. Valid: 0, 1-9, 21-28."
@@ -995,13 +1052,17 @@ class Lakeshore218Driver(BaseReadDevice):
     def _parse_bulk_values(self, resp: str, cmd: str) -> List[float]:
         parts = [p.strip() for p in resp.strip().split(",") if p.strip() != ""]
         if len(parts) < 8:
-            raise ValueError(f"Bulk response for '{cmd} 0' expected 8 values, got {len(parts)}: {resp!r}")
+            raise ValueError(
+                f"Bulk response for '{cmd} 0' expected 8 values, got {len(parts)}: {resp!r}"
+            )
         vals: List[float] = []
         for i in range(8):
             try:
                 vals.append(float(parts[i]))
             except Exception as e:
-                raise ValueError(f"Failed parsing bulk value {i+1} for '{cmd} 0': {parts[i]!r}") from e
+                raise ValueError(
+                    f"Failed parsing bulk value {i + 1} for '{cmd} 0': {parts[i]!r}"
+                ) from e
         return vals
 
     def _try_individual_read(self, cmd: str, ch: str, out: Dict[Tuple[str, str], float]) -> None:
@@ -1053,7 +1114,7 @@ class Lakeshore218Driver(BaseReadDevice):
         return curve_map
 
     def _compute_filter_cfg_by_channel(
-            self, signals: Dict[str, _SignalSpec], raw_opts: Dict[str, Dict[str, Any]]
+        self, signals: Dict[str, _SignalSpec], raw_opts: Dict[str, Dict[str, Any]]
     ) -> Dict[str, Dict[str, int]]:
         default_on = int(self._device_opts.get("filter_on", 0))
         default_points = int(self._device_opts.get("filter_points", 2))
@@ -1087,9 +1148,15 @@ class Lakeshore218Driver(BaseReadDevice):
                 if "filter_window" in o and o["filter_window"] is not None:
                     window_vals.append(int(o["filter_window"]))
 
-            on = self._require_consistent_or_default(on_vals, default_on, f"filter_on for channel {ch}")
-            points = self._require_consistent_or_default(points_vals, default_points, f"filter_points for channel {ch}")
-            window = self._require_consistent_or_default(window_vals, default_window, f"filter_window for channel {ch}")
+            on = self._require_consistent_or_default(
+                on_vals, default_on, f"filter_on for channel {ch}"
+            )
+            points = self._require_consistent_or_default(
+                points_vals, default_points, f"filter_points for channel {ch}"
+            )
+            window = self._require_consistent_or_default(
+                window_vals, default_window, f"filter_window for channel {ch}"
+            )
 
             if on not in (0, 1):
                 raise ValueError(f"Invalid filter_on={on} for channel {ch}. Must be 0 or 1.")
@@ -1123,7 +1190,7 @@ class Lakeshore218Driver(BaseReadDevice):
             # CRVHDR? returns: <name>,<SN>,<format>,<limit>,<coeff>
             # We only need the first field (name)
             resp = self._query(f"CRVHDR? {curve_num}")
-            parts = resp.split(',')
+            parts = resp.split(",")
             if parts:
                 name = parts[0].strip().strip('"')
                 if name:

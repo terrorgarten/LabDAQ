@@ -1,4 +1,5 @@
 """Colored logging configuration for Windows PowerShell."""
+
 from __future__ import annotations
 
 import logging
@@ -15,13 +16,13 @@ class ColoredFormatter(logging.Formatter):
     """
 
     COLORS = {
-        'DEBUG': '\033[36m',
-        'INFO': '\033[32m',
-        'WARNING': '\033[33m',
-        'ERROR': '\033[31m',
-        'CRITICAL': '\033[1;31m',
+        "DEBUG": "\033[36m",
+        "INFO": "\033[32m",
+        "WARNING": "\033[33m",
+        "ERROR": "\033[31m",
+        "CRITICAL": "\033[1;31m",
     }
-    RESET = '\033[0m'
+    RESET = "\033[0m"
 
     def format(self, record: logging.LogRecord) -> str:
         """Format the log record with colors."""
@@ -117,7 +118,7 @@ def get_log_directory() -> Path:
     For PyInstaller builds: uses the executable's directory.
     For development: uses the current working directory.
     """
-    if hasattr(sys, '_MEIPASS'):
+    if hasattr(sys, "_MEIPASS"):
         # Running as PyInstaller bundle - use executable's directory
         exe_dir = Path(sys.executable).parent
         log_dir = exe_dir / "logs"
@@ -146,11 +147,11 @@ def setup_file_logging(level: int = logging.DEBUG) -> Path:
 
     # Create a plain text formatter for file (no ANSI colors)
     file_formatter = ContextAwareFormatter(
-        fmt='%(asctime)s.%(msecs)03d [%(levelname)s] [run=%(run_id)s sess=%(session_id)s att=%(restart_attempt)s] %(name)s: %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S'
+        fmt="%(asctime)s.%(msecs)03d [%(levelname)s] [run=%(run_id)s sess=%(session_id)s att=%(restart_attempt)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    file_handler = logging.FileHandler(log_file, encoding='utf-8')
+    file_handler = logging.FileHandler(log_file, encoding="utf-8")
     file_handler.setLevel(level)
     file_handler.setFormatter(file_formatter)
 
@@ -163,14 +164,16 @@ def setup_file_logging(level: int = logging.DEBUG) -> Path:
     logging.info(f"Log file: {log_file}")
     logging.info(f"Python: {sys.version}")
     logging.info(f"Platform: {sys.platform}")
-    if hasattr(sys, '_MEIPASS'):
+    if hasattr(sys, "_MEIPASS"):
         logging.info(f"Running as PyInstaller bundle from: {sys.executable}")
     logging.info("=" * 60)
 
     return log_file
 
 
-def setup_colored_logging(level: int = logging.DEBUG, enable_file_logging: bool = False) -> Path | None:
+def setup_colored_logging(
+    level: int = logging.DEBUG, enable_file_logging: bool = False
+) -> Path | None:
     """Configure colored logging for the application.
 
     Args:
@@ -180,17 +183,18 @@ def setup_colored_logging(level: int = logging.DEBUG, enable_file_logging: bool 
     Returns:
         Path to log file if file logging is enabled, otherwise None.
     """
-    if sys.platform == 'win32':
+    if sys.platform == "win32":
         try:
             import ctypes
+
             kernel32 = ctypes.windll.kernel32
             kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 7)
         except Exception:
             pass
 
     formatter = ColoredFormatter(
-        fmt='%(asctime)s.%(msecs)03d [%(levelname)s] [run=%(run_id)s sess=%(session_id)s att=%(restart_attempt)s] %(name)s: %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S'
+        fmt="%(asctime)s.%(msecs)03d [%(levelname)s] [run=%(run_id)s sess=%(session_id)s att=%(restart_attempt)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
 
     root_logger = logging.getLogger()
@@ -210,4 +214,3 @@ def setup_colored_logging(level: int = logging.DEBUG, enable_file_logging: bool 
         log_file = setup_file_logging(level)
 
     return log_file
-

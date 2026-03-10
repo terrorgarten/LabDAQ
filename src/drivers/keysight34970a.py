@@ -68,9 +68,11 @@ logger = logging.getLogger(__name__)
 # CARD DEFINITIONS - Correct channel counts per Keysight manual
 # =============================================================================
 
+
 @dataclass
 class CardCapabilities:
     """Capabilities for a plug-in module."""
+
     model: str
     channel_count: int  # Total channels including special ones
     scannable: bool
@@ -88,7 +90,17 @@ _CARD_DEFINITIONS: Dict[str, CardCapabilities] = {
         model="34901A",
         channel_count=22,  # Channels 01-22 (20 mux + 2 current on 21,22)
         scannable=True,
-        supported_functions={"VOLT:DC", "VOLT:AC", "RES", "FRES", "FREQ", "PER", "TEMP", "CURR:DC", "CURR:AC"},
+        supported_functions={
+            "VOLT:DC",
+            "VOLT:AC",
+            "RES",
+            "FRES",
+            "FREQ",
+            "PER",
+            "TEMP",
+            "CURR:DC",
+            "CURR:AC",
+        },
         current_channels={21, 22},  # Only ch 21-22 support current
         four_wire_pairs={i: i + 10 for i in range(1, 11)},  # 1->11, 2->12, ..., 10->20
         max_scan_rate_hz=60.0,
@@ -126,20 +138,40 @@ _CARD_DEFINITIONS: Dict[str, CardCapabilities] = {
     ),
     # Non-scannable modules
     "34903A": CardCapabilities(
-        model="34903A", channel_count=20, scannable=False,
-        supported_functions=set(), current_channels=set(), four_wire_pairs={}, max_scan_rate_hz=0,
+        model="34903A",
+        channel_count=20,
+        scannable=False,
+        supported_functions=set(),
+        current_channels=set(),
+        four_wire_pairs={},
+        max_scan_rate_hz=0,
     ),
     "34904A": CardCapabilities(
-        model="34904A", channel_count=32, scannable=False,
-        supported_functions=set(), current_channels=set(), four_wire_pairs={}, max_scan_rate_hz=0,
+        model="34904A",
+        channel_count=32,
+        scannable=False,
+        supported_functions=set(),
+        current_channels=set(),
+        four_wire_pairs={},
+        max_scan_rate_hz=0,
     ),
     "34905A": CardCapabilities(
-        model="34905A", channel_count=4, scannable=False,
-        supported_functions=set(), current_channels=set(), four_wire_pairs={}, max_scan_rate_hz=0,
+        model="34905A",
+        channel_count=4,
+        scannable=False,
+        supported_functions=set(),
+        current_channels=set(),
+        four_wire_pairs={},
+        max_scan_rate_hz=0,
     ),
     "34906A": CardCapabilities(
-        model="34906A", channel_count=4, scannable=False,
-        supported_functions=set(), current_channels=set(), four_wire_pairs={}, max_scan_rate_hz=0,
+        model="34906A",
+        channel_count=4,
+        scannable=False,
+        supported_functions=set(),
+        current_channels=set(),
+        four_wire_pairs={},
+        max_scan_rate_hz=0,
     ),
 }
 
@@ -188,9 +220,11 @@ _RTD_TYPES = ["85", "91"]  # 0.00385 and 0.00391
 # DATA CLASSES
 # =============================================================================
 
+
 @dataclass
 class ChannelConfig:
     """Per-channel measurement configuration."""
+
     channel: str
     slot: int
     relative_ch: int
@@ -211,6 +245,7 @@ class ChannelConfig:
 # =============================================================================
 # MAIN DRIVER CLASS
 # =============================================================================
+
 
 @register_driver("keysight34970a")
 @register_driver("keysight34972a")
@@ -299,24 +334,26 @@ class Keysight34970ADriver(BaseReadDevice):
             "defaults": {
                 "nplc": 1,
                 "mode": "DCV",
-            }
+            },
         }
 
     @classmethod
     def get_global_config_definition(cls) -> DeviceGlobalConfigDefinition:
         """Global device settings."""
-        return DeviceGlobalConfigDefinition(parameters=[
-            DriverParameter(
-                name="power_line_freq",
-                label="Power Line Frequency",
-                type="select",
-                default="60",
-                options=[
-                    ParameterOption(label="50 Hz", value="50"),
-                    ParameterOption(label="60 Hz", value="60"),
-                ],
-            ),
-        ])
+        return DeviceGlobalConfigDefinition(
+            parameters=[
+                DriverParameter(
+                    name="power_line_freq",
+                    label="Power Line Frequency",
+                    type="select",
+                    default="60",
+                    options=[
+                        ParameterOption(label="50 Hz", value="50"),
+                        ParameterOption(label="60 Hz", value="60"),
+                    ],
+                ),
+            ]
+        )
 
     @classmethod
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
@@ -396,7 +433,7 @@ class Keysight34970ADriver(BaseReadDevice):
                     options=[ParameterOption(label=t, value=t) for t in _TC_TYPES],
                     visible_if={"mode": "TEMP"},
                 ),
-            ]
+            ],
         )
 
     # =========================================================================
@@ -426,7 +463,9 @@ class Keysight34970ADriver(BaseReadDevice):
                     if not card.scannable:
                         logger.warning(
                             "%s Slot %d: %s (NOT SCANNABLE - channels not available)",
-                            self._log_prefix, slot_num, card_type
+                            self._log_prefix,
+                            slot_num,
+                            card_type,
                         )
                         continue
 
@@ -439,8 +478,12 @@ class Keysight34970ADriver(BaseReadDevice):
 
                     logger.info(
                         "%s Slot %d: %s (%d channels: %d-%d)",
-                        self._log_prefix, slot_num, card_type, card.channel_count,
-                        slot_base + 1, slot_base + card.channel_count
+                        self._log_prefix,
+                        slot_num,
+                        card_type,
+                        card.channel_count,
+                        slot_base + 1,
+                        slot_base + card.channel_count,
                     )
                 else:
                     self._slots[slot_base] = None
@@ -486,7 +529,7 @@ class Keysight34970ADriver(BaseReadDevice):
         Examples: "101", "101:105", "101,103,201:203"
         """
         channels: Set[str] = set()
-        spec = re.sub(r'[@()]', '', spec.replace(" ", ""))
+        spec = re.sub(r"[@()]", "", spec.replace(" ", ""))
 
         for part in spec.split(","):
             if not part:
@@ -593,7 +636,9 @@ class Keysight34970ADriver(BaseReadDevice):
                     paired_rel = card.four_wire_pairs[rel_ch]
                     paired_ch = slot + paired_rel
                     if paired_ch in used_channels:
-                        raise ValueError(f"4-wire channel {ch} conflicts with paired channel {paired_ch}")
+                        raise ValueError(
+                            f"4-wire channel {ch} conflicts with paired channel {paired_ch}"
+                        )
                     used_channels.add(paired_ch)
 
                 configs[ch] = config
@@ -606,13 +651,13 @@ class Keysight34970ADriver(BaseReadDevice):
 
         logger.info(
             "%s Configured %d channels: %s",
-            self._log_prefix, len(self._scan_channels),
-            self._format_channel_list(self._scan_channels)
+            self._log_prefix,
+            len(self._scan_channels),
+            self._format_channel_list(self._scan_channels),
         )
 
     def _build_channel_config(
-        self, channel: str, slot: int, rel_ch: int,
-        card: CardCapabilities, settings: ReadSettings
+        self, channel: str, slot: int, rel_ch: int, card: CardCapabilities, settings: ReadSettings
     ) -> ChannelConfig:
         """Build normalized channel configuration."""
         opts = dict(settings.options)
@@ -643,7 +688,7 @@ class Keysight34970ADriver(BaseReadDevice):
                 delay_secs = 0
 
         # 4-wire determination
-        four_wire = (scpi_func == "FRES")
+        four_wire = scpi_func == "FRES"
         temp_type = opts.get("temp_type", "TC")
         if scpi_func == "TEMP" and temp_type == "FRTD":
             four_wire = True
@@ -693,8 +738,7 @@ class Keysight34970ADriver(BaseReadDevice):
         return "DCV", "VOLT:DC"
 
     def _validate_function(
-        self, channel: str, config: ChannelConfig,
-        card: CardCapabilities, rel_ch: int
+        self, channel: str, config: ChannelConfig, card: CardCapabilities, rel_ch: int
     ) -> None:
         """Validate function is supported on this channel."""
         func = config.scpi_function
@@ -791,7 +835,9 @@ class Keysight34970ADriver(BaseReadDevice):
 
         logger.info(
             "%s Scan started: %d channels @ %.2f Hz",
-            self._log_prefix, len(self._scan_channels), self._sample_rate
+            self._log_prefix,
+            len(self._scan_channels),
+            self._sample_rate,
         )
 
     def _apply_channel_config(self, channel: str, config: ChannelConfig) -> None:
@@ -962,9 +1008,7 @@ class Keysight34970ADriver(BaseReadDevice):
         parts = resp.strip().split(",")
         fields_per_reading = 3  # value, channel, time
 
-        by_channel: Dict[str, List[Tuple[float, float]]] = {
-            ch: [] for ch in self._scan_channels
-        }
+        by_channel: Dict[str, List[Tuple[float, float]]] = {ch: [] for ch in self._scan_channels}
 
         idx = 0
         while idx + fields_per_reading <= len(parts):
@@ -1064,4 +1108,3 @@ class Keysight34970ADriver(BaseReadDevice):
                     break
             except Exception:
                 break
-

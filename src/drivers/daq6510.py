@@ -67,7 +67,15 @@ _7700_GENERAL_CHANNELS = range(101, 121)
 _7700_CURRENT_CHANNELS = range(121, 123)
 
 _ALLOWED_GENERAL_FUNCS = {
-    "VOLT:DC", "VOLT:AC", "RES", "FRES", "FREQ", "PER", "TEMP", "CONT", "DIOD"
+    "VOLT:DC",
+    "VOLT:AC",
+    "RES",
+    "FRES",
+    "FREQ",
+    "PER",
+    "TEMP",
+    "CONT",
+    "DIOD",
 }
 _ALLOWED_CURRENT_FUNCS = {"CURR:DC", "CURR:AC"}
 
@@ -117,10 +125,7 @@ class Daq6510Driver(BaseReadDevice):
             "nplc": _NPLC_OPTIONS,
             "modes": _MEASUREMENT_MODES,
             "ranges": _RANGES_BY_FUNCTION,
-            "defaults": {
-                "nplc": 1.0,
-                "mode": "DCV"
-            }
+            "defaults": {"nplc": 1.0, "mode": "DCV"},
         }
 
     @classmethod
@@ -132,23 +137,16 @@ class Daq6510Driver(BaseReadDevice):
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
         # Define Mode Parameter
         mode_options = [
-            ParameterOption(label=name, value=name)
-            for name in _MEASUREMENT_MODES.keys()
+            ParameterOption(label=name, value=name) for name in _MEASUREMENT_MODES.keys()
         ]
         mode_param = DriverParameter(
-            name="mode",
-            label="Mode",
-            type="select",
-            default="DCV",
-            options=mode_options
+            name="mode", label="Mode", type="select", default="DCV", options=mode_options
         )
 
         # Define Range Parameter (dependent on mode)
         range_options_map = {}
         for func, ranges in _RANGES_BY_FUNCTION.items():
-            range_options_map[func] = [
-                ParameterOption(label=r, value=r) for r in ranges
-            ]
+            range_options_map[func] = [ParameterOption(label=r, value=r) for r in ranges]
 
         range_param = DriverParameter(
             name="range",
@@ -156,7 +154,7 @@ class Daq6510Driver(BaseReadDevice):
             type="select",
             default="AUTO",
             dependency="mode",
-            options_map=range_options_map
+            options_map=range_options_map,
         )
 
         # Define NPLC Parameter
@@ -166,7 +164,7 @@ class Daq6510Driver(BaseReadDevice):
             type="float",
             default=1.0,
             options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
-            allow_custom=True
+            allow_custom=True,
         )
 
         # Channels: 101-120 (General), 121-122 (Current only on 7700)
@@ -174,8 +172,7 @@ class Daq6510Driver(BaseReadDevice):
         channels = [str(i) for i in range(101, 123)]
 
         return DeviceSignalConfigDefinition(
-            channels=channels,
-            parameters=[mode_param, range_param, nplc_param]
+            channels=channels, parameters=[mode_param, range_param, nplc_param]
         )
 
     @classmethod
@@ -183,7 +180,9 @@ class Daq6510Driver(BaseReadDevice):
         pass
 
     @classmethod
-    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+    def validate_signal_configuration(
+        cls, settings: ReadSettings, channel: str | None = None
+    ) -> None:
         # Use Base Validation for Schema checks (Ranges, Modes, NPLC)
         super().validate_signal_configuration(settings, channel)
 
@@ -207,8 +206,8 @@ class Daq6510Driver(BaseReadDevice):
                     found = True
                     break
             if not found:
-                 # Should have been caught by schema validation if options map covers it
-                 pass
+                # Should have been caught by schema validation if options map covers it
+                pass
 
         # Validate Channel Capabilities (if channel provided)
         if channel:
@@ -223,8 +222,9 @@ class Daq6510Driver(BaseReadDevice):
                     raise ValueError(f"Channel {channel} does not support {friendly_mode}")
             elif ch_id in _7700_CURRENT_CHANNELS:
                 if func not in _ALLOWED_CURRENT_FUNCS:
-                    raise ValueError(f"Channel {channel} supports CURRENT only. Requested: {friendly_mode}")
-
+                    raise ValueError(
+                        f"Channel {channel} supports CURRENT only. Requested: {friendly_mode}"
+                    )
 
     def list_channels(self) -> List[str]:
         return [str(i) for i in range(101, 123)]
@@ -262,7 +262,9 @@ class Daq6510Driver(BaseReadDevice):
                 raise ValueError(f"Mixed modes not supported. Device set to {global_mode}.")
 
             # Validate Rate Consistency for Buffered Mode
-            if global_mode == ReadMode.BUFFERED and not math.isclose(settings.rate_hz, global_rate, rel_tol=1e-4):
+            if global_mode == ReadMode.BUFFERED and not math.isclose(
+                settings.rate_hz, global_rate, rel_tol=1e-4
+            ):
                 raise ValueError(f"Buffered scan requires uniform rate. Ch {ch_id} rate mismatch.")
 
             norm_conf = self._normalize_channel_options(settings, str(ch_id))
@@ -271,7 +273,9 @@ class Daq6510Driver(BaseReadDevice):
             # Validate Function Capability vs Channel Type
             if ch_id in _7700_GENERAL_CHANNELS:
                 if func not in _ALLOWED_GENERAL_FUNCS:
-                    raise ValueError(f"Channel {ch_id} does not support {func}. Allowed: {_ALLOWED_GENERAL_FUNCS}")
+                    raise ValueError(
+                        f"Channel {ch_id} does not support {func}. Allowed: {_ALLOWED_GENERAL_FUNCS}"
+                    )
             elif ch_id in _7700_CURRENT_CHANNELS:
                 if func not in _ALLOWED_CURRENT_FUNCS:
                     raise ValueError(f"Channel {ch_id} supports CURRENT only. Requested: {func}")
@@ -284,7 +288,9 @@ class Daq6510Driver(BaseReadDevice):
             # 4-Wire Resistance Pairing Checks
             if func == "FRES":
                 if not (101 <= ch_id <= 110):
-                    raise ValueError(f"4-Wire Resistance invalid on Ch {ch_id}. Must be 101-110 for 7700 Card.")
+                    raise ValueError(
+                        f"4-Wire Resistance invalid on Ch {ch_id}. Must be 101-110 for 7700 Card."
+                    )
                 paired_ch = ch_id + 10
                 if paired_ch in used_channels:
                     raise ValueError(f"4-Wire Ch {ch_id} conflicts with Paired Ch {paired_ch}.")
@@ -373,7 +379,7 @@ class Daq6510Driver(BaseReadDevice):
 
         # Determine Function and Friendly Name
         func = None
-        friendly_mode = "DCV" # Default
+        friendly_mode = "DCV"  # Default
 
         # Check if input is a known Friendly Name
         if str(m_type_input).upper() in _MEASUREMENT_MODES:
@@ -389,33 +395,34 @@ class Daq6510Driver(BaseReadDevice):
                     found = True
                     break
             if not found:
-                 # Fallback / Error
-                 # Maybe it's a raw SCPI string not in our map (unlikely for UI)
-                 # Assume DCV default if invalid
-                 friendly_mode = "DCV"
-                 func = "VOLT:DC"
-                 # raise ValueError(f"Unknown mode '{m_type_input}' for Ch {ch_id}")
+                # Fallback / Error
+                # Maybe it's a raw SCPI string not in our map (unlikely for UI)
+                # Assume DCV default if invalid
+                friendly_mode = "DCV"
+                func = "VOLT:DC"
+                # raise ValueError(f"Unknown mode '{m_type_input}' for Ch {ch_id}")
 
         # Range Validation
         rng = str(opts.get("range", "AUTO")).upper()
         allowed_ranges = _RANGES_BY_FUNCTION.get(friendly_mode, ["AUTO"])
 
         if rng not in allowed_ranges:
-             # Try to match numerically (e.g. "10" vs "10.0")
-             try:
-                 val = float(rng)
-                 matched = False
-                 for ar in allowed_ranges:
-                     if ar == "AUTO": continue
-                     if math.isclose(val, float(ar), rel_tol=1e-5):
-                         rng = ar
-                         matched = True
-                         break
-                 if not matched:
-                     # Fallback to AUTO if invalid range requested
-                     rng = "AUTO"
-             except ValueError:
-                 rng = "AUTO"
+            # Try to match numerically (e.g. "10" vs "10.0")
+            try:
+                val = float(rng)
+                matched = False
+                for ar in allowed_ranges:
+                    if ar == "AUTO":
+                        continue
+                    if math.isclose(val, float(ar), rel_tol=1e-5):
+                        rng = ar
+                        matched = True
+                        break
+                if not matched:
+                    # Fallback to AUTO if invalid range requested
+                    rng = "AUTO"
+            except ValueError:
+                rng = "AUTO"
 
         try:
             nplc = float(opts.get("nplc", 1.0))
@@ -437,7 +444,7 @@ class Daq6510Driver(BaseReadDevice):
             "range": rng,
             "nplc": nplc,
             "autozero": autozero,
-            "raw_opts": raw_opts
+            "raw_opts": raw_opts,
         }
 
     def _validate_scan_timing(self, rate_hz: float, max_nplc: float, num_channels: int) -> None:
@@ -450,7 +457,12 @@ class Daq6510Driver(BaseReadDevice):
             logger.warning(
                 "%s CONFIG WARNING: Rate %.2f Hz (%.3fs) is too fast for NPLC %.2f with %d channels. "
                 "Minimum required time per scan is ~%.3fs.",
-                self._log_prefix, rate_hz, req_interval_s, max_nplc, num_channels, time_per_scan_s
+                self._log_prefix,
+                rate_hz,
+                req_interval_s,
+                max_nplc,
+                num_channels,
+                time_per_scan_s,
             )
 
     def _reset_instrument(self) -> None:
@@ -500,7 +512,9 @@ class Daq6510Driver(BaseReadDevice):
             self._write(f":{func}:AZER {cfg['autozero']}, (@{ch_id})")
         except SessionError as exc:
             # Some function modes/devices may not support AZER; treat as best-effort.
-            logger.debug("%s AZER unsupported/failed for %s (@%s): %s", self._log_prefix, func, ch_id, exc)
+            logger.debug(
+                "%s AZER unsupported/failed for %s (@%s): %s", self._log_prefix, func, ch_id, exc
+            )
 
         if func == "TEMP":
             t_type = cfg["raw_opts"].get("transducer", "TC")
@@ -517,7 +531,7 @@ class Daq6510Driver(BaseReadDevice):
             try:
                 self._write(f":ROUT:CLOS (@{ch_id})")
                 val_str = self._query(":READ?")
-                val = float(val_str.split(',')[0])
+                val = float(val_str.split(",")[0])
                 results[ch_id] = SampleChunk(
                     signal_id="",
                     t0=t0,
@@ -525,14 +539,19 @@ class Daq6510Driver(BaseReadDevice):
                     values=np.array([val], dtype=float),
                     mode=ReadMode.SINGLE,
                     meta={"mode": "single_polled"},
-                    rtt_ms=self._latest_rtt_ms()
+                    rtt_ms=self._latest_rtt_ms(),
                 )
             except Exception as e:
                 logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
                 try:
                     self._write(f":ROUT:OPEN (@{ch_id})")
                 except SessionError as exc:
-                    logger.debug("%s Failed to open channel %s after read error: %s", self._log_prefix, ch_id, exc)
+                    logger.debug(
+                        "%s Failed to open channel %s after read error: %s",
+                        self._log_prefix,
+                        ch_id,
+                        exc,
+                    )
         return results
 
     # =========================================================================
@@ -575,9 +594,13 @@ class Daq6510Driver(BaseReadDevice):
         # 5. Verify trigger model loaded
         try:
             trig_stat = self._query(":TRIG:STAT?")
-            logger.debug("%s Trigger model status after load: %s", self._log_prefix, trig_stat.strip())
+            logger.debug(
+                "%s Trigger model status after load: %s", self._log_prefix, trig_stat.strip()
+            )
         except SessionError as exc:
-            logger.debug("%s Unable to query trigger model status after load: %s", self._log_prefix, exc)
+            logger.debug(
+                "%s Unable to query trigger model status after load: %s", self._log_prefix, exc
+            )
 
         # 6. Initiate
         self._write("*WAI")
@@ -585,8 +608,13 @@ class Daq6510Driver(BaseReadDevice):
         self._write(":INIT")
         self._is_scanning = True
 
-        logger.info("%s Infinite Trigger Model Scan started. Channels: %s, Rate: %.2f Hz, Buffer: %d points",
-                    self._log_prefix, chan_list_str, self._sample_rate, self._buffer_capacity)
+        logger.info(
+            "%s Infinite Trigger Model Scan started. Channels: %s, Rate: %.2f Hz, Buffer: %d points",
+            self._log_prefix,
+            chan_list_str,
+            self._sample_rate,
+            self._buffer_capacity,
+        )
 
     def _read_buffered_scan(self) -> Dict[str, SampleChunk]:
         if not self._is_scanning:
@@ -623,8 +651,13 @@ class Daq6510Driver(BaseReadDevice):
 
         # 4. Handle Buffer Wrap/Overwrite
         if not self._index_in_span(buffer_start, buffer_end, self._read_cursor):
-            logger.warning("%s Read cursor %d overwritten (Window: %d-%d). Resyncing.",
-                           self._log_prefix, self._read_cursor, buffer_start, buffer_end)
+            logger.warning(
+                "%s Read cursor %d overwritten (Window: %d-%d). Resyncing.",
+                self._log_prefix,
+                self._read_cursor,
+                buffer_start,
+                buffer_end,
+            )
             self._read_cursor = buffer_start
 
         # 5. Calculate Available Samples
@@ -632,9 +665,14 @@ class Daq6510Driver(BaseReadDevice):
         required_points = self._batch_size * self._num_channels
 
         if available_points < required_points:
-            logger.debug("%s Not enough data: have %d, need %d (cursor: %d, end: %d)",
-                         self._log_prefix, available_points, required_points,
-                         self._read_cursor, buffer_end)
+            logger.debug(
+                "%s Not enough data: have %d, need %d (cursor: %d, end: %d)",
+                self._log_prefix,
+                available_points,
+                required_points,
+                self._read_cursor,
+                buffer_end,
+            )
             return {}
 
         # 6. Fetch and Parse Data
@@ -675,13 +713,14 @@ class Daq6510Driver(BaseReadDevice):
                 meta={
                     "mode": "trigger_model_infinite",
                     "batch_len": count,
-                    "buffer_cursor": self._read_cursor
+                    "buffer_cursor": self._read_cursor,
                 },
-                rtt_ms=self._latest_rtt_ms()
+                rtt_ms=self._latest_rtt_ms(),
             )
 
-        logger.debug("%s Read %d samples from %d channels",
-                     self._log_prefix, len(data_pairs), len(results))
+        logger.debug(
+            "%s Read %d samples from %d channels", self._log_prefix, len(data_pairs), len(results)
+        )
         return results
 
     def _drain_buffer_pairs(self, count: int) -> List[Tuple[float, float]]:
@@ -705,12 +744,15 @@ class Daq6510Driver(BaseReadDevice):
             tokens = self._parse_scpi_list(resp)
 
             if len(tokens) % 2 != 0:
-                logger.error("%s SCPI Protocol Error: Expected even number of tokens, got %d.",
-                             self._log_prefix, len(tokens))
+                logger.error(
+                    "%s SCPI Protocol Error: Expected even number of tokens, got %d.",
+                    self._log_prefix,
+                    len(tokens),
+                )
                 break
 
             for i in range(0, len(tokens), 2):
-                collected.append((tokens[i], tokens[i+1]))
+                collected.append((tokens[i], tokens[i + 1]))
 
             read_count = len(tokens) // 2
             remaining -= read_count

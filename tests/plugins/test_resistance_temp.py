@@ -1,4 +1,5 @@
 """Tests for Resistance Temperature Plugin"""
+
 import numpy as np
 from src.core.models import ReadMode, SampleChunk
 from src.plugins.resistance_temp import (
@@ -34,7 +35,7 @@ class TestResistanceTempPlugin:
         config = {
             "inputs": ["res_signal"],
             "outputs": [{"id": "temp_out"}],
-            "params": {"serial_number": 1}
+            "params": {"serial_number": 1},
         }
         plugin = ResistanceTempPlugin(config)
         assert plugin.input_signals == ["res_signal"]
@@ -45,7 +46,7 @@ class TestResistanceTempPlugin:
         config = {
             "inputs": ["res_signal"],
             "outputs": [{"id": "temp_out"}],
-            "params": {"serial_number": "TVO-01"}
+            "params": {"serial_number": "TVO-01"},
         }
         plugin = ResistanceTempPlugin(config)
         assert plugin._serial_number == PRIMARY_SERIAL
@@ -55,7 +56,7 @@ class TestResistanceTempPlugin:
         config = {
             "inputs": ["res_signal"],
             "outputs": [{"id": "temp_out"}],
-            "params": {"serial_number": 1}
+            "params": {"serial_number": 1},
         }
         plugin = ResistanceTempPlugin(config)
 
@@ -63,12 +64,7 @@ class TestResistanceTempPlugin:
         r_vals = np.array([1500.0, 2500.0])
 
         chunk = SampleChunk(
-            signal_id="res_signal",
-            t0=0.0,
-            dt=0.1,
-            values=r_vals,
-            mode=ReadMode.BUFFERED,
-            meta={}
+            signal_id="res_signal", t0=0.0, dt=0.1, values=r_vals, mode=ReadMode.BUFFERED, meta={}
         )
 
         inputs = {"res_signal": chunk}
@@ -89,7 +85,7 @@ class TestResistanceTempPlugin:
         config = {
             "inputs": ["res_signal"],
             "outputs": [{"id": "temp_out"}],
-            "params": {"serial_number": 1}
+            "params": {"serial_number": 1},
         }
         plugin = ResistanceTempPlugin(config)
         outputs = plugin.process({})
@@ -100,21 +96,15 @@ class TestResistanceTempPlugin:
         config = {
             "inputs": ["res_signal"],
             "outputs": [{"id": "temp_out"}],
-            "params": {"serial_number": 1}
+            "params": {"serial_number": 1},
         }
         plugin = ResistanceTempPlugin(config)
 
         r_vals = np.array([-10.0, np.nan])
         chunk = SampleChunk(
-            signal_id="res_signal",
-            t0=0.0,
-            dt=0.1,
-            values=r_vals,
-            mode=ReadMode.BUFFERED,
-            meta={}
+            signal_id="res_signal", t0=0.0, dt=0.1, values=r_vals, mode=ReadMode.BUFFERED, meta={}
         )
 
         outputs = plugin.process({"res_signal": chunk})
         assert len(outputs) == 1
         assert np.all(np.isnan(outputs[0].values))
-

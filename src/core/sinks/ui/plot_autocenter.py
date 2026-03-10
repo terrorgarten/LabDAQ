@@ -6,7 +6,9 @@ try:
     import pyqtgraph as pg
     from PyQt5 import QtCore, QtWidgets
 except ImportError as exc:  # pragma: no cover - optional dependency
-    raise RuntimeError("PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui]).") from exc
+    raise RuntimeError(
+        "PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui])."
+    ) from exc
 
 
 class PlotAutoCenterController(QtCore.QObject):
@@ -67,7 +69,9 @@ class PlotAutoCenterController(QtCore.QObject):
         view_box.sigStateChanged.connect(self.update_button_visibility)
 
         if hook_scene_right_click:
-            self._click_proxy = pg.SignalProxy(self._widget.scene().sigMouseClicked, slot=self._on_scene_click)
+            self._click_proxy = pg.SignalProxy(
+                self._widget.scene().sigMouseClicked, slot=self._on_scene_click
+            )
 
         self.update_button_visibility()
 

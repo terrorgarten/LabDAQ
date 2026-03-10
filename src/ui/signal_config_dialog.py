@@ -76,7 +76,9 @@ class SignalConfigDialog(QtWidgets.QDialog):
         self.signal_options_group.setVisible(False)
         layout.addRow(self.signal_options_group)
 
-        btn_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        btn_box = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel
+        )
         btn_box.accepted.connect(self.validate_and_accept)
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
@@ -115,7 +117,9 @@ class SignalConfigDialog(QtWidgets.QDialog):
             signal_def = cls.get_signal_config_definition()
             self._signal_definition = signal_def
         except Exception as exc:
-            logger.error("Failed loading signal config definition for %s: %s", cls, exc, exc_info=True)
+            logger.error(
+                "Failed loading signal config definition for %s: %s", cls, exc, exc_info=True
+            )
             self.signal_options_group.setVisible(False)
             return
 
@@ -238,7 +242,9 @@ class SignalConfigDialog(QtWidgets.QDialog):
             try:
                 cls.validate_signal_configuration(settings, str(cfg.get("channel", "")))
             except ValueError as exc:
-                QtWidgets.QMessageBox.warning(self, "Validation Error", f"Invalid signal configuration:\n\n{exc}")
+                QtWidgets.QMessageBox.warning(
+                    self, "Validation Error", f"Invalid signal configuration:\n\n{exc}"
+                )
                 return
             except Exception as exc:
                 logger.warning("Could not validate signal config for %s: %s", cls, exc)

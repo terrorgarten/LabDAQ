@@ -49,10 +49,13 @@ class BaseReadDevice(ABC):
         Verify that the provided global settings are valid for this device.
         Should raise ValueError if invalid.
         """
-        pass
+        del settings
+        return None
 
     @classmethod
-    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+    def validate_signal_configuration(
+        cls, settings: ReadSettings, channel: str | None = None
+    ) -> None:
         """
         Verify that the provided signal settings are valid for this device/driver.
         If channel is provided, also checks channel-specific constraints.
@@ -71,7 +74,7 @@ class BaseReadDevice(ABC):
         for param in schema.parameters:
             if param.name not in opts:
                 if param.default is not None:
-                    continue # Use default
+                    continue  # Use default
                 # Optional: could enforce required fields here if we mark them required
                 continue
 
@@ -88,10 +91,10 @@ class BaseReadDevice(ABC):
 
                 # If dependency value not provided, look up its default in schema
                 if dep_val is None:
-                     for p_dep in schema.parameters:
-                         if p_dep.name == dep_key:
-                             dep_val = p_dep.default
-                             break
+                    for p_dep in schema.parameters:
+                        if p_dep.name == dep_key:
+                            dep_val = p_dep.default
+                            break
 
                 # Resolve against options map
                 if dep_val is not None and param.options_map and str(dep_val) in param.options_map:
@@ -115,7 +118,9 @@ class BaseReadDevice(ABC):
                         pass
 
                 if not match and not param.allow_custom:
-                    raise ValueError(f"Invalid value '{val}' for parameter '{param.name}'. Allowed: {allowed_values}")
+                    raise ValueError(
+                        f"Invalid value '{val}' for parameter '{param.name}'. Allowed: {allowed_values}"
+                    )
 
     # ---- Channels & configuration ----------------------------------------
 
@@ -173,12 +178,7 @@ class BaseReadDevice(ABC):
         Legacy capability reporting.
         Deprecated: Use get_signal_config_definition() instead.
         """
-        return {
-            "channels": [],
-            "nplc": [],
-            "modes": {},
-            "ranges": {}
-        }
+        return {"channels": [], "nplc": [], "modes": {}, "ranges": {}}
 
     # Deprecated alias for backward compatibility during refactor
     @classmethod

@@ -90,7 +90,9 @@ def test_configure_channels_accepts_signal_id_key_when_channel_in_options(driver
     assert "ch1" in driver._channel_settings
 
 
-def test_start_acquisition_single_mode_emits_expected_scpi(driver: Hp34401A, session: MockSession) -> None:
+def test_start_acquisition_single_mode_emits_expected_scpi(
+    driver: Hp34401A, session: MockSession
+) -> None:
     settings = ReadSettings(mode=ReadMode.SINGLE, rate_hz=10.0, batch_size=1, options={})
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()
@@ -111,7 +113,9 @@ def test_start_acquisition_single_mode_emits_expected_scpi(driver: Hp34401A, ses
     assert session.writes == expected
 
 
-def test_start_acquisition_buffered_mode_sets_counts(driver: Hp34401A, session: MockSession) -> None:
+def test_start_acquisition_buffered_mode_sets_counts(
+    driver: Hp34401A, session: MockSession
+) -> None:
     settings = ReadSettings(mode=ReadMode.BUFFERED, rate_hz=10.0, batch_size=4, options={})
     driver.configure_channels({"ch1": settings})
     driver.start_acquisition()

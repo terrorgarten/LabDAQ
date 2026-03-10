@@ -24,9 +24,7 @@ class MultiplyPlugin(BaseSignalPlugin):
                 {"label": "Signal A", "type": "signal"},
                 {"label": "Signal B", "type": "signal"},
             ],
-            "outputs": [
-                {"label": "Product Output", "type": "signal"}
-            ],
+            "outputs": [{"label": "Product Output", "type": "signal"}],
             "params": [
                 {
                     "name": "match_tolerance_s",

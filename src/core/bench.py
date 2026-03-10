@@ -55,7 +55,7 @@ def run_bench(
         output_dir=out_dir,
         interval_s=interval_s,
         enable_tracemalloc=enable_tracemalloc,
-        track_ui=cfg.ui.enabled
+        track_ui=cfg.ui.enabled,
     )
 
     # Subscribe to bus to collect batch metrics
@@ -65,9 +65,9 @@ def run_bench(
     subscription = bus.subscribe("data.", on_batch)
 
     # Inject monitor into UI sinks if present
-    if hasattr(orchestrator, '_sinks'):
+    if hasattr(orchestrator, "_sinks"):
         for sink in orchestrator._sinks:
-            if hasattr(sink, 'set_performance_monitor'):
+            if hasattr(sink, "set_performance_monitor"):
                 sink.set_performance_monitor(monitor)
 
     start_time = time.time()

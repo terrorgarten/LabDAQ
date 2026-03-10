@@ -235,12 +235,8 @@ class DeviceHealthRegistry:
         heartbeat_age_s = _age(now_s, snap.last_heartbeat_s)
         success_age_s = _age(now_s, snap.last_success_s)
 
-        heartbeat_stale = (
-            heartbeat_age_s is not None and heartbeat_age_s > self._heartbeat_stale_s
-        )
-        success_stale = (
-            success_age_s is not None and success_age_s > self._success_stale_s
-        )
+        heartbeat_stale = heartbeat_age_s is not None and heartbeat_age_s > self._heartbeat_stale_s
+        success_stale = success_age_s is not None and success_age_s > self._success_stale_s
 
         if snap.state == DeviceHealthState.DEGRADED:
             return DeviceHealthState.DEGRADED, heartbeat_stale, success_stale

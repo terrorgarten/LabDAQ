@@ -7,8 +7,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Dict, Iterable, Tuple
 
-from src.core.health.device_health import DeviceHealthRegistry
 from src.core.bus.base import AbstractBus
+from src.core.health.device_health import DeviceHealthRegistry
 from src.core.models import SampleBatch, SampleChunk
 from src.drivers.base import BaseReadDevice
 from src.drivers.session.exceptions import SessionError, SessionTimeoutError
@@ -147,19 +147,25 @@ class DeviceWorker(threading.Thread):
             self.device.start_acquisition()
             self._mark_started()
         except SessionError as exc:
-            logger.error("Failed to start acquisition for %s (session error): %s", self.device.id, exc)
+            logger.error(
+                "Failed to start acquisition for %s (session error): %s", self.device.id, exc
+            )
             self._is_faulted = True
             self._mark_error("start_session_error", str(exc))
             self._mark_unavailable("initial_start_failed")
             return
         except (ValueError, RuntimeError) as exc:
-            logger.error("Failed to start acquisition for %s (invalid state/config): %s", self.device.id, exc)
+            logger.error(
+                "Failed to start acquisition for %s (invalid state/config): %s", self.device.id, exc
+            )
             self._is_faulted = True
             self._mark_error("start_runtime_error", str(exc))
             self._mark_unavailable("initial_start_failed")
             return
         except Exception as exc:
-            logger.exception("Failed to start acquisition for %s (unexpected): %s", self.device.id, exc)
+            logger.exception(
+                "Failed to start acquisition for %s (unexpected): %s", self.device.id, exc
+            )
             self._is_faulted = True
             self._mark_error("start_unexpected_error", str(exc))
             self._mark_unavailable("initial_start_failed")
@@ -191,7 +197,9 @@ class DeviceWorker(threading.Thread):
                                 self._consecutive_errors,
                             )
                             self._is_faulted = False
-                        published_batches, published_samples, channel_count, rtt_ms = self._publish(chunks)
+                        published_batches, published_samples, channel_count, rtt_ms = self._publish(
+                            chunks
+                        )
                         self._consecutive_errors = 0
                         self._last_success_monotonic = time.monotonic()
                         self._mark_success(
@@ -217,7 +225,10 @@ class DeviceWorker(threading.Thread):
                         self._max_errors_before_restart,
                         exc,
                     )
-                    if self._consecutive_errors >= self._max_errors_before_restart and not self._is_faulted:
+                    if (
+                        self._consecutive_errors >= self._max_errors_before_restart
+                        and not self._is_faulted
+                    ):
                         self._is_faulted = True
                         logger.error(
                             "Device %s entered FAULT state due to repeated timeouts; will keep retrying",
@@ -247,7 +258,10 @@ class DeviceWorker(threading.Thread):
                         self._max_errors_before_restart,
                         exc,
                     )
-                    if self._consecutive_errors >= self._max_errors_before_restart and not self._is_faulted:
+                    if (
+                        self._consecutive_errors >= self._max_errors_before_restart
+                        and not self._is_faulted
+                    ):
                         self._is_faulted = True
                         logger.error(
                             "Device %s entered FAULT state due to session errors; will keep retrying",
@@ -286,7 +300,9 @@ class DeviceWorker(threading.Thread):
                     self.stop_event.wait(timeout=max(0.0, backoff))
 
                 except Exception as exc:
-                    logger.exception("Unexpected error in read loop for %s: %s", self.device.id, exc)
+                    logger.exception(
+                        "Unexpected error in read loop for %s: %s", self.device.id, exc
+                    )
                     self._consecutive_errors += 1
                     self._mark_error("unexpected_error", str(exc))
                     if (
@@ -308,7 +324,6 @@ class DeviceWorker(threading.Thread):
                 self.device.stop_acquisition()
             except Exception as exc:
                 logger.error("Failed to stop acquisition for %s: %s", self.device.id, exc)
-
 
             logger.info("Worker stopped for device %s", self.device.id)
 
@@ -429,7 +444,9 @@ class DeviceWorker(threading.Thread):
         try:
             self.device.stop_acquisition()
         except Exception as exc:
-            logger.warning("Device stop during restart failed device=%s error=%s", self.device.id, exc)
+            logger.warning(
+                "Device stop during restart failed device=%s error=%s", self.device.id, exc
+            )
         start_error: Exception | None = None
         recovered_via_session_refresh = False
         try:

@@ -276,11 +276,11 @@ class VoltageCurrentScatterPlugin(BaseSignalPlugin):
 
     def _trim_pending_buffers(self) -> None:
         if self._voltage_times.size > self._max_buffer_points:
-            self._voltage_times = self._voltage_times[-self._max_buffer_points:]
-            self._voltage_values = self._voltage_values[-self._max_buffer_points:]
+            self._voltage_times = self._voltage_times[-self._max_buffer_points :]
+            self._voltage_values = self._voltage_values[-self._max_buffer_points :]
         if self._current_times.size > self._max_buffer_points:
-            self._current_times = self._current_times[-self._max_buffer_points:]
-            self._current_values = self._current_values[-self._max_buffer_points:]
+            self._current_times = self._current_times[-self._max_buffer_points :]
+            self._current_values = self._current_values[-self._max_buffer_points :]
 
     def _make_timestamps(self, chunk: SampleChunk) -> np.ndarray:
         count = chunk.values.size if chunk.values.ndim == 1 else chunk.values.shape[0]

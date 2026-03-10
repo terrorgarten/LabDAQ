@@ -10,8 +10,7 @@ NOTEBOOKS_DIR = REPO_ROOT / "notebooks"
 if str(NOTEBOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(NOTEBOOKS_DIR))
 
-import analysis_utils as au
-
+import analysis_utils as au  # noqa: E402
 
 RUN_ROOT = REPO_ROOT / "data" / "buggy8.16"
 
@@ -42,7 +41,9 @@ def test_analysis_utils_smoke_on_buggy816() -> None:
     assert len(signal_catalog) == 59
     assert csv_summary.run_summary["total_rows"] == 4507
     assert not csv_summary.signal_audit.empty
-    assert {"coverage_pct", "gap_factor", "observed_rate_hz"} <= set(csv_summary.signal_audit.columns)
+    assert {"coverage_pct", "gap_factor", "observed_rate_hz"} <= set(
+        csv_summary.signal_audit.columns
+    )
     assert not metrics.empty
     assert not ui_metrics.empty
     assert not log_events.empty

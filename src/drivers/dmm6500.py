@@ -56,7 +56,6 @@ _LOG_RESPONSE_PREVIEW_CHARS = 200
 
 @register_driver("dmm6500")
 class Dmm6500Driver(BaseReadDevice):
-
     def __init__(self, device_id: str, session: InstrumentSession):
         super().__init__(device_id, session)
         self._channel_settings: Dict[str, ReadSettings] = {}
@@ -97,34 +96,24 @@ class Dmm6500Driver(BaseReadDevice):
             "nplc": _NPLC_OPTIONS,
             "modes": _MEASUREMENT_MODES,
             "ranges": _RANGES_BY_FUNCTION,
-            "defaults": {
-                "nplc": 1.0,
-                "mode": "DCV"
-            }
+            "defaults": {"nplc": 1.0, "mode": "DCV"},
         }
 
     @classmethod
     def get_signal_config_definition(cls) -> DeviceSignalConfigDefinition:
         # Define Mode Parameter
         mode_options = [
-            ParameterOption(label=name, value=name)
-            for name in _MEASUREMENT_MODES.keys()
+            ParameterOption(label=name, value=name) for name in _MEASUREMENT_MODES.keys()
         ]
         mode_param = DriverParameter(
-            name="mode",
-            label="Mode",
-            type="select",
-            default="DCV",
-            options=mode_options
+            name="mode", label="Mode", type="select", default="DCV", options=mode_options
         )
 
         # Define Range Parameter (dependent on mode)
         # Map ranges: _RANGES_BY_FUNCTION keys match mode values
         range_options_map = {}
         for func, ranges in _RANGES_BY_FUNCTION.items():
-            range_options_map[func] = [
-                ParameterOption(label=r, value=r) for r in ranges
-            ]
+            range_options_map[func] = [ParameterOption(label=r, value=r) for r in ranges]
 
         range_param = DriverParameter(
             name="range",
@@ -132,21 +121,21 @@ class Dmm6500Driver(BaseReadDevice):
             type="select",
             default="AUTO",
             dependency="mode",
-            options_map=range_options_map
+            options_map=range_options_map,
         )
 
         # Define NPLC Parameter
         nplc_param = DriverParameter(
             name="nplc",
             label="NPLC",
-            type="float", # using float so we have min/max/step if needed, though NPLC is discrete usually we allow selection
+            type="float",  # using float so we have min/max/step if needed, though NPLC is discrete usually we allow selection
             # But the UI showed a combo box for NPLC choices.
             # So maybe we should use 'select' type for NPLC if we want specific values?
             # Existing UI config_editor.py uses QComboBox for NPLC populated from list.
             # So let's use 'select' type for NPLC here too.
             default=1.0,
             options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
-            allow_custom=True # Allow custom NPLC? Usually yes.
+            allow_custom=True,  # Allow custom NPLC? Usually yes.
         )
         # Wait, allow_custom=True acts as a combo box with edit.
         # But if type="float", generally implies a SpinBox.
@@ -155,15 +144,16 @@ class Dmm6500Driver(BaseReadDevice):
         channels = ["ch1"]
 
         return DeviceSignalConfigDefinition(
-            channels=channels,
-            parameters=[mode_param, range_param, nplc_param]
+            channels=channels, parameters=[mode_param, range_param, nplc_param]
         )
 
     @classmethod
-    def validate_signal_configuration(cls, settings: ReadSettings, channel: str | None = None) -> None:
+    def validate_signal_configuration(
+        cls, settings: ReadSettings, channel: str | None = None
+    ) -> None:
         # Custom validation logic for ch1 check
         if channel and channel != "ch1":
-             raise ValueError(f"Invalid channel '{channel}'. Only 'ch1' is supported.")
+            raise ValueError(f"Invalid channel '{channel}'. Only 'ch1' is supported.")
 
         # Use Base Validation for Schema checks (Ranges, Modes, NPLC)
         super().validate_signal_configuration(settings, channel)
@@ -172,7 +162,7 @@ class Dmm6500Driver(BaseReadDevice):
         if settings.options.get("mode") not in _MEASUREMENT_MODES:
             raise ValueError(f"Invalid mode: {settings.options.get('mode')}")
         if channel and channel != "ch1":
-             raise ValueError(f"Invalid channel '{channel}'. Only 'ch1' is supported.")
+            raise ValueError(f"Invalid channel '{channel}'. Only 'ch1' is supported.")
         # Add more validation if needed
 
     def list_channels(self) -> List[str]:
@@ -180,7 +170,9 @@ class Dmm6500Driver(BaseReadDevice):
 
     def configure_channels(self, channel_settings: Dict[str, ReadSettings]) -> None:
         if len(channel_settings) != 1:
-            raise ValueError("DMM6500 only supports a single configured signal mapped to channel 'ch1'")
+            raise ValueError(
+                "DMM6500 only supports a single configured signal mapped to channel 'ch1'"
+            )
 
         signal_key, settings = next(iter(channel_settings.items()))
         channel_raw = settings.options.get("channel", signal_key)
@@ -303,7 +295,10 @@ class Dmm6500Driver(BaseReadDevice):
         if rate_hz > max_rate:
             logger.warning(
                 "%s Requested rate %.2f Hz exceeds maximum achievable rate %.2f Hz for NPLC=%.2f in SINGLE mode",
-                self._log_prefix, rate_hz, max_rate, nplc
+                self._log_prefix,
+                rate_hz,
+                max_rate,
+                nplc,
             )
 
     def _validate_buffered_rate(self, rate_hz: float, nplc: float) -> None:
@@ -393,7 +388,7 @@ class Dmm6500Driver(BaseReadDevice):
 
         # Block 3: Delay (Pacing)
         # This replaces the complex TIMER subsystem which was causing syntax errors
-        self._write(f':TRIG:BLOC:DEL:CONS 3, {period_s:.6f}')
+        self._write(f":TRIG:BLOC:DEL:CONS 3, {period_s:.6f}")
 
         # Block 4: Loop Always back to Block 2
         self._write(":TRIG:BLOC:BRAN:ALW 4, 2")
@@ -406,14 +401,21 @@ class Dmm6500Driver(BaseReadDevice):
 
         logger.info(
             "%s Configured buffered mode: rate=%.2f Hz, batch=%d, buffer=%d, nplc=%.2f",
-            self._log_prefix, rate_hz, batch_size, buffer_size, cfg["nplc"]
+            self._log_prefix,
+            rate_hz,
+            batch_size,
+            buffer_size,
+            cfg["nplc"],
         )
 
     def _ensure_trigger_running(self) -> None:
         try:
             state = self._query(":TRIG:STAT?")
             if "IDLE" in state:
-                logger.warning("%s Trigger model is IDLE immediately after start. Check configuration.", self._log_prefix)
+                logger.warning(
+                    "%s Trigger model is IDLE immediately after start. Check configuration.",
+                    self._log_prefix,
+                )
         except SessionError as exc:
             logger.debug("%s Unable to query trigger state: %s", self._log_prefix, exc)
 
@@ -465,7 +467,10 @@ class Dmm6500Driver(BaseReadDevice):
         if not self._index_in_span(buffer_start, buffer_end, self._read_cursor):
             logger.warning(
                 "%s Read cursor %d overwritten (buffer=[%d:%d]), syncing to start",
-                self._log_prefix, self._read_cursor, buffer_start, buffer_end
+                self._log_prefix,
+                self._read_cursor,
+                buffer_start,
+                buffer_end,
             )
             self._read_cursor = buffer_start
 
@@ -570,7 +575,9 @@ class Dmm6500Driver(BaseReadDevice):
         try:
             # Check for common SCPI error strings that might be returned as data
             if "FAILURE" in resp or "error" in resp.lower():
-                logger.error("%s Device returned error string instead of data: %s", self._log_prefix, resp)
+                logger.error(
+                    "%s Device returned error string instead of data: %s", self._log_prefix, resp
+                )
                 raise RuntimeError(f"Device returned error: {resp}")
             return float(resp.strip().split(",")[0])
         except ValueError:

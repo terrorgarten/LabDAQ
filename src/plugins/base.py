@@ -1,4 +1,5 @@
 """Base plugin interface and chain runner."""
+
 from __future__ import annotations
 
 import logging
@@ -94,7 +95,7 @@ class BaseSignalPlugin(ABC):
     @classmethod
     def describe(cls) -> Dict[str, Any]:
         """Return a schema describing the plugin's configuration requirements.
-        
+
         Returns:
             Dict with keys:
                 - description: str
@@ -113,8 +114,7 @@ class BaseSignalPlugin(ABC):
         """
         return {
             "description": cls.__doc__ or "No description available.",
-            "inputs": [],   # Default: no specific input requirements (generic list)
+            "inputs": [],  # Default: no specific input requirements (generic list)
             "outputs": [],  # Default: no specific output requirements
-            "params": []    # Default: no parameters
+            "params": [],  # Default: no parameters
         }
-

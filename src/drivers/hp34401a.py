@@ -119,7 +119,8 @@ class Hp34401A(BaseReadDevice):
         )
 
         range_options_map: Dict[str, List[ParameterOption]] = {
-            m: [ParameterOption(label=r, value=r) for r in rs] for m, rs in _RANGES_BY_FUNCTION.items()
+            m: [ParameterOption(label=r, value=r) for r in rs]
+            for m, rs in _RANGES_BY_FUNCTION.items()
         }
         range_param = DriverParameter(
             name="range",
@@ -210,11 +211,15 @@ class Hp34401A(BaseReadDevice):
         if mode == ReadMode.BUFFERED:
             self._sample_rate = float(cfg.get("sample_rate", normalized.rate_hz))
             self._sample_count = batch_size
-            self._validate_rate(self._sample_rate, cfg["mode"], cfg.get("nplc"), cfg.get("autozero"))
+            self._validate_rate(
+                self._sample_rate, cfg["mode"], cfg.get("nplc"), cfg.get("autozero")
+            )
         else:
             self._sample_rate = None
             self._sample_count = None
-            self._validate_rate(normalized.rate_hz, cfg["mode"], cfg.get("nplc"), cfg.get("autozero"))
+            self._validate_rate(
+                normalized.rate_hz, cfg["mode"], cfg.get("nplc"), cfg.get("autozero")
+            )
 
     def start_acquisition(self) -> None:
         if "ch1" not in self._channel_settings:
@@ -324,7 +329,9 @@ class Hp34401A(BaseReadDevice):
         if self._mode == ReadMode.BUFFERED:
             rate = float(cfg.get("sample_rate", 1.0))
             count = int(self._sample_count or 1)
-            delay = self._compute_trigger_delay(mode, cfg.get("nplc", 1.0), cfg.get("autozero", "ON"), rate)
+            delay = self._compute_trigger_delay(
+                mode, cfg.get("nplc", 1.0), cfg.get("autozero", "ON"), rate
+            )
             self._write(f":SAMP:COUN {count}")
             if delay > 0.0:
                 self._write(":TRIG:DEL:AUTO OFF")
@@ -467,7 +474,9 @@ class Hp34401A(BaseReadDevice):
             return max(0.0, base + overhead)
         return 0.001
 
-    def _compute_trigger_delay(self, mode: str, nplc: float, autozero: str, rate_hz: float) -> float:
+    def _compute_trigger_delay(
+        self, mode: str, nplc: float, autozero: str, rate_hz: float
+    ) -> float:
         if rate_hz <= 0:
             return 0.0
         period = 1.0 / float(rate_hz)
@@ -475,7 +484,9 @@ class Hp34401A(BaseReadDevice):
         d = period - meas
         return d if d > 0 else 0.0
 
-    def _validate_rate(self, rate_hz: float, mode: str, nplc: Optional[float], autozero: Optional[str]) -> None:
+    def _validate_rate(
+        self, rate_hz: float, mode: str, nplc: Optional[float], autozero: Optional[str]
+    ) -> None:
         if rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
 

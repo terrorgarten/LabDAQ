@@ -2,7 +2,6 @@
 Tests for LakeShore Model 224 Temperature Monitor Driver.
 """
 
-
 import pytest
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.lakeshore224 import (
@@ -188,7 +187,7 @@ class TestConfiguration:
                     "channel": "A",
                     "sensor_type": "Diode",
                     "readout": "sensor_units",
-                }
+                },
             )
         }
 
@@ -206,19 +205,19 @@ class TestConfiguration:
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "sensor_units"}
+                options={"channel": "A", "readout": "sensor_units"},
             ),
             "sig_C1": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "C1", "readout": "temperature_K", "use_existing_curve": True}
+                options={"channel": "C1", "readout": "temperature_K", "use_existing_curve": True},
             ),
             "sig_D5": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "D5", "readout": "temperature_C", "use_existing_curve": True}
+                options={"channel": "D5", "readout": "temperature_C", "use_existing_curve": True},
             ),
         }
 
@@ -234,13 +233,13 @@ class TestConfiguration:
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "temperature_K", "use_existing_curve": True}
+                options={"channel": "A", "readout": "temperature_K", "use_existing_curve": True},
             ),
             "raw_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "sensor_units"}
+                options={"channel": "A", "readout": "sensor_units"},
             ),
         }
 
@@ -257,7 +256,7 @@ class TestConfiguration:
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "X1", "readout": "sensor_units"}
+                options={"channel": "X1", "readout": "sensor_units"},
             )
         }
 
@@ -271,13 +270,13 @@ class TestConfiguration:
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "sensor_type": "Diode", "readout": "sensor_units"}
+                options={"channel": "A", "sensor_type": "Diode", "readout": "sensor_units"},
             ),
             "sig2": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "sensor_type": "Platinum RTD", "readout": "sensor_units"}
+                options={"channel": "A", "sensor_type": "Platinum RTD", "readout": "sensor_units"},
             ),
         }
 
@@ -286,7 +285,9 @@ class TestConfiguration:
 
     def test_device_level_sensor_type_used_when_signal_option_missing(self, driver):
         """Input sensor type should come from device-level options when signal has no sensor_type."""
-        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)", "verify_input_programming": False})
+        driver.configure_device(
+            {"input_a_sensor_type": "NTC RTD (Cernox)", "verify_input_programming": False}
+        )
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
@@ -302,13 +303,19 @@ class TestConfiguration:
 
     def test_signal_sensor_type_overrides_device_level(self, driver):
         """Per-signal sensor_type remains a backward-compatible override."""
-        driver.configure_device({"input_a_sensor_type": "NTC RTD (Cernox)", "verify_input_programming": False})
+        driver.configure_device(
+            {"input_a_sensor_type": "NTC RTD (Cernox)", "verify_input_programming": False}
+        )
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "sensor_type": "PTC RTD (Platinum)", "readout": "sensor_units"},
+                options={
+                    "channel": "A",
+                    "sensor_type": "PTC RTD (Platinum)",
+                    "readout": "sensor_units",
+                },
             ),
         }
 
@@ -318,7 +325,9 @@ class TestConfiguration:
 
     def test_sensor_type_aliases_are_normalized(self, driver):
         """Global and per-signal aliases should normalize to canonical Model 224 names."""
-        driver.configure_device({"input_a_sensor_type": "Cernox", "verify_input_programming": False})
+        driver.configure_device(
+            {"input_a_sensor_type": "Cernox", "verify_input_programming": False}
+        )
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
@@ -357,13 +366,23 @@ class TestConfiguration:
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "filter_on": True, "filter_points": 8, "readout": "sensor_units"},
+                options={
+                    "channel": "A",
+                    "filter_on": True,
+                    "filter_points": 8,
+                    "readout": "sensor_units",
+                },
             ),
             "sig2": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "filter_on": True, "filter_points": 16, "readout": "temperature_K"},
+                options={
+                    "channel": "A",
+                    "filter_on": True,
+                    "filter_points": 16,
+                    "readout": "temperature_K",
+                },
             ),
         }
         with pytest.raises(ValueError, match="Inconsistent filter_points"):
@@ -388,7 +407,7 @@ class TestAcquisition:
                     "sensor_type": "Diode",
                     "autorange": True,
                     "readout": "sensor_units",
-                }
+                },
             )
         }
 
@@ -419,7 +438,7 @@ class TestAcquisition:
                     "readout": "temperature_K",
                     "use_existing_curve": False,
                     "curve_number": 25,
-                }
+                },
             )
         }
 
@@ -539,13 +558,13 @@ class TestReading:
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "sensor_units"}
+                options={"channel": "A", "readout": "sensor_units"},
             ),
             "sig_D5": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "D5", "readout": "sensor_units"}
+                options={"channel": "D5", "readout": "sensor_units"},
             ),
         }
 
@@ -567,14 +586,16 @@ class TestReading:
         mock_session.set_response("SRDG? A", "123.456")
         mock_session.set_response("INCRV? A", "0")
 
-        driver.configure_device({"read_strategy": "force_individual", "verify_input_programming": False})
+        driver.configure_device(
+            {"read_strategy": "force_individual", "verify_input_programming": False}
+        )
 
         channel_settings = {
             "sig_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "sensor_units"}
+                options={"channel": "A", "readout": "sensor_units"},
             ),
         }
 
@@ -593,20 +614,26 @@ class TestReading:
         mock_session.set_response("INCRV? A", "1")
         mock_session.set_response("CRVHDR? 1", "DT-670,SN123,3,325,1")
 
-        driver.configure_device({"read_strategy": "force_bulk", "curve_policy": "ignore", "verify_input_programming": False})
+        driver.configure_device(
+            {
+                "read_strategy": "force_bulk",
+                "curve_policy": "ignore",
+                "verify_input_programming": False,
+            }
+        )
 
         channel_settings = {
             "raw_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "sensor_units"}
+                options={"channel": "A", "readout": "sensor_units"},
             ),
             "temp_A": ReadSettings(
                 mode=ReadMode.SINGLE,
                 rate_hz=1.0,
                 batch_size=1,
-                options={"channel": "A", "readout": "temperature_K", "use_existing_curve": True}
+                options={"channel": "A", "readout": "temperature_K", "use_existing_curve": True},
             ),
         }
 
@@ -653,7 +680,9 @@ class TestPacing:
 
     def test_pacing_configurable(self, driver, mock_session):
         """Pacing should be configurable."""
-        driver.configure_device({"min_inter_command_delay_s": 0.1, "verify_input_programming": False})
+        driver.configure_device(
+            {"min_inter_command_delay_s": 0.1, "verify_input_programming": False}
+        )
         assert driver._pacing.min_inter_command_delay_s == 0.1
 
 
@@ -700,4 +729,3 @@ class TestCurveCatalog:
 
         # Empty curve should not be in catalog
         assert 23 not in catalog
-

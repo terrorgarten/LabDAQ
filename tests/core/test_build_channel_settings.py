@@ -87,7 +87,11 @@ def test_build_channel_settings_allows_multiple_signals_on_same_physical_channel
                         "mode": "single",
                         "rate_hz": 1.0,
                         "batch_size": 1,
-                        "options": {"channel": "A", "readout": "temperature_K", "use_existing_curve": True},
+                        "options": {
+                            "channel": "A",
+                            "readout": "temperature_K",
+                            "use_existing_curve": True,
+                        },
                     },
                 },
             ],
