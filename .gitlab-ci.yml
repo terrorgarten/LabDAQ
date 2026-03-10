@@ -3,6 +3,7 @@ stages:
   - test
 
 variables:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.pip-cache"
   QT_QPA_PLATFORM: "offscreen"
 
@@ -12,13 +13,9 @@ ruff_check:
   cache:
     paths:
       - .pip-cache/
-      - .venv/
   before_script:
-    - apt-get update && apt-get install -y git
-    - python -m venv .venv
-    - source .venv/bin/activate
-    - pip install --upgrade pip
-    - pip install ".[dev,ui]"
+    - python -m pip install --upgrade pip
+    - python -m pip install ".[dev,ui]"
   script:
     - python -m ruff check . --ignore E501
   rules:
@@ -31,13 +28,11 @@ run_tests:
   cache:
     paths:
       - .pip-cache/
-      - .venv/
   before_script:
-    - apt-get update && apt-get install -y git libgl1 libglib2.0-0
-    - python -m venv .venv
-    - source .venv/bin/activate
-    - pip install --upgrade pip
-    - pip install ".[dev,ui]"
+    - apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0
+    - rm -rf /var/lib/apt/lists/*
+    - python -m pip install --upgrade pip
+    - python -m pip install ".[dev,ui]"
   script:
     - mkdir -p .pytest-basetemp .pytest-cache
     - python -m pytest tests/ -v --basetemp=.pytest-basetemp -o cache_dir=.pytest-cache

@@ -21,10 +21,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "matplotlib>=3.8",
-    "pandas>=2.2",
     "pytest>=9.0",
     "ruff>=0.6",
+]
+analysis = [
+    "matplotlib>=3.8",
+    "pandas>=2.2",
 ]
 ui = [
     "pyqtgraph>=0.13",
@@ -34,11 +36,6 @@ ui = [
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["*"]
-
-[tool.pytest.ini_options]
-addopts = "-ra"
-testpaths = ["tests"]
-pythonpath = ["src"]
 
 [tool.ruff]
 target-version = "py312"
