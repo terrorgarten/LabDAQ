@@ -14,12 +14,15 @@ authors = [
 ]
 dependencies = [
     "numpy>=1.26",
+    "pydantic>=2.7",
     "pyyaml>=6.0",
     "pyvisa>=1.14",
 ]
 
 [project.optional-dependencies]
 dev = [
+    "matplotlib>=3.8",
+    "pandas>=2.2",
     "pytest>=9.0",
     "ruff>=0.6",
 ]
