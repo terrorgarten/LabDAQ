@@ -49,7 +49,7 @@ run_tests:
       - .pip-cache/
       - .venv/
   before_script:
-    - apt-get update && apt-get install -y git libgl1-mesa-glx libglib2.0-0
+    - apt-get update && apt-get install -y git libgl1 libglib2.0-0
     - python -m venv .venv
     - source .venv/bin/activate
     - pip install --upgrade pip
