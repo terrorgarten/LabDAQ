@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any, Dict
 
 from PyQt5 import QtCore, QtWidgets
-
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     FormattedSpinBox,
@@ -39,7 +38,9 @@ class CsvConfigWidget(QtWidgets.QWidget):
         self.file_edit = QtWidgets.QLineEdit(self.config.get("filename", "labdaq.csv"))
         layout.addRow("Filename:", self.file_edit)
 
-        self.auto_timestamp_cb = QtWidgets.QCheckBox("Auto-add timestamp prefix at acquisition start")
+        self.auto_timestamp_cb = QtWidgets.QCheckBox(
+            "Auto-add timestamp prefix at acquisition start"
+        )
         self.auto_timestamp_cb.setStyleSheet("QCheckBox { background: transparent; }")
         self.auto_timestamp_cb.setChecked(self.config.get("auto_timestamp", True))
         self.auto_timestamp_cb.setToolTip(
@@ -90,6 +91,174 @@ class CsvConfigWidget(QtWidgets.QWidget):
         self.dir_edit.setText(config.get("directory", "data"))
         self.file_edit.setText(config.get("filename", "labdaq.csv"))
         self.auto_timestamp_cb.setChecked(config.get("auto_timestamp", False))
+
+
+class NotificationsConfigWidget(QtWidgets.QWidget):
+    config_changed = QtCore.pyqtSignal()
+
+    def __init__(self, config: Dict[str, Any], parent=None):
+        super().__init__(parent)
+        self.config = config
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
+
+        form = QtWidgets.QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+
+        self.enabled_cb = QtWidgets.QCheckBox("Enable Email Notifications")
+        self.enabled_cb.setStyleSheet("QCheckBox { background: transparent; }")
+        self.enabled_cb.toggled.connect(self._on_value_changed)
+        form.addRow("", self.enabled_cb)
+
+        self.recipients_edit = QtWidgets.QLineEdit()
+        self.recipients_edit.setPlaceholderText("expert1@cern.ch, expert2@cern.ch")
+        self.recipients_edit.textChanged.connect(self._on_value_changed)
+        form.addRow("Recipients:", self.recipients_edit)
+
+        self.subject_prefix_edit = QtWidgets.QLineEdit()
+        self.subject_prefix_edit.setPlaceholderText("[LabDAQ]")
+        self.subject_prefix_edit.textChanged.connect(self._on_value_changed)
+        form.addRow("Subject Prefix:", self.subject_prefix_edit)
+
+        self.cooldown_spin = FormattedDoubleSpinBox()
+        self.cooldown_spin.setRange(0.0, 86400.0)
+        self.cooldown_spin.setDecimals(1)
+        self.cooldown_spin.setSuffix(" s")
+        self.cooldown_spin.valueChanged.connect(self._on_value_changed)
+        form.addRow("Cooldown:", self.cooldown_spin)
+
+        layout.addLayout(form)
+
+        events_group = QtWidgets.QGroupBox("Alert Levels")
+        events_layout = QtWidgets.QVBoxLayout(events_group)
+        self.acquisition_error_cb = QtWidgets.QCheckBox("Acquisition error")
+        self.acquisition_halted_cb = QtWidgets.QCheckBox("Acquisition halted")
+        self.device_issue_cb = QtWidgets.QCheckBox("Device stopped responding")
+        self.device_unavailable_cb = QtWidgets.QCheckBox("Device unable to restart")
+        for checkbox in (
+            self.acquisition_error_cb,
+            self.acquisition_halted_cb,
+            self.device_issue_cb,
+            self.device_unavailable_cb,
+        ):
+            checkbox.setStyleSheet("QCheckBox { background: transparent; }")
+            checkbox.toggled.connect(self._on_value_changed)
+            events_layout.addWidget(checkbox)
+        layout.addWidget(events_group)
+
+        smtp_group = QtWidgets.QGroupBox("SMTP Relay")
+        smtp_form = QtWidgets.QFormLayout(smtp_group)
+
+        self.smtp_host_edit = QtWidgets.QLineEdit()
+        self.smtp_host_edit.setPlaceholderText("smtp-relay.cern.ch")
+        self.smtp_host_edit.textChanged.connect(self._on_value_changed)
+        smtp_form.addRow("Host:", self.smtp_host_edit)
+
+        self.smtp_port_spin = FormattedSpinBox()
+        self.smtp_port_spin.setRange(1, 65535)
+        self.smtp_port_spin.valueChanged.connect(self._on_value_changed)
+        smtp_form.addRow("Port:", self.smtp_port_spin)
+
+        self.smtp_starttls_cb = QtWidgets.QCheckBox("Use STARTTLS")
+        self.smtp_starttls_cb.setStyleSheet("QCheckBox { background: transparent; }")
+        self.smtp_starttls_cb.toggled.connect(self._on_value_changed)
+        smtp_form.addRow("", self.smtp_starttls_cb)
+
+        self.smtp_from_edit = QtWidgets.QLineEdit()
+        self.smtp_from_edit.setPlaceholderText("labdaq-bench@cern.ch")
+        self.smtp_from_edit.textChanged.connect(self._on_value_changed)
+        smtp_form.addRow("From Address:", self.smtp_from_edit)
+
+        self.smtp_username_edit = QtWidgets.QLineEdit()
+        self.smtp_username_edit.textChanged.connect(self._on_value_changed)
+        smtp_form.addRow("Username:", self.smtp_username_edit)
+
+        self.smtp_password_edit = QtWidgets.QLineEdit()
+        self.smtp_password_edit.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.smtp_password_edit.setPlaceholderText("Runtime only, not saved to config")
+        self.smtp_password_edit.textChanged.connect(self._on_value_changed)
+        smtp_form.addRow("Password:", self.smtp_password_edit)
+
+        self.smtp_timeout_spin = FormattedDoubleSpinBox()
+        self.smtp_timeout_spin.setRange(0.1, 120.0)
+        self.smtp_timeout_spin.setDecimals(1)
+        self.smtp_timeout_spin.setSuffix(" s")
+        self.smtp_timeout_spin.valueChanged.connect(self._on_value_changed)
+        smtp_form.addRow("Timeout:", self.smtp_timeout_spin)
+
+        layout.addWidget(smtp_group)
+
+        help_label = create_help_label(
+            "Notifications are sent by the supervisor on fault transitions, not from the UI. "
+            "Configure the operator recipient list and choose which acquisition/device issues should generate email. "
+            "Use an internal SMTP relay where possible. The SMTP password is kept only in memory for the current UI session and is not saved into the YAML config."
+        )
+        layout.addWidget(help_label)
+        layout.addStretch(1)
+        self.set_config(self.config)
+
+    def _on_value_changed(self, *_args) -> None:
+        self.config_changed.emit()
+
+    @staticmethod
+    def _parse_recipients(raw_value: str) -> list[str]:
+        parts = [part.strip() for part in str(raw_value or "").replace(";", ",").split(",")]
+        return [part for part in parts if part]
+
+    def get_config(self) -> Dict[str, Any]:
+        return {
+            "enabled": self.enabled_cb.isChecked(),
+            "recipients": self._parse_recipients(self.recipients_edit.text()),
+            "cooldown_s": self.cooldown_spin.value(),
+            "subject_prefix": self.subject_prefix_edit.text().strip() or "[LabDAQ]",
+            "events": {
+                "acquisition_error": self.acquisition_error_cb.isChecked(),
+                "acquisition_halted": self.acquisition_halted_cb.isChecked(),
+                "device_stopped_responding": self.device_issue_cb.isChecked(),
+                "device_unable_to_restart": self.device_unavailable_cb.isChecked(),
+            },
+            "smtp": {
+                "host": self.smtp_host_edit.text().strip() or None,
+                "port": self.smtp_port_spin.value(),
+                "use_starttls": self.smtp_starttls_cb.isChecked(),
+                "username": self.smtp_username_edit.text().strip() or None,
+                "from_addr": self.smtp_from_edit.text().strip() or None,
+                "timeout_s": self.smtp_timeout_spin.value(),
+            },
+        }
+
+    def get_runtime_secrets(self) -> Dict[str, Any]:
+        return {
+            "smtp_password": self.smtp_password_edit.text(),
+        }
+
+    def set_config(self, config: Dict[str, Any]) -> None:
+        self.config = config
+        smtp_config = dict(config.get("smtp", {}) or {})
+        events_config = dict(config.get("events", {}) or {})
+        self.enabled_cb.setChecked(bool(config.get("enabled", False)))
+        self.recipients_edit.setText(", ".join(config.get("recipients", []) or []))
+        self.subject_prefix_edit.setText(
+            str(config.get("subject_prefix", "[LabDAQ]") or "[LabDAQ]")
+        )
+        self.cooldown_spin.setValue(float(config.get("cooldown_s", 1800.0)))
+        self.acquisition_error_cb.setChecked(bool(events_config.get("acquisition_error", True)))
+        self.acquisition_halted_cb.setChecked(bool(events_config.get("acquisition_halted", True)))
+        self.device_issue_cb.setChecked(bool(events_config.get("device_stopped_responding", False)))
+        self.device_unavailable_cb.setChecked(
+            bool(events_config.get("device_unable_to_restart", True))
+        )
+        self.smtp_host_edit.setText(str(smtp_config.get("host", "") or ""))
+        self.smtp_port_spin.setValue(int(smtp_config.get("port", 587)))
+        self.smtp_starttls_cb.setChecked(bool(smtp_config.get("use_starttls", True)))
+        self.smtp_from_edit.setText(str(smtp_config.get("from_addr", "") or ""))
+        self.smtp_username_edit.setText(str(smtp_config.get("username", "") or ""))
+        self.smtp_password_edit.clear()
+        self.smtp_timeout_spin.setValue(float(smtp_config.get("timeout_s", 10.0)))
 
 
 class DebugUiConfigWidget(QtWidgets.QWidget):
@@ -164,15 +333,21 @@ class DebugUiConfigWidget(QtWidgets.QWidget):
         layout.addRow("", self.metrics_csv_cb)
 
         self.metrics_filename_edit = QtWidgets.QLineEdit()
-        self.metrics_filename_edit.setText(str(self.config.get("debug_metrics_filename", "ui_debug_metrics.csv")))
+        self.metrics_filename_edit.setText(
+            str(self.config.get("debug_metrics_filename", "ui_debug_metrics.csv"))
+        )
         self.metrics_filename_edit.setToolTip("Filename used for debug metrics CSV output.")
         self.metrics_filename_edit.textChanged.connect(self._on_value_changed)
         layout.addRow("Metrics CSV File:", self.metrics_filename_edit)
 
         self.metrics_directory_edit = QtWidgets.QLineEdit()
-        self.metrics_directory_edit.setText(str(self.config.get("debug_metrics_directory", "") or ""))
+        self.metrics_directory_edit.setText(
+            str(self.config.get("debug_metrics_directory", "") or "")
+        )
         self.metrics_directory_edit.setPlaceholderText("Leave empty to use CSV output directory")
-        self.metrics_directory_edit.setToolTip("Optional debug metrics directory. Leave empty to use csv_sink.directory.")
+        self.metrics_directory_edit.setToolTip(
+            "Optional debug metrics directory. Leave empty to use csv_sink.directory."
+        )
         self.metrics_directory_edit.textChanged.connect(self._on_value_changed)
         layout.addRow("Metrics CSV Dir:", self.metrics_directory_edit)
 
@@ -200,7 +375,8 @@ class DebugUiConfigWidget(QtWidgets.QWidget):
             "debug_dropped_warn": self.dropped_warn_spin.value(),
             "debug_stale_warn_s": self.stale_warn_spin.value(),
             "debug_metrics_csv": self.metrics_csv_cb.isChecked(),
-            "debug_metrics_filename": self.metrics_filename_edit.text().strip() or "ui_debug_metrics.csv",
+            "debug_metrics_filename": self.metrics_filename_edit.text().strip()
+            or "ui_debug_metrics.csv",
             "debug_metrics_directory": self.metrics_directory_edit.text().strip() or None,
         }
 
@@ -214,5 +390,7 @@ class DebugUiConfigWidget(QtWidgets.QWidget):
         self.dropped_warn_spin.setValue(int(config.get("debug_dropped_warn", 1)))
         self.stale_warn_spin.setValue(float(config.get("debug_stale_warn_s", 3.0)))
         self.metrics_csv_cb.setChecked(bool(config.get("debug_metrics_csv", True)))
-        self.metrics_filename_edit.setText(str(config.get("debug_metrics_filename", "ui_debug_metrics.csv")))
+        self.metrics_filename_edit.setText(
+            str(config.get("debug_metrics_filename", "ui_debug_metrics.csv"))
+        )
         self.metrics_directory_edit.setText(str(config.get("debug_metrics_directory", "") or ""))

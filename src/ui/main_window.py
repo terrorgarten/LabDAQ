@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import html
 import logging
 import multiprocessing
 import os
-import html
 import re
 import sys
 import time
@@ -34,7 +34,7 @@ from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.9.0-beta"
+VERSION = "v0.9.1-beta"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
@@ -207,7 +207,9 @@ class MainWindow(QtWidgets.QMainWindow):
         log_toolbar.addStretch(1)
         log_toolbar.addWidget(self.btn_clear_logs)
         log_layout.addLayout(log_toolbar)
-        self.log_columns = QtWidgets.QLabel("TIME                 LEVEL    LOGGER                      MESSAGE")
+        self.log_columns = QtWidgets.QLabel(
+            "TIME                 LEVEL    LOGGER                      MESSAGE"
+        )
         self.log_columns.setStyleSheet(
             "color: #6f88a7; font-family: Consolas, 'Courier New', monospace; "
             "font-weight: 600; padding: 2px 0px 4px 0px;"
@@ -258,7 +260,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_clear_config = QtWidgets.QPushButton("Clear Config")
         self.btn_clear_config.clicked.connect(self.clear_config)
         self.btn_clear_config.setMinimumHeight(36)
-        self.btn_clear_config.setToolTip("Remove all configuration entries and reset UI settings to defaults")
+        self.btn_clear_config.setToolTip(
+            "Remove all configuration entries and reset UI settings to defaults"
+        )
         toolbar.addWidget(self.btn_clear_config)
 
         toolbar.addStretch()
@@ -277,8 +281,7 @@ class MainWindow(QtWidgets.QMainWindow):
         handler = LogHandler(self.log_signal)
         handler.setLevel(logging.INFO)
         formatter = logging.Formatter(
-            '%(asctime)s | %(levelname)-8s | %(name)s | %(message)s',
-            datefmt='%Y-%m-%d %H:%M:%S'
+            "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
         )
         handler.setFormatter(formatter)
 
@@ -475,14 +478,18 @@ class MainWindow(QtWidgets.QMainWindow):
                 if isinstance(response, dict) and response.get("ok"):
                     logger.debug("Supervisor command '%s' acknowledged", command)
                 else:
-                    logger.warning("Supervisor command '%s' returned non-ok response: %s", command, response)
+                    logger.warning(
+                        "Supervisor command '%s' returned non-ok response: %s", command, response
+                    )
             return response
         except SupervisorClientError as exc:
             if not quiet:
                 logger.error("Supervisor command '%s' failed: %s", command, exc)
             return None
 
-    def _wait_for_running_status(self, timeout_s: float, *, status_prefix: str | None = None) -> dict | None:
+    def _wait_for_running_status(
+        self, timeout_s: float, *, status_prefix: str | None = None
+    ) -> dict | None:
         timeout_value = max(0.0, float(timeout_s))
         started = time.time()
         deadline = started + timeout_value
@@ -657,16 +664,22 @@ class MainWindow(QtWidgets.QMainWindow):
     def scan_devices(self):
         if self._is_acquisition_running():
             self._sync_runtime_controls(active=True, state=self._acquisition_state)
-            QtWidgets.QMessageBox.warning(self, "Busy", "Please stop acquisition before scanning for devices.")
+            QtWidgets.QMessageBox.warning(
+                self, "Busy", "Please stop acquisition before scanning for devices."
+            )
             return
 
         self.status_bar.showMessage("Scanning devices...")
         self.config_editor.btn_scan.setEnabled(False)
 
         # Show a progress dialog
-        self.progress = QtWidgets.QProgressDialog("Scanning for VISA resources...", "Cancel", 0, 0, self)
+        self.progress = QtWidgets.QProgressDialog(
+            "Scanning for VISA resources...", "Cancel", 0, 0, self
+        )
         self.progress.setWindowModality(QtCore.Qt.WindowModal)
-        self.progress.setWindowFlags(self.progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+        self.progress.setWindowFlags(
+            self.progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint
+        )
         self.progress.canceled.connect(self.on_scan_canceled)
         self.progress.show()
 
@@ -713,8 +726,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 self,
                 "Unsaved Changes",
                 "You have unsaved configuration changes. Do you want to save them before exiting?",
-                QtWidgets.QMessageBox.Save | QtWidgets.QMessageBox.Discard | QtWidgets.QMessageBox.Cancel,
                 QtWidgets.QMessageBox.Save
+                | QtWidgets.QMessageBox.Discard
+                | QtWidgets.QMessageBox.Cancel,
+                QtWidgets.QMessageBox.Save,
             )
 
             if reply == QtWidgets.QMessageBox.Save:
@@ -775,11 +790,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 new_name = f"{stem}-edited-{timestamp}.yaml"
                 save_path = self.current_config_path.parent / new_name
 
-                with open(save_path, 'w') as f:
+                with open(save_path, "w") as f:
                     yaml.dump(config, f, sort_keys=False)
 
                 logger.info(f"Auto-saved config to {save_path}")
-                QtWidgets.QMessageBox.information(self, "Saved", f"Configuration saved to:\n{save_path.name}")
+                QtWidgets.QMessageBox.information(
+                    self, "Saved", f"Configuration saved to:\n{save_path.name}"
+                )
                 return True
             else:
                 # New config, ask for location
@@ -797,31 +814,39 @@ class MainWindow(QtWidgets.QMainWindow):
                 "Stop acquisition before loading a different configuration.",
             )
             return
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load Config", "", "YAML Files (*.yaml *.yml)")
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Load Config", "", "YAML Files (*.yaml *.yml)"
+        )
         if path:
             try:
-                with open(path, 'r') as f:
+                with open(path, "r") as f:
                     config = yaml.safe_load(f)
                 self.config_editor.load_config(config)
 
                 self.current_config_path = Path(path)
                 self.config_dirty = False
-                self.setWindowTitle(f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}")
+                self.setWindowTitle(
+                    f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}"
+                )
                 self.status_bar.showMessage(f"Loaded {path}")
             except Exception as e:
                 QtWidgets.QMessageBox.critical(self, "Error", str(e))
 
     def save_config(self) -> bool:
-        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save Config", "", "YAML Files (*.yaml *.yml)")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save Config", "", "YAML Files (*.yaml *.yml)"
+        )
         if path:
             try:
                 config = self.config_editor.get_full_config()
-                with open(path, 'w') as f:
+                with open(path, "w") as f:
                     yaml.dump(config, f, sort_keys=False)
 
                 self.current_config_path = Path(path)
                 self.config_dirty = False
-                self.setWindowTitle(f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}")
+                self.setWindowTitle(
+                    f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}"
+                )
                 self.status_bar.showMessage(f"Saved {path}")
                 return True
             except Exception as e:
@@ -844,7 +869,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Clear Configuration",
             (
                 "This will remove all devices, signals, plugins, plots, and groups,\n"
-                "and reset UI/csv/debug settings to defaults.\n\n"
+                "and reset UI/csv/notification/debug settings to defaults.\n\n"
                 "Do you want to continue?"
             ),
             QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
@@ -858,6 +883,44 @@ class MainWindow(QtWidgets.QMainWindow):
         self.on_config_changed()
         self.status_bar.showMessage("Configuration cleared")
 
+    def _log_notification_configuration(
+        self,
+        config_dict: dict,
+        *,
+        runtime_notification_secrets: dict | None = None,
+    ) -> None:
+        notifications = config_dict.get("notifications", {})
+        if not isinstance(notifications, dict) or not notifications.get("enabled", False):
+            logger.info("Notifications disabled for this run")
+            return
+
+        recipients = notifications.get("recipients", [])
+        if not isinstance(recipients, list):
+            recipients = []
+        recipients_text = (
+            ",".join(str(item).strip() for item in recipients if str(item).strip()) or "-"
+        )
+
+        smtp = notifications.get("smtp", {})
+        if not isinstance(smtp, dict):
+            smtp = {}
+
+        logger.info(
+            "Notifications enabled recipients=%s host=%s port=%s starttls=%s from=%s",
+            recipients_text,
+            smtp.get("host") or "-",
+            smtp.get("port") or "-",
+            bool(smtp.get("use_starttls", True)),
+            smtp.get("from_addr") or "-",
+        )
+
+        username = str(smtp.get("username") or "").strip()
+        runtime_notification_secrets = runtime_notification_secrets or {}
+        smtp_password = str(runtime_notification_secrets.get("smtp_password") or "")
+        if username and not smtp_password:
+            logger.warning("Notifications SMTP auth configured but no runtime password was entered")
+        elif username:
+            logger.info("Notifications SMTP runtime password is present at acquisition start")
 
     def start_acquisition(self):
         if self._start_request_in_flight:
@@ -882,14 +945,19 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             try:
                 config_dict = self.config_editor.get_full_config()
+                notification_runtime_secrets = self.config_editor.get_notification_runtime_secrets()
                 if not config_dict.get("devices"):
                     logger.warning("Acquisition preflight failed: no devices configured")
-                    QtWidgets.QMessageBox.warning(self, "Config Error", "No devices configured. Please add a device.")
+                    QtWidgets.QMessageBox.warning(
+                        self, "Config Error", "No devices configured. Please add a device."
+                    )
                     self._sync_runtime_controls(active=False, state="idle")
                     return
                 if not config_dict.get("signals"):
                     logger.warning("Acquisition preflight failed: no signals configured")
-                    QtWidgets.QMessageBox.warning(self, "Config Error", "No signals configured. Please add a signal.")
+                    QtWidgets.QMessageBox.warning(
+                        self, "Config Error", "No signals configured. Please add a signal."
+                    )
                     self._sync_runtime_controls(active=False, state="idle")
                     return
 
@@ -897,6 +965,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     config_dict["ui"] = {}
                 config_dict["ui"]["enabled"] = True
 
+                self._log_notification_configuration(
+                    config_dict,
+                    runtime_notification_secrets=notification_runtime_secrets,
+                )
                 snapshot_path = self._write_run_snapshot(config_dict)
                 logger.info("Saved run config snapshot to %s", snapshot_path)
             except Exception as e:
@@ -922,6 +994,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     "config_path": str(snapshot_path),
                     "ui_pid": os.getpid(),
                     "ui_command": build_labdaq_command("gui"),
+                    "notification_secrets": notification_runtime_secrets,
                 },
                 timeout_s=UI_START_RUN_TIMEOUT_S,
                 ensure_running=False,
@@ -943,7 +1016,9 @@ class MainWindow(QtWidgets.QMainWindow):
                     )
                     self._apply_runtime_context_from_status(status)
                     self._sync_runtime_controls(active=True, state=self._status_state(status))
-                    self.status_bar.showMessage("Acquisition running (startup acknowledgement was delayed).")
+                    self.status_bar.showMessage(
+                        "Acquisition running (startup acknowledgement was delayed)."
+                    )
                     if not self._lease_timer.isActive():
                         self._lease_timer.start()
                     return
@@ -978,7 +1053,9 @@ class MainWindow(QtWidgets.QMainWindow):
         finally:
             self._start_request_in_flight = False
             self._set_start_phase("idle")
-            self._sync_runtime_controls(active=self._acquisition_active, state=self._acquisition_state)
+            self._sync_runtime_controls(
+                active=self._acquisition_active, state=self._acquisition_state
+            )
 
     def stop_acquisition(self, *, reason: str = "ui_stop") -> None:
         response = self._supervisor_command(
@@ -996,7 +1073,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._active_run_context = None
 
     def spawn_tool(self, tool_name):
-        QtWidgets.QMessageBox.information(self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)")
+        QtWidgets.QMessageBox.information(
+            self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)"
+        )
 
     def open_data_folder(self):
         """Open the data folder in file explorer."""
@@ -1048,13 +1127,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
 def main():
     # Determine if we're running as a deployed build
-    is_deployed = hasattr(sys, '_MEIPASS')
+    is_deployed = hasattr(sys, "_MEIPASS")
 
     # Setup logging with file output for deployed builds
     from src.core.logging_config import setup_colored_logging
+
     log_file = setup_colored_logging(
         level=logging.DEBUG,
-        enable_file_logging=is_deployed  # Always log to file in deployed builds
+        enable_file_logging=is_deployed,  # Always log to file in deployed builds
     )
 
     multiprocessing.freeze_support()
@@ -1065,7 +1145,7 @@ def main():
     apply_modern_theme(app)
 
     # Set application icon - PyInstaller image path)
-    if hasattr(sys, '_MEIPASS'):
+    if hasattr(sys, "_MEIPASS"):
         icon_path = Path(sys._MEIPASS) / "labdaq.ico"
     else:
         icon_path = Path("labdaq.ico")
@@ -1082,6 +1162,7 @@ def main():
 
     window.show()
     sys.exit(app.exec_())
+
 
 if __name__ == "__main__":
     main()

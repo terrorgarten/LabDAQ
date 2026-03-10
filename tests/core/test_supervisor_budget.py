@@ -74,6 +74,26 @@ class _FailingStartProcess(_FakeProcess):
         raise RuntimeError("start boom")
 
 
+class _FakeNotificationManager:
+    def __init__(self) -> None:
+        self.submissions: list[dict[str, str]] = []
+        self.closed = False
+
+    def submit(self, *, event: str, subject: str, body: str, dedupe_key: str) -> bool:
+        self.submissions.append(
+            {
+                "event": event,
+                "subject": subject,
+                "body": body,
+                "dedupe_key": dedupe_key,
+            }
+        )
+        return True
+
+    def close(self) -> None:
+        self.closed = True
+
+
 @pytest.fixture()
 def supervisor_runtime(
     monkeypatch: pytest.MonkeyPatch,
@@ -82,7 +102,9 @@ def supervisor_runtime(
     config_path = tmp_path / "config.yaml"
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
 
-    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
     monkeypatch.setattr(
         "src.core.services.supervisor.run_startup_preflight",
         lambda _config_path: StartupPreflightResult.pass_result(),
@@ -135,13 +157,12 @@ def test_start_run_writes_metrics_into_configured_output_directory(
     out_dir = tmp_path / "data_sharp"
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
-        "devices: []\n"
-        "signals: []\n"
-        "csv_sink:\n"
-        f"  directory: {out_dir.as_posix()}\n",
+        f"devices: []\nsignals: []\ncsv_sink:\n  directory: {out_dir.as_posix()}\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
     monkeypatch.setattr(
         "src.core.services.supervisor.run_startup_preflight",
         lambda _config_path: StartupPreflightResult.pass_result(),
@@ -237,7 +258,9 @@ def test_start_run_failure_rolls_back_state(
 ) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
-    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
     monkeypatch.setattr(
         "src.core.services.supervisor.run_startup_preflight",
         lambda _config_path: StartupPreflightResult.pass_result(),
@@ -268,7 +291,9 @@ def test_start_run_preflight_failure_returns_structured_error(
 ) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
-    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
     monkeypatch.setattr(
         "src.core.services.supervisor.run_startup_preflight",
         lambda _config_path: StartupPreflightResult.fail_result(
@@ -400,4 +425,120 @@ def test_watchdog_restarts_after_startup_grace_expires(
     assert status["acq_pid"] != first_pid
     assert status["restart_attempt"] == 1
     assert status["acq_failure_reason"] == "watchdog:startup_heartbeat_timeout"
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
+def test_acquisition_halted_notification_emitted_on_restart_budget_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "notifications:\n"
+        "  enabled: true\n"
+        "  recipients: [expert@cern.ch]\n"
+        "  smtp:\n"
+        "    host: smtp-relay.cern.ch\n"
+        "    from_addr: labdaq-bench@cern.ch\n",
+        encoding="utf-8",
+    )
+    fake_notifications = _FakeNotificationManager()
+
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.pass_result(),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr(
+        "src.core.services.supervisor.mp.Queue",
+        lambda maxsize=0: queue.Queue(maxsize=maxsize),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FakeProcess)
+    monkeypatch.setattr(
+        "src.core.services.supervisor.build_notification_manager",
+        lambda _config, **_kwargs: fake_notifications,
+    )
+
+    runtime = SupervisorRuntime()
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        runtime._acq_restart_budget = RestartBudget.create(0, 600.0)  # type: ignore[attr-defined]
+        runtime._attempt_acq_restart_locked(reason="watchdog:heartbeat_timeout", now_s=time.time())
+
+    assert fake_notifications.submissions
+    assert fake_notifications.submissions[0]["event"] == "acquisition_halted"
+    assert "terminal failed state" in fake_notifications.submissions[0]["body"]
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+    assert fake_notifications.closed is True
+
+
+def test_device_unavailable_notification_emitted_on_transition(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "notifications:\n"
+        "  enabled: true\n"
+        "  recipients: [expert@cern.ch]\n"
+        "  smtp:\n"
+        "    host: smtp-relay.cern.ch\n"
+        "    from_addr: labdaq-bench@cern.ch\n",
+        encoding="utf-8",
+    )
+    fake_notifications = _FakeNotificationManager()
+
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.pass_result(),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr(
+        "src.core.services.supervisor.mp.Queue",
+        lambda maxsize=0: queue.Queue(maxsize=maxsize),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FakeProcess)
+    monkeypatch.setattr(
+        "src.core.services.supervisor.build_notification_manager",
+        lambda _config, **_kwargs: fake_notifications,
+    )
+
+    runtime = SupervisorRuntime()
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+
+    with runtime._lock:  # type: ignore[attr-defined]
+        runtime._log_device_health_transitions(  # type: ignore[attr-defined]
+            {
+                "daq6510": {
+                    "state": "unavailable",
+                    "last_error_kind": "unavailable",
+                    "last_restart_reason": "restart_budget_exhausted:progress_timeout",
+                    "consecutive_errors": 5,
+                    "restart_attempt": 3,
+                }
+            }
+        )
+
+    assert fake_notifications.submissions
+    assert fake_notifications.submissions[0]["event"] == "device_unable_to_restart"
+    assert "daq6510" in fake_notifications.submissions[0]["subject"]
     runtime.handle_command("stop_run", {"reason": "test_teardown"})

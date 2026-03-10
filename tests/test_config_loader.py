@@ -175,3 +175,50 @@ def test_ui_debug_monitor_fields_load(tmp_path: Path) -> None:
     assert cfg.ui.debug_queue_warn_percent == 70
     assert cfg.ui.debug_dropped_warn == 5
     assert cfg.ui.debug_stale_warn_s == 4.0
+
+
+def test_notifications_fields_load(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+    notifications:
+      enabled: true
+      recipients:
+        - expert1@cern.ch
+        - expert2@cern.ch
+      cooldown_s: 120
+      subject_prefix: "[Bench-17]"
+      events:
+        acquisition_error: true
+        acquisition_halted: true
+        device_stopped_responding: false
+        device_unable_to_restart: true
+      smtp:
+        host: smtp-relay.cern.ch
+        port: 2525
+        use_starttls: false
+        username: daq-service
+        password_env_var: LABDAQ_SMTP_PASSWORD
+        from_addr: labdaq-bench@cern.ch
+        timeout_s: 6
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    cfg = load_system_config(file_path)
+    assert cfg.notifications.enabled is True
+    assert cfg.notifications.recipients == ["expert1@cern.ch", "expert2@cern.ch"]
+    assert cfg.notifications.cooldown_s == 120
+    assert cfg.notifications.subject_prefix == "[Bench-17]"
+    assert cfg.notifications.events.acquisition_halted is True
+    assert cfg.notifications.events.device_stopped_responding is False
+    assert cfg.notifications.smtp.host == "smtp-relay.cern.ch"
+    assert cfg.notifications.smtp.port == 2525
+    assert cfg.notifications.smtp.use_starttls is False
+    assert cfg.notifications.smtp.password_env_var == "LABDAQ_SMTP_PASSWORD"

@@ -6,6 +6,7 @@ import logging
 import multiprocessing as mp
 import os
 import queue
+import socket
 import socketserver
 import subprocess
 import threading
@@ -18,6 +19,14 @@ from typing import Any
 
 from src.core.acquisition.startup_preflight import run_startup_preflight
 from src.core.config.loader import load_system_config
+from src.core.notifications import (
+    EVENT_ACQUISITION_ERROR,
+    EVENT_ACQUISITION_HALTED,
+    EVENT_DEVICE_STOPPED_RESPONDING,
+    EVENT_DEVICE_UNABLE_TO_RESTART,
+    NotificationManager,
+    build_notification_manager,
+)
 from src.core.output_paths import resolve_metrics_dir
 from src.core.runtime_context import RunContext
 from src.core.services.acquisition_service import (
@@ -254,6 +263,8 @@ class SupervisorRuntime:
         self._event_writer: RunEventJsonlWriter | None = None
         self._last_metrics_write_s = 0.0
         self._ps_supervisor = psutil.Process(os.getpid()) if psutil is not None else None
+        self._notification_manager: NotificationManager | None = None
+        self._device_fault_alert_open: set[str] = set()
 
         self._monitor_thread = threading.Thread(
             target=self._monitor_loop,
@@ -270,6 +281,7 @@ class SupervisorRuntime:
             self._shutdown.set()
             self._stop_acquisition_locked(reason="supervisor_shutdown")
             self._close_metrics_writer_locked()
+            self._close_notifications_locked()
         logger.info("Supervisor runtime shutdown complete")
 
     def handle_command(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -359,9 +371,7 @@ class SupervisorRuntime:
                 "metrics_csv_path": (
                     str(self._metrics_writer.path) if self._metrics_writer else None
                 ),
-                "events_jsonl_path": (
-                    str(self._event_writer.path) if self._event_writer else None
-                ),
+                "events_jsonl_path": (str(self._event_writer.path) if self._event_writer else None),
             }
 
     def _handle_start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -383,9 +393,16 @@ class SupervisorRuntime:
             parsed_ui_command = [str(x) for x in ui_command]
         else:
             parsed_ui_command = build_labdaq_command("gui")
+        notification_secrets_raw = payload.get("notification_secrets")
+        notification_secrets = (
+            {str(k): v for k, v in notification_secrets_raw.items()}
+            if isinstance(notification_secrets_raw, dict)
+            else {}
+        )
 
         requires_visa = False
         metrics_base_dir: Path | None = None
+        cfg = None
         try:
             cfg = load_system_config(Path(config_path))
             metrics_base_dir = resolve_metrics_dir(cfg.csv_sink.directory)
@@ -398,7 +415,9 @@ class SupervisorRuntime:
                 for device in cfg.devices
             )
         except Exception as exc:
-            logger.debug("Skipping NI-VISA requirement detection due to config load failure: %s", exc)
+            logger.debug(
+                "Skipping NI-VISA requirement detection due to config load failure: %s", exc
+            )
 
         if requires_visa:
             visa_started_s = time.perf_counter()
@@ -409,12 +428,16 @@ class SupervisorRuntime:
                 return {"ok": False, "error": visa_msg}
             logger.info("NI-VISA preflight passed in %.1f ms (%s)", visa_elapsed_ms, visa_msg)
         else:
-            logger.info("Skipping NI-VISA preflight (all configured sessions resolve to non-VISA backends)")
+            logger.info(
+                "Skipping NI-VISA preflight (all configured sessions resolve to non-VISA backends)"
+            )
 
         if STARTUP_PREFLIGHT_ENABLED:
             startup_preflight_started_s = time.perf_counter()
             startup_preflight = run_startup_preflight(config_path)
-            startup_preflight_elapsed_ms = (time.perf_counter() - startup_preflight_started_s) * 1000.0
+            startup_preflight_elapsed_ms = (
+                time.perf_counter() - startup_preflight_started_s
+            ) * 1000.0
             if not startup_preflight.passed:
                 issue_count = len(startup_preflight.issues)
                 logger.error(
@@ -472,10 +495,15 @@ class SupervisorRuntime:
             self._acq_watchdog_armed = False
             self._acq_launch_started_s = time.time()
             self._open_metrics_writer_locked()
+            self._configure_notifications_locked(
+                getattr(cfg, "notifications", None),
+                runtime_secrets=notification_secrets,
+            )
             try:
                 process = self._start_acquisition_process_locked()
             except Exception as exc:
                 self._close_metrics_writer_locked()
+                self._close_notifications_locked()
                 self._acq_process = None
                 self._acq_stop_event = None
                 self._acq_heartbeat_queue = None
@@ -575,10 +603,7 @@ class SupervisorRuntime:
         self._drain_acq_heartbeats_locked(now_s=now_s)
 
         if self._acq_state == "restarting":
-            if (
-                self._acq_next_restart_allowed_s > 0
-                and now_s >= self._acq_next_restart_allowed_s
-            ):
+            if self._acq_next_restart_allowed_s > 0 and now_s >= self._acq_next_restart_allowed_s:
                 self._attempt_acq_restart_locked(
                     reason=self._acq_failure_reason or "scheduled_restart",
                     now_s=now_s,
@@ -592,9 +617,7 @@ class SupervisorRuntime:
         if process.is_alive():
             if not self._acq_watchdog_armed:
                 launch_started_s = self._acq_launch_started_s
-                startup_age_s = (
-                    now_s - launch_started_s if launch_started_s is not None else None
-                )
+                startup_age_s = now_s - launch_started_s if launch_started_s is not None else None
                 if startup_age_s is None or startup_age_s <= ACQ_STARTUP_HEARTBEAT_GRACE_S:
                     return
                 reason = "watchdog:startup_heartbeat_timeout"
@@ -678,9 +701,7 @@ class SupervisorRuntime:
             summary_raw = heartbeat.get("device_health_summary")
             if isinstance(summary_raw, dict):
                 self._acq_device_health_summary = {
-                    str(k): int(v)
-                    for k, v in summary_raw.items()
-                    if isinstance(v, (int, float))
+                    str(k): int(v) for k, v in summary_raw.items() if isinstance(v, (int, float))
                 }
             device_health_raw = heartbeat.get("device_health")
             if isinstance(device_health_raw, dict):
@@ -718,7 +739,20 @@ class SupervisorRuntime:
             logger.error("Acquisition restart budget exhausted")
             self._record_event_locked(
                 "acquisition_restart_budget_exhausted",
-                {"reason": reason, "restart_attempts_window": len(self._acq_restart_budget.attempts)},
+                {
+                    "reason": reason,
+                    "restart_attempts_window": len(self._acq_restart_budget.attempts),
+                },
+            )
+            self._notify_event_locked(
+                event=EVENT_ACQUISITION_HALTED,
+                dedupe_key=f"acquisition_halted:{reason}",
+                subject="Acquisition halted",
+                lines=[
+                    "LabDAQ acquisition entered a terminal failed state.",
+                    f"Reason: {self._acq_failure_reason}",
+                    f"Restart attempts in active window: {len(self._acq_restart_budget.attempts)}",
+                ],
             )
             if self._acq_process is not None and self._acq_process.is_alive():
                 if self._acq_stop_event is not None:
@@ -752,6 +786,17 @@ class SupervisorRuntime:
                     "next_attempt": next_attempt,
                     "delay_s": delay_s,
                 },
+            )
+            self._notify_event_locked(
+                event=EVENT_ACQUISITION_ERROR,
+                dedupe_key=f"acquisition_error:{reason}",
+                subject="Acquisition error detected",
+                lines=[
+                    "Supervisor scheduled an acquisition restart.",
+                    f"Reason: {reason}",
+                    f"Next restart attempt: {next_attempt}",
+                    f"Restart delay: {delay_s:.1f} s",
+                ],
             )
             return
 
@@ -845,7 +890,10 @@ class SupervisorRuntime:
             self._ui_state = "unavailable"
             self._record_event_locked(
                 "ui_restart_budget_exhausted",
-                {"reason": reason, "restart_attempts_window": len(self._ui_restart_budget.attempts)},
+                {
+                    "reason": reason,
+                    "restart_attempts_window": len(self._ui_restart_budget.attempts),
+                },
             )
             return False, "ui_restart_budget_exhausted"
 
@@ -922,6 +970,70 @@ class SupervisorRuntime:
             self._event_writer.close()
             self._event_writer = None
 
+    def _configure_notifications_locked(
+        self,
+        config: Any,
+        *,
+        runtime_secrets: dict[str, Any] | None = None,
+    ) -> None:
+        self._close_notifications_locked()
+        runtime_secrets = runtime_secrets or {}
+        smtp_password = runtime_secrets.get("smtp_password")
+        if smtp_password is not None:
+            smtp_password = str(smtp_password)
+        self._notification_manager = build_notification_manager(
+            config,
+            smtp_password=smtp_password,
+        )
+        self._device_fault_alert_open.clear()
+
+    def _close_notifications_locked(self) -> None:
+        manager = self._notification_manager
+        self._notification_manager = None
+        self._device_fault_alert_open.clear()
+        if manager is None:
+            return
+        try:
+            manager.close()
+        except Exception as exc:
+            logger.debug("Failed closing notification manager: %s", exc)
+
+    def _notify_event_locked(
+        self,
+        *,
+        event: str,
+        dedupe_key: str,
+        subject: str,
+        lines: list[str],
+    ) -> None:
+        if self._notification_manager is None:
+            return
+        body = self._build_notification_body_locked(lines)
+        try:
+            self._notification_manager.submit(
+                event=event,
+                subject=subject,
+                body=body,
+                dedupe_key=dedupe_key,
+            )
+        except Exception as exc:
+            logger.debug("Failed queueing notification event=%s error=%s", event, exc)
+
+    def _build_notification_body_locked(self, lines: list[str]) -> str:
+        base_lines = [
+            f"Host: {socket.gethostname()}",
+            f"Run ID: {self._run_context.run_id if self._run_context else '-'}",
+            f"Session ID: {self._run_context.session_id if self._run_context else '-'}",
+            f"Restart Attempt: {self._run_context.restart_attempt if self._run_context else '-'}",
+            f"Config Path: {self._config_path or '-'}",
+            f"Acquisition State: {self._acq_state}",
+            f"UI State: {self._ui_state}",
+            f"Metrics CSV: {self._metrics_writer.path if self._metrics_writer else '-'}",
+            f"Events JSONL: {self._event_writer.path if self._event_writer else '-'}",
+            "",
+        ]
+        return "\n".join(base_lines + [str(line) for line in lines if str(line).strip()])
+
     def _sample_cpu_rss_mb(
         self,
         pid: int | None,
@@ -975,10 +1087,18 @@ class SupervisorRuntime:
             "acq_bus_enqueued": hb.get("bus_enqueued"),
             "acq_bus_dropped": hb.get("bus_dropped"),
             "acq_bus_subscribers": hb.get("bus_subscribers"),
-            "acq_bus_hot_subscriber": (hb.get("bus_subscriber_summary") or {}).get("hot_subscriber"),
-            "acq_bus_hot_queue_fill_pct": (hb.get("bus_subscriber_summary") or {}).get("hot_queue_fill_pct"),
-            "acq_bus_best_effort_dropped_total": (hb.get("bus_subscriber_summary") or {}).get("best_effort_dropped_total"),
-            "acq_bus_reliable_blocked_puts_total": (hb.get("bus_subscriber_summary") or {}).get("reliable_blocked_puts_total"),
+            "acq_bus_hot_subscriber": (hb.get("bus_subscriber_summary") or {}).get(
+                "hot_subscriber"
+            ),
+            "acq_bus_hot_queue_fill_pct": (hb.get("bus_subscriber_summary") or {}).get(
+                "hot_queue_fill_pct"
+            ),
+            "acq_bus_best_effort_dropped_total": (hb.get("bus_subscriber_summary") or {}).get(
+                "best_effort_dropped_total"
+            ),
+            "acq_bus_reliable_blocked_puts_total": (hb.get("bus_subscriber_summary") or {}).get(
+                "reliable_blocked_puts_total"
+            ),
             "acq_heartbeat_drop_count": self._acq_heartbeat_drop_count,
             "acq_csv_rows_written": (hb.get("csv_sink") or {}).get("rows_written"),
             "acq_csv_buffered_batches": (hb.get("csv_sink") or {}).get("buffered_batches"),
@@ -987,10 +1107,16 @@ class SupervisorRuntime:
             "acq_csv_fsync_count": (hb.get("csv_sink") or {}).get("fsync_count"),
             "acq_csv_write_errors": (hb.get("csv_sink") or {}).get("write_errors"),
             "acq_plugin_workers": (hb.get("plugin_workers_summary") or {}).get("workers"),
-            "acq_plugin_buffered_batches": (hb.get("plugin_workers_summary") or {}).get("buffered_batches"),
+            "acq_plugin_buffered_batches": (hb.get("plugin_workers_summary") or {}).get(
+                "buffered_batches"
+            ),
             "acq_plugin_blocked_puts": (hb.get("plugin_workers_summary") or {}).get("blocked_puts"),
-            "acq_plugin_total_processed": (hb.get("plugin_workers_summary") or {}).get("total_processed"),
-            "acq_plugin_total_dropped": (hb.get("plugin_workers_summary") or {}).get("total_dropped"),
+            "acq_plugin_total_processed": (hb.get("plugin_workers_summary") or {}).get(
+                "total_processed"
+            ),
+            "acq_plugin_total_dropped": (hb.get("plugin_workers_summary") or {}).get(
+                "total_dropped"
+            ),
             "acq_devices_total": self._acq_device_health_summary.get("devices_total"),
             "acq_devices_healthy": self._acq_device_health_summary.get("devices_healthy"),
             "acq_devices_degraded": self._acq_device_health_summary.get("devices_degraded"),
@@ -1054,6 +1180,7 @@ class SupervisorRuntime:
         self._ui_state = "idle"
         self._record_event_locked("run_stopped", {"reason": reason})
         self._close_metrics_writer_locked()
+        self._close_notifications_locked()
         logger.info("Acquisition stopped reason=%s", reason)
 
     def _log_device_health_transitions(self, device_health: dict[str, dict[str, Any]]) -> None:
@@ -1069,6 +1196,7 @@ class SupervisorRuntime:
             consecutive_errors = payload.get("consecutive_errors")
             restart_attempt = payload.get("restart_attempt")
             if state == "healthy":
+                self._device_fault_alert_open.discard(device_id)
                 logger.info(
                     "Device health transition device=%s state=%s prev_state=%s errors=%s restart_attempt=%s reason=%s",
                     device_id,
@@ -1088,6 +1216,25 @@ class SupervisorRuntime:
                     restart_attempt,
                     reason,
                 )
+                if (
+                    prev_state in {None, "healthy"}
+                    and device_id not in self._device_fault_alert_open
+                ):
+                    self._notify_event_locked(
+                        event=EVENT_DEVICE_STOPPED_RESPONDING,
+                        dedupe_key=f"device_fault:{device_id}",
+                        subject=f"Device issue detected: {device_id}",
+                        lines=[
+                            "A device transitioned out of healthy state during acquisition.",
+                            f"Device: {device_id}",
+                            f"New state: {state}",
+                            f"Previous state: {prev_state or '-'}",
+                            f"Reason: {reason}",
+                            f"Consecutive errors: {consecutive_errors}",
+                            f"Restart attempt: {restart_attempt}",
+                        ],
+                    )
+                    self._device_fault_alert_open.add(device_id)
             else:
                 logger.error(
                     "Device health transition device=%s state=%s prev_state=%s errors=%s restart_attempt=%s reason=%s",
@@ -1098,6 +1245,20 @@ class SupervisorRuntime:
                     restart_attempt,
                     reason,
                 )
+                self._notify_event_locked(
+                    event=EVENT_DEVICE_UNABLE_TO_RESTART,
+                    dedupe_key=f"device_unavailable:{device_id}:{reason}",
+                    subject=f"Device unavailable: {device_id}",
+                    lines=[
+                        "A device could not be recovered and is now unavailable.",
+                        f"Device: {device_id}",
+                        f"Previous state: {prev_state or '-'}",
+                        f"Reason: {reason}",
+                        f"Consecutive errors: {consecutive_errors}",
+                        f"Restart attempt: {restart_attempt}",
+                    ],
+                )
+                self._device_fault_alert_open.add(device_id)
             self._record_event_locked(
                 "device_health_transition",
                 {

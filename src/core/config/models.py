@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
@@ -58,6 +59,7 @@ class PluginConfig(BaseModel):
 
 class GlobalPluginOutputConfig(BaseModel):
     """Describes one output signal from a plugin."""
+
     id: str = Field(min_length=1)
     topic: str | None = None
     kind: str = "time_series"
@@ -73,6 +75,7 @@ class GlobalPluginOutputConfig(BaseModel):
 
 class GlobalPluginConfig(BaseModel):
     """Configuration for a global/multi-signal plugin worker."""
+
     id: str = Field(min_length=1)
     type: str
     inputs: list[str]
@@ -124,6 +127,7 @@ class UiCurveConfig(BaseModel):
 
 class ConstantLineConfig(BaseModel):
     """Configuration for a constant threshold line on a plot."""
+
     value: float
     label: str | None = None
     color: str | None = None
@@ -142,6 +146,7 @@ class UiPlotConfig(BaseModel):
 
 class PlotGroupConfig(BaseModel):
     """Configuration for a group of plots that share a UI window and process."""
+
     id: str
     name: str
     plots: list[UiPlotConfig] = Field(default_factory=list)
@@ -174,7 +179,9 @@ class UiConfig(BaseModel):
     queue_size: int = Field(default=2, ge=1, le=64)  # IPC mailbox depth
     decimation: Literal["minmax", "raw", "lttb", "average", "nth"] = "minmax"
     display_points: int = Field(default=2000, ge=100, le=10000)  # Points actually rendered
-    ingest_nth: int = Field(default=1, ge=1)  # Subsample every Nth point on ingest (1=no subsampling)
+    ingest_nth: int = Field(
+        default=1, ge=1
+    )  # Subsample every Nth point on ingest (1=no subsampling)
     debug_monitor: bool = False  # Launch debug monitor window in UI process
     debug_monitor_refresh_hz: float = Field(default=2.0, gt=0.0, le=30.0)
     debug_lag_warn_s: float = Field(default=1.0, gt=0.0, le=120.0)
@@ -222,6 +229,86 @@ class ReliabilityConfig(BaseModel):
     device: DeviceReliabilityConfig = Field(default_factory=DeviceReliabilityConfig)
 
 
+class NotificationEventsConfig(BaseModel):
+    acquisition_error: bool = True
+    acquisition_halted: bool = True
+    device_stopped_responding: bool = False
+    device_unable_to_restart: bool = True
+
+
+class SmtpNotificationConfig(BaseModel):
+    host: str | None = None
+    port: int = Field(default=587, ge=1, le=65535)
+    use_starttls: bool = True
+    username: str | None = None
+    password_env_var: str | None = None
+    from_addr: str | None = None
+    timeout_s: float = Field(default=10.0, gt=0.1, le=120.0)
+
+    @field_validator("host", "username", "password_env_var", "from_addr")
+    @classmethod
+    def normalize_optional_strings(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = str(value).strip()
+        return normalized or None
+
+
+class NotificationsConfig(BaseModel):
+    enabled: bool = False
+    recipients: list[str] = Field(default_factory=list)
+    cooldown_s: float = Field(default=1800.0, ge=0.0, le=86400.0)
+    subject_prefix: str = "[LabDAQ]"
+    smtp: SmtpNotificationConfig = Field(default_factory=SmtpNotificationConfig)
+    events: NotificationEventsConfig = Field(default_factory=NotificationEventsConfig)
+
+    @field_validator("recipients", mode="before")
+    @classmethod
+    def normalize_recipients(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw_items = re.split(r"[,\n;]+", value)
+        elif isinstance(value, (list, tuple, set)):
+            raw_items = [str(item) for item in value]
+        else:
+            raise ValueError(
+                "recipients must be a list of email addresses or a comma-separated string"
+            )
+
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for item in raw_items:
+            email = str(item or "").strip()
+            if not email or email in seen:
+                continue
+            normalized.append(email)
+            seen.add(email)
+        return normalized
+
+    @field_validator("subject_prefix")
+    @classmethod
+    def normalize_subject_prefix(cls, value: str) -> str:
+        normalized = str(value or "").strip()
+        return normalized or "[LabDAQ]"
+
+    @model_validator(mode="after")
+    def validate_enabled_requirements(self) -> "NotificationsConfig":
+        if not self.enabled:
+            return self
+        if not self.recipients:
+            raise ValueError(
+                "notifications.recipients must not be empty when notifications are enabled"
+            )
+        if not self.smtp.host:
+            raise ValueError("notifications.smtp.host must be set when notifications are enabled")
+        if not self.smtp.from_addr:
+            raise ValueError(
+                "notifications.smtp.from_addr must be set when notifications are enabled"
+            )
+        return self
+
+
 class SystemConfig(BaseModel):
     devices: list[DeviceConfig]
     signals: list[SignalConfig]
@@ -229,6 +316,7 @@ class SystemConfig(BaseModel):
     ui: UiConfig = Field(default_factory=UiConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     reliability: ReliabilityConfig = Field(default_factory=ReliabilityConfig)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
 
     @model_validator(mode="after")
     def validate_references(self) -> "SystemConfig":
@@ -256,6 +344,7 @@ class SystemConfig(BaseModel):
         # This is needed for devices like LakeShore that can read Temperature + Sensor Units from same channel
         # Group signals by (device, channel)
         from collections import defaultdict
+
         channel_signals: dict[tuple[str, str], list] = defaultdict(list)
         for sig in self.signals:
             key = (sig.device, sig.channel)

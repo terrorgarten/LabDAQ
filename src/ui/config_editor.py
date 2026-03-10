@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pyvisa
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtWidgets
 from src.core.models import ReadMode, ReadSettings
 from src.drivers.registry import (
     discover_driver_cls,
@@ -25,7 +25,6 @@ from src.ui.common_controls import (
     format_number_with_spaces,
     setup_table_shortcuts,
 )
-from src.ui.config_widgets import CsvConfigWidget, DebugUiConfigWidget
 from src.ui.config_dialogs import (
     DeviceConfigDialog,
     PlotConfigDialog,
@@ -33,10 +32,12 @@ from src.ui.config_dialogs import (
     PluginConfigDialog,
     SignalConfigDialog,
 )
+from src.ui.config_widgets import CsvConfigWidget, DebugUiConfigWidget, NotificationsConfigWidget
 from src.ui.main_window_helpers import _build_default_device_id
 from src.ui.theme import configure_table_modern
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass
 class ReferenceRewriteStats:
@@ -45,9 +46,33 @@ class ReferenceRewriteStats:
     plugin_inputs_updated: int = 0
     plugin_inputs_removed: int = 0
 
+
 class ConfigEditorWidget(QtWidgets.QWidget):
     config_changed = QtCore.pyqtSignal()
     scan_requested = QtCore.pyqtSignal()
+
+    @staticmethod
+    def _default_notifications_config() -> Dict[str, Any]:
+        return {
+            "enabled": False,
+            "recipients": [],
+            "cooldown_s": 1800.0,
+            "subject_prefix": "[LabDAQ]",
+            "events": {
+                "acquisition_error": True,
+                "acquisition_halted": True,
+                "device_stopped_responding": False,
+                "device_unable_to_restart": True,
+            },
+            "smtp": {
+                "host": None,
+                "port": 587,
+                "use_starttls": True,
+                "username": None,
+                "from_addr": None,
+                "timeout_s": 10.0,
+            },
+        }
 
     def __init__(self):
         super().__init__()
@@ -62,8 +87,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "directory": "data",
             "filename": "labdaq.csv",
             "flush_every": 50,
-            "topic_prefix": "data."
+            "topic_prefix": "data.",
         }
+        self.notifications_config: Dict[str, Any] = self._default_notifications_config()
         self._setup_ui()
 
     def _setup_ui(self):
@@ -75,7 +101,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.summary_label.setStyleSheet(
             "padding: 6px 10px; color: #AAB6C8; background-color: #1C2433; border: 1px solid #2E3A51;"
         )
-        self.summary_label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.summary_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed
+        )
         layout.addWidget(self.summary_label)
 
         self.tabs = QtWidgets.QTabWidget()
@@ -92,14 +120,24 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.device_table.setColumnCount(4)
         self.device_table.setHorizontalHeaderLabels(["ID", "Resource", "Driver", "Web IO"])
         self.device_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
+        self.device_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.NoEditTriggers
+        )  # Disable in-place editing
         self.device_table.doubleClicked.connect(self._edit_device)
         configure_table_modern(self.device_table)
         # Set resize modes per column for better UX
-        self.device_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)  # ID
-        self.device_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)  # Resource
-        self.device_table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)  # Driver
-        self.device_table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)  # Web IO - fixed width
+        self.device_table.horizontalHeader().setSectionResizeMode(
+            0, QtWidgets.QHeaderView.ResizeToContents
+        )  # ID
+        self.device_table.horizontalHeader().setSectionResizeMode(
+            1, QtWidgets.QHeaderView.Stretch
+        )  # Resource
+        self.device_table.horizontalHeader().setSectionResizeMode(
+            2, QtWidgets.QHeaderView.ResizeToContents
+        )  # Driver
+        self.device_table.horizontalHeader().setSectionResizeMode(
+            3, QtWidgets.QHeaderView.Fixed
+        )  # Web IO - fixed width
         self.device_table.setColumnWidth(3, 120)  # Set adequate width for "Open Web" button
         # Set uniform row height to accommodate buttons properly
         self.device_table.verticalHeader().setDefaultSectionSize(44)
@@ -149,10 +187,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             ["ID", "Device", "Driver", "Channel", "Read Mode", "Batch", "Rate (Hz)", "Options"]
         )
         self.signal_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.signal_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
+        self.signal_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.NoEditTriggers
+        )  # Disable in-place editing
         self.signal_table.doubleClicked.connect(self._edit_signal)
         configure_table_modern(self.signal_table)
-        self.signal_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.signal_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents
+        )
         self.signal_table.horizontalHeader().setStretchLastSection(True)
         sig_layout.addWidget(self.signal_table)
 
@@ -198,10 +240,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plugin_table.setColumnCount(3)
         self.plugin_table.setHorizontalHeaderLabels(["Type", "Inputs", "Outputs"])
         self.plugin_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.plugin_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
+        self.plugin_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.NoEditTriggers
+        )  # Disable in-place editing
         self.plugin_table.doubleClicked.connect(self._edit_plugin)
         configure_table_modern(self.plugin_table)
-        self.plugin_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.plugin_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents
+        )
         self.plugin_table.horizontalHeader().setStretchLastSection(True)
         plugin_layout.addWidget(self.plugin_table)
 
@@ -241,10 +287,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plot_table.setColumnCount(3)
         self.plot_table.setHorizontalHeaderLabels(["Title", "X Label", "Y Label"])
         self.plot_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.plot_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)  # Disable in-place editing
+        self.plot_table.setEditTriggers(
+            QtWidgets.QAbstractItemView.NoEditTriggers
+        )  # Disable in-place editing
         self.plot_table.doubleClicked.connect(self._edit_plot)
         configure_table_modern(self.plot_table)
-        self.plot_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.plot_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents
+        )
         self.plot_table.horizontalHeader().setStretchLastSection(True)
         plot_layout.addWidget(self.plot_table)
 
@@ -289,7 +339,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.refresh_hz_spin.setRange(0.1, 120.0)
         self.refresh_hz_spin.setValue(30)
         self.refresh_hz_spin.setSuffix(" Hz")
-        self.refresh_hz_spin.setToolTip("UI update rate. Lower = less CPU (10 Hz recommended for long runs)")
+        self.refresh_hz_spin.setToolTip(
+            "UI update rate. Lower = less CPU (10 Hz recommended for long runs)"
+        )
         self.refresh_hz_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Refresh Rate:", self.refresh_hz_spin)
 
@@ -298,10 +350,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.max_points_spin.setRange(1000, 500000)
         self.max_points_spin.setValue(10000)
         self.max_points_spin.setSingleStep(1000)
-        self.max_points_spin.setToolTip("Maximum points stored in memory per signal\n"
-                                        "1000-10000: Short runs (<3h @ 1Hz)\n"
-                                        "10000-100000: Long runs (3-24h @ 1Hz)\n"
-                                        "100000-500000: Very long runs (24-72h @ 1Hz)")
+        self.max_points_spin.setToolTip(
+            "Maximum points stored in memory per signal\n"
+            "1000-10000: Short runs (<3h @ 1Hz)\n"
+            "10000-100000: Long runs (3-24h @ 1Hz)\n"
+            "100000-500000: Very long runs (24-72h @ 1Hz)"
+        )
         self.max_points_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Max Points (Storage):", self.max_points_spin)
 
@@ -310,9 +364,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.display_points_spin.setRange(100, 10000)
         self.display_points_spin.setValue(2000)
         self.display_points_spin.setSingleStep(100)
-        self.display_points_spin.setToolTip("Points actually rendered in UI\n"
-                                            "CRITICAL: Keep at 2000 or less for smooth performance\n"
-                                            "Data is automatically decimated from storage buffer")
+        self.display_points_spin.setToolTip(
+            "Points actually rendered in UI\n"
+            "CRITICAL: Keep at 2000 or less for smooth performance\n"
+            "Data is automatically decimated from storage buffer"
+        )
         self.display_points_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Display Points (Render):", self.display_points_spin)
 
@@ -320,10 +376,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.ingest_nth_spin = QtWidgets.QSpinBox()
         self.ingest_nth_spin.setRange(1, 100)
         self.ingest_nth_spin.setValue(1)
-        self.ingest_nth_spin.setToolTip("Subsample data on ingestion (every Nth point)\n"
-                                        "1 = Keep all points (default)\n"
-                                        "5-10 = Good for very fast sampling or very long runs\n"
-                                        "Reduces memory usage")
+        self.ingest_nth_spin.setToolTip(
+            "Subsample data on ingestion (every Nth point)\n"
+            "1 = Keep all points (default)\n"
+            "5-10 = Good for very fast sampling or very long runs\n"
+            "Reduces memory usage"
+        )
         self.ingest_nth_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Ingest Every Nth:", self.ingest_nth_spin)
 
@@ -331,10 +389,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.queue_size_spin = QtWidgets.QSpinBox()
         self.queue_size_spin.setRange(1, 64)
         self.queue_size_spin.setValue(2)
-        self.queue_size_spin.setToolTip("Cross-process mailbox depth for UI updates\n"
-                                        "2 = Light runs only\n"
-                                        "4-8 = Recommended for long multi-device runs\n"
-                                        "Use higher values only when the debug metrics show the mailbox hitting its limit")
+        self.queue_size_spin.setToolTip(
+            "Cross-process mailbox depth for UI updates\n"
+            "2 = Light runs only\n"
+            "4-8 = Recommended for long multi-device runs\n"
+            "Use higher values only when the debug metrics show the mailbox hitting its limit"
+        )
         self.queue_size_spin.valueChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Queue Size:", self.queue_size_spin)
 
@@ -346,12 +406,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.decimation_combo.addItem("Nth Point (Fast)", "nth")
         self.decimation_combo.addItem("Raw (No Decimation)", "raw")
         self.decimation_combo.setCurrentIndex(0)  # minmax default
-        self.decimation_combo.setToolTip("Decimation algorithm for display:\n"
-                                         "MinMax: Preserves envelope (best for noisy signals)\n"
-                                         "LTTB: Best visual fidelity for smooth data\n"
-                                         "Average: Smooths trends\n"
-                                         "Nth: Simple, fast\n"
-                                         "Raw: No decimation (only for slow signals)")
+        self.decimation_combo.setToolTip(
+            "Decimation algorithm for display:\n"
+            "MinMax: Preserves envelope (best for noisy signals)\n"
+            "LTTB: Best visual fidelity for smooth data\n"
+            "Average: Smooths trends\n"
+            "Nth: Simple, fast\n"
+            "Raw: No decimation (only for slow signals)"
+        )
         self.decimation_combo.currentIndexChanged.connect(lambda: self.config_changed.emit())
         ui_settings_layout.addRow("Decimation:", self.decimation_combo)
 
@@ -370,12 +432,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         preset_layout.addWidget(self.btn_preset_medium)
 
         self.btn_preset_long = QtWidgets.QPushButton("Long Run (24h)")
-        self.btn_preset_long.setToolTip("Rolling 24h window, indefinite run: refresh=5Hz, ingest_nth=2, queue=8")
+        self.btn_preset_long.setToolTip(
+            "Rolling 24h window, indefinite run: refresh=5Hz, ingest_nth=2, queue=8"
+        )
         self.btn_preset_long.clicked.connect(lambda: self._apply_ui_preset("long"))
         preset_layout.addWidget(self.btn_preset_long)
 
         self.btn_preset_verylong = QtWidgets.QPushButton("Very Long (72h)")
-        self.btn_preset_verylong.setToolTip("Rolling 72h window, indefinite run: refresh=3Hz, ingest_nth=4, queue=12")
+        self.btn_preset_verylong.setToolTip(
+            "Rolling 72h window, indefinite run: refresh=3Hz, ingest_nth=4, queue=12"
+        )
         self.btn_preset_verylong.clicked.connect(lambda: self._apply_ui_preset("verylong"))
         preset_layout.addWidget(self.btn_preset_verylong)
 
@@ -405,7 +471,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.groups_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.groups_table.doubleClicked.connect(self._edit_group)
         configure_table_modern(self.groups_table)
-        self.groups_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+        self.groups_table.horizontalHeader().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeToContents
+        )
         self.groups_table.horizontalHeader().setStretchLastSection(True)
         groups_layout.addWidget(self.groups_table)
 
@@ -453,6 +521,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.csv_widget.dir_edit.textChanged.connect(lambda _: self.config_changed.emit())
         self.csv_widget.file_edit.textChanged.connect(lambda _: self.config_changed.emit())
         self.csv_widget.auto_timestamp_cb.toggled.connect(lambda _: self.config_changed.emit())
+
+        # --- Notifications Tab ---
+        self.notifications_widget = NotificationsConfigWidget(self.notifications_config)
+        self.notifications_widget.config_changed.connect(lambda: self.config_changed.emit())
+        self.tabs.addTab(self.notifications_widget, "Notifications")
 
         # --- Debug Tab ---
         self.debug_ui_widget = DebugUiConfigWidget({})
@@ -509,7 +582,6 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         has_signals = len(self.signals) > 0
         has_plugins = len(self.plugins) > 0
         has_plots = len(self.plots) > 0
-        has_groups = len(self.plot_groups) > 0
         has_dev_selection = self.device_table.currentRow() >= 0
         has_sig_selection = self.signal_table.currentRow() >= 0
         has_plugin_selection = self.plugin_table.currentRow() >= 0
@@ -592,6 +664,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.btn_preset_long,
             self.btn_preset_verylong,
             self.csv_widget,
+            self.notifications_widget,
             self.debug_ui_widget,
         ]
         for control in global_controls:
@@ -660,7 +733,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if preferred_id and preferred_id not in existing_ids:
             return preferred_id
 
-        safe_type = re.sub(r"[^a-zA-Z0-9]+", "_", self._normalize_id(plugin_type).lower()).strip("_")
+        safe_type = re.sub(r"[^a-zA-Z0-9]+", "_", self._normalize_id(plugin_type).lower()).strip(
+            "_"
+        )
         base = f"plugin_{safe_type or 'item'}"
         candidate = base
         suffix = 2
@@ -669,7 +744,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             suffix += 1
         return candidate
 
-    def _is_signal_id_available(self, signal_id: str, *, ignore_signal_index: int | None = None) -> bool:
+    def _is_signal_id_available(
+        self, signal_id: str, *, ignore_signal_index: int | None = None
+    ) -> bool:
         candidate = self._normalize_id(signal_id)
         if not candidate:
             return False
@@ -704,7 +781,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 rename_map[old_id] = new_id or None
         return rename_map
 
-    def _rewrite_signal_references(self, rename_map: Dict[str, Optional[str]]) -> ReferenceRewriteStats:
+    def _rewrite_signal_references(
+        self, rename_map: Dict[str, Optional[str]]
+    ) -> ReferenceRewriteStats:
         normalized_map: Dict[str, Optional[str]] = {}
         for old_id, new_id in rename_map.items():
             old_norm = self._normalize_id(old_id)
@@ -778,7 +857,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             exclude_plugin_index=exclude_plugin_index,
         )
         normalized["inputs"] = self._dedupe_preserve_order(
-            [self._normalize_id(sig_id) for sig_id in normalized.get("inputs", []) if self._normalize_id(sig_id)]
+            [
+                self._normalize_id(sig_id)
+                for sig_id in normalized.get("inputs", [])
+                if self._normalize_id(sig_id)
+            ]
         )
 
         outputs = []
@@ -834,7 +917,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         normalized["id"] = self._normalize_id(normalized.get("id", ""))
         normalized["resource"] = self._normalize_id(normalized.get("resource", ""))
 
-        driver = self._normalize_id(normalized.get("driver", "") or normalized.get("driver_hint", ""))
+        driver = self._normalize_id(
+            normalized.get("driver", "") or normalized.get("driver_hint", "")
+        )
         normalized["driver"] = driver
         normalized["driver_hint"] = self._normalize_id(normalized.get("driver_hint", "") or driver)
 
@@ -866,7 +951,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         else:
             serialized["session_backend"] = backend
 
-        if not isinstance(serialized.get("session_options"), dict) or not serialized.get("session_options"):
+        if not isinstance(serialized.get("session_options"), dict) or not serialized.get(
+            "session_options"
+        ):
             serialized.pop("session_options", None)
         return serialized
 
@@ -887,7 +974,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                     device_cfg.get("resource", ""),
                     used_ids,
                 )
-            if any(self._normalize_id(dev.get("id", "")) == device_cfg["id"] for dev in self.devices):
+            if any(
+                self._normalize_id(dev.get("id", "")) == device_cfg["id"] for dev in self.devices
+            ):
                 QtWidgets.QMessageBox.warning(
                     self,
                     "Validation Error",
@@ -902,7 +991,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         row = self.device_table.currentRow()
-        if row < 0: return
+        if row < 0:
+            return
 
         dev = self.devices[row]
         old_device_id = self._normalize_id(dev.get("id", ""))
@@ -973,7 +1063,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 btn.setToolTip(f"Open web interface at {url}")
                 btn.clicked.connect(lambda checked, u=url: webbrowser.open(u))
                 btn.setMaximumHeight(28)  # Limit height to fit within row
-                btn.setStyleSheet("QPushButton { padding: 4px 8px; min-height: 0px; }")  # Reduce padding significantly
+                btn.setStyleSheet(
+                    "QPushButton { padding: 4px 8px; min-height: 0px; }"
+                )  # Reduce padding significantly
 
                 container_layout.addWidget(btn)
                 self.device_table.setCellWidget(i, 3, container)
@@ -997,7 +1089,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         except Exception as exc:
             logger.debug("Could not pre-create VISA resource manager for device tests: %s", exc)
 
-        progress = QtWidgets.QProgressDialog("Testing devices...", "Cancel", 0, len(self.devices), self)
+        progress = QtWidgets.QProgressDialog(
+            "Testing devices...", "Cancel", 0, len(self.devices), self
+        )
         progress.setWindowTitle("Device Test")
         progress.setWindowModality(QtCore.Qt.WindowModal)
         progress.setWindowFlags(progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
@@ -1101,10 +1195,10 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
         # If there are suggestions, offer to fix them
         if suggestions:
-            result_text += "\n\n" + "="*50 + "\n"
+            result_text += "\n\n" + "=" * 50 + "\n"
             result_text += f"Found {len(suggestions)} device(s) with incorrect driver.\n"
             result_text += "Would you like to automatically update these drivers?\n"
-            result_text += "="*50
+            result_text += "=" * 50
 
             msg_box = QtWidgets.QMessageBox(self)
             msg_box.setWindowTitle("Device Test Results")
@@ -1123,9 +1217,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 self._refresh_device_table()
                 self.config_changed.emit()
                 QtWidgets.QMessageBox.information(
-                    self,
-                    "Drivers Updated",
-                    f"Updated {len(suggestions)} driver(s) successfully."
+                    self, "Drivers Updated", f"Updated {len(suggestions)} driver(s) successfully."
                 )
         else:
             # No driver mismatches - just show results
@@ -1183,7 +1275,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.signal_table.setItem(i, 6, QtWidgets.QTableWidgetItem(rate_text))
 
             # Column 7: Generic options summary from driver schema values.
-            self.signal_table.setItem(i, 7, QtWidgets.QTableWidgetItem(self._format_signal_options_summary(opts)))
+            self.signal_table.setItem(
+                i, 7, QtWidgets.QTableWidgetItem(self._format_signal_options_summary(opts))
+            )
         self._refresh_summary_banner()
         self._update_action_buttons_state()
 
@@ -1235,7 +1329,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self._update_action_buttons_state()
 
     def _get_all_signal_ids(self) -> List[str]:
-        ids = [self._normalize_id(s.get("id", "")) for s in self.signals if self._normalize_id(s.get("id", ""))]
+        ids = [
+            self._normalize_id(s.get("id", ""))
+            for s in self.signals
+            if self._normalize_id(s.get("id", ""))
+        ]
         for p in self.plugins:
             for o in p.get("outputs", []):
                 out_id = self._normalize_id(o.get("id", ""))
@@ -1260,7 +1358,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         row = self.plugin_table.currentRow()
-        if row < 0: return
+        if row < 0:
+            return
 
         plugin = copy.deepcopy(self.plugins[row])
         available = self._get_all_signal_ids()
@@ -1288,7 +1387,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         row = self.plugin_table.currentRow()
-        if row < 0: return
+        if row < 0:
+            return
 
         plugin = copy.deepcopy(self.plugins[row])
         plugin["id"] = self._generate_plugin_id(plugin.get("type", "plugin"))
@@ -1316,7 +1416,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         row = self.plugin_table.currentRow()
         if row >= 0:
             plugin = self.plugins[row]
-            rename_map = {self._normalize_id(o.get("id", "")): None for o in plugin.get("outputs", [])}
+            rename_map = {
+                self._normalize_id(o.get("id", "")): None for o in plugin.get("outputs", [])
+            }
             self.plugins.pop(row)
             self._rewrite_signal_references(rename_map)
             self._refresh_plugin_table()
@@ -1346,7 +1448,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         except Exception as exc:
             logger.debug("Could not pre-create VISA resource manager for channel tests: %s", exc)
 
-        progress = QtWidgets.QProgressDialog("Initializing test...", "Cancel", 0, len(dev_signals), self)
+        progress = QtWidgets.QProgressDialog(
+            "Initializing test...", "Cancel", 0, len(dev_signals), self
+        )
         progress.setWindowTitle("Channel Test")
         progress.setWindowModality(QtCore.Qt.WindowModal)
         progress.setWindowFlags(progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
@@ -1401,7 +1505,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                             mode=ReadMode(read_conf.get("mode", "single")),
                             rate_hz=read_conf.get("rate_hz", 1.0),
                             batch_size=read_conf.get("batch_size", 1),
-                            options=opts
+                            options=opts,
                         )
 
                     driver.configure_channels(settings)
@@ -1450,7 +1554,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         if not self.devices:
-            QtWidgets.QMessageBox.warning(self, "No Devices", "Please add or scan for devices first.")
+            QtWidgets.QMessageBox.warning(
+                self, "No Devices", "Please add or scan for devices first."
+            )
             return
 
         try:
@@ -1471,15 +1577,17 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         except Exception as e:
             logger.exception(f"Error creating signal dialog: {e}")
             QtWidgets.QMessageBox.critical(
-                self, "Error",
-                f"Failed to open signal configuration dialog:\n{str(e)}\n\nPlease check the logs for details."
+                self,
+                "Error",
+                f"Failed to open signal configuration dialog:\n{str(e)}\n\nPlease check the logs for details.",
             )
 
     def _edit_signal(self):
         if not self._ensure_editable():
             return
         row = self.signal_table.currentRow()
-        if row < 0: return
+        if row < 0:
+            return
 
         try:
             sig = self.signals[row]
@@ -1510,8 +1618,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         except Exception as e:
             logger.exception(f"Error editing signal: {e}")
             QtWidgets.QMessageBox.critical(
-                self, "Error",
-                f"Failed to edit signal configuration:\n{str(e)}\n\nPlease check the logs for details."
+                self,
+                "Error",
+                f"Failed to edit signal configuration:\n{str(e)}\n\nPlease check the logs for details.",
             )
 
     def _cleanup_signal_references(self, signal_id: str):
@@ -1523,7 +1632,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
         row = self.signal_table.currentRow()
         if row >= 0:
-            sig_id = self.signals[row]['id']
+            sig_id = self.signals[row]["id"]
             self.signals.pop(row)
             self._cleanup_signal_references(sig_id)
             self._refresh_signal_table()
@@ -1559,7 +1668,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         if not self.devices:
-            QtWidgets.QMessageBox.warning(self, "No Devices", "Please add or scan for devices first.")
+            QtWidgets.QMessageBox.warning(
+                self, "No Devices", "Please add or scan for devices first."
+            )
             return
 
         count = 0
@@ -1610,9 +1721,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                                 "mode": "single",
                                 "rate_hz": 1.0,
                                 "batch_size": 1,
-                                "options": options
+                                "options": options,
                             },
-                            "plugins": []
+                            "plugins": [],
                         }
 
                         self.signals.append(new_sig)
@@ -1632,13 +1743,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
         row = self.device_table.currentRow()
         if row >= 0:
-            dev_id = self.devices[row]['id']
+            dev_id = self.devices[row]["id"]
 
             # Find signals to remove
-            removed_signal_ids = [s['id'] for s in self.signals if s['device'] == dev_id]
+            removed_signal_ids = [s["id"] for s in self.signals if s["device"] == dev_id]
 
             # Remove associated signals
-            self.signals = [s for s in self.signals if s['device'] != dev_id]
+            self.signals = [s for s in self.signals if s["device"] != dev_id]
 
             # Cleanup references
             for sig_id in removed_signal_ids:
@@ -1659,7 +1770,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
         all_signals = [{"id": sid} for sid in self._get_all_signal_ids()]
         if not all_signals:
-            QtWidgets.QMessageBox.warning(self, "No Signals", "Please add signals or plugins first.")
+            QtWidgets.QMessageBox.warning(
+                self, "No Signals", "Please add signals or plugins first."
+            )
             return
 
         dlg = PlotConfigDialog(all_signals, self)
@@ -1672,7 +1785,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         row = self.plot_table.currentRow()
-        if row < 0: return
+        if row < 0:
+            return
 
         plot = self.plots[row]
         all_signals = [{"id": sid} for sid in self._get_all_signal_ids()]
@@ -1686,7 +1800,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         row = self.plot_table.currentRow()
-        if row < 0: return
+        if row < 0:
+            return
 
         plot = copy.deepcopy(self.plots[row])
 
@@ -1733,12 +1848,14 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                     break
 
             if not exists:
-                self.plots.append({
-                    "title": f"Plot {sig_id}",
-                    "x_axis_label": "Time (s)",
-                    "y_axis_label": sig_id,
-                    "curves": [{"signal_id": sig_id}]
-                })
+                self.plots.append(
+                    {
+                        "title": f"Plot {sig_id}",
+                        "x_axis_label": "Time (s)",
+                        "y_axis_label": sig_id,
+                        "curves": [{"signal_id": sig_id}],
+                    }
+                )
                 count += 1
 
         if count > 0:
@@ -1757,7 +1874,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.groups_table.setItem(i, 0, QtWidgets.QTableWidgetItem(group.get("id", "")))
             self.groups_table.setItem(i, 1, QtWidgets.QTableWidgetItem(group.get("name", "")))
             plot_count = len(group.get("plots", []))
-            self.groups_table.setItem(i, 2, QtWidgets.QTableWidgetItem(f"{plot_count} plot{'s' if plot_count != 1 else ''}"))
+            self.groups_table.setItem(
+                i,
+                2,
+                QtWidgets.QTableWidgetItem(f"{plot_count} plot{'s' if plot_count != 1 else ''}"),
+            )
             enabled = "Yes" if group.get("enabled", True) else "No"
             self.groups_table.setItem(i, 3, QtWidgets.QTableWidgetItem(enabled))
         self._refresh_summary_banner()
@@ -1843,9 +1964,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
         if not self.devices or not self.signals:
             QtWidgets.QMessageBox.warning(
-                self,
-                "No Data",
-                "Please configure devices and signals first."
+                self, "No Data", "Please configure devices and signals first."
             )
             return
 
@@ -1860,9 +1979,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
         if not device_groups:
             QtWidgets.QMessageBox.information(
-                self,
-                "No Groupable Signals",
-                "No signals found that can be grouped by device."
+                self, "No Groupable Signals", "No signals found that can be grouped by device."
             )
             return
 
@@ -1881,35 +1998,35 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             # Create auto-plots for this group
             auto_plots = []
             for sig_id in signal_ids:
-                auto_plots.append({
-                    "title": f"{sig_id}",
-                    "x_axis_label": "Time (s)",
-                    "y_axis_label": sig_id,
-                    "curves": [{"signal_id": sig_id}]
-                })
+                auto_plots.append(
+                    {
+                        "title": f"{sig_id}",
+                        "x_axis_label": "Time (s)",
+                        "y_axis_label": sig_id,
+                        "curves": [{"signal_id": sig_id}],
+                    }
+                )
 
-            self.plot_groups.append({
-                "id": group_id,
-                "name": f"{device_name} Measurements",
-                "signal_ids": signal_ids,
-                "enabled": True,
-                "plots": auto_plots
-            })
+            self.plot_groups.append(
+                {
+                    "id": group_id,
+                    "name": f"{device_name} Measurements",
+                    "signal_ids": signal_ids,
+                    "enabled": True,
+                    "plots": auto_plots,
+                }
+            )
             count += 1
 
         if count > 0:
             self._refresh_groups_table()
             self.config_changed.emit()
             QtWidgets.QMessageBox.information(
-                self,
-                "Success",
-                f"Created {count} signal group(s) by device."
+                self, "Success", f"Created {count} signal group(s) by device."
             )
         else:
             QtWidgets.QMessageBox.information(
-                self,
-                "Already Exists",
-                "All device groups already exist."
+                self, "Already Exists", "All device groups already exist."
             )
 
     def _create_single_default_group(self):
@@ -1917,11 +2034,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         if not self.plots:
-            QtWidgets.QMessageBox.warning(
-                self,
-                "No Plots",
-                "Please configure plots first."
-            )
+            QtWidgets.QMessageBox.warning(self, "No Plots", "Please configure plots first.")
             return
 
         # Check if a default group already exists
@@ -1930,7 +2043,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 self,
                 "Group Exists",
                 "A default group already exists. Replace it with all current plots?",
-                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
             )
             if reply == QtWidgets.QMessageBox.Yes:
                 # Remove existing default group
@@ -1951,9 +2064,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.config_changed.emit()
 
         QtWidgets.QMessageBox.information(
-            self,
-            "Success",
-            f"Created default group with {len(self.plots)} plot(s)."
+            self, "Success", f"Created default group with {len(self.plots)} plot(s)."
         )
 
     def _auto_create_groups_by_device(self):
@@ -1962,9 +2073,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
         if not self.devices or not self.plots:
             QtWidgets.QMessageBox.warning(
-                self,
-                "No Data",
-                "Please configure devices and plots first."
+                self, "No Data", "Please configure devices and plots first."
             )
             return
 
@@ -1998,7 +2107,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 self,
                 "No Groupable Plots",
                 "No plots found that can be grouped by device.\n"
-                "Make sure plots are configured and contain signals from devices."
+                "Make sure plots are configured and contain signals from devices.",
             )
             return
 
@@ -2014,27 +2123,25 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             device = next((d for d in self.devices if d.get("id") == device_id), None)
             device_name = device_id.upper() if device else device_id
 
-            self.plot_groups.append({
-                "id": group_id,
-                "name": f"{device_name} Measurements",
-                "plots": copy.deepcopy(plots),
-                "enabled": True,
-            })
+            self.plot_groups.append(
+                {
+                    "id": group_id,
+                    "name": f"{device_name} Measurements",
+                    "plots": copy.deepcopy(plots),
+                    "enabled": True,
+                }
+            )
             count += 1
 
         if count > 0:
             self._refresh_groups_table()
             self.config_changed.emit()
             QtWidgets.QMessageBox.information(
-                self,
-                "Success",
-                f"Created {count} plot group(s) by device."
+                self, "Success", f"Created {count} plot group(s) by device."
             )
         else:
             QtWidgets.QMessageBox.information(
-                self,
-                "Already Exists",
-                "All device groups already exist."
+                self, "Already Exists", "All device groups already exist."
             )
 
     def _apply_ui_preset(self, preset_name: str):
@@ -2043,41 +2150,41 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             return
         presets = {
             "short": {
-                "window_seconds": 3600,      # 1 hour
+                "window_seconds": 3600,  # 1 hour
                 "max_points": 10000,
                 "display_points": 2000,
                 "ingest_nth": 1,
                 "refresh_hz": 30,
                 "queue_size": 2,
-                "decimation": "minmax"
+                "decimation": "minmax",
             },
             "medium": {
-                "window_seconds": 43200,     # 12 hours
+                "window_seconds": 43200,  # 12 hours
                 "max_points": 50000,
                 "display_points": 2000,
                 "ingest_nth": 1,
                 "refresh_hz": 20,
                 "queue_size": 2,
-                "decimation": "lttb"
+                "decimation": "lttb",
             },
             "long": {
-                "window_seconds": 86400,     # 24 hours
+                "window_seconds": 86400,  # 24 hours
                 "max_points": 100000,
                 "display_points": 2000,
                 "ingest_nth": 2,
                 "refresh_hz": 5,
                 "queue_size": 8,
-                "decimation": "lttb"
+                "decimation": "lttb",
             },
             "verylong": {
-                "window_seconds": 259200,    # 72 hours
+                "window_seconds": 259200,  # 72 hours
                 "max_points": 300000,
                 "display_points": 2000,
-                "ingest_nth": 4,             # Subsample every 4th point
+                "ingest_nth": 4,  # Subsample every 4th point
                 "refresh_hz": 3,
                 "queue_size": 12,
-                "decimation": "lttb"
-            }
+                "decimation": "lttb",
+            },
         }
 
         if preset_name not in presets:
@@ -2105,19 +2212,19 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "short": "Short run (1h): Fast refresh, standard settings",
             "medium": "Medium run (12h): Balanced settings",
             "long": "Long run (24h rolling): Indefinite run with stability-focused subsampling",
-            "verylong": "Very long run (72h rolling): Indefinite run with aggressive UI load shedding"
+            "verylong": "Very long run (72h rolling): Indefinite run with aggressive UI load shedding",
         }
 
         QtWidgets.QMessageBox.information(
             self,
             "Preset Applied",
             f"{messages.get(preset_name)}\n\n"
-            f"Window: {preset['window_seconds']}s ({preset['window_seconds']//3600}h)\n"
+            f"Window: {preset['window_seconds']}s ({preset['window_seconds'] // 3600}h)\n"
             f"Storage: {preset['max_points']} points\n"
             f"Display: {preset['display_points']} points\n"
             f"Refresh: {preset['refresh_hz']} Hz\n"
             f"Ingest Every: {preset['ingest_nth']}\n"
-            f"Mailbox: {preset['queue_size']}"
+            f"Mailbox: {preset['queue_size']}",
         )
 
     def clear_configuration(self) -> None:
@@ -2151,6 +2258,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "devices": output_devices,
             "signals": processed_signals,
             "csv_sink": self.csv_widget.get_config(),
+            "notifications": self.notifications_widget.get_config(),
             "ui": {
                 "enabled": True,
                 "refresh_hz": self.refresh_hz_spin.value(),
@@ -2171,13 +2279,13 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "debug_metrics_filename": debug_ui_cfg["debug_metrics_filename"],
                 "debug_metrics_directory": debug_ui_cfg["debug_metrics_directory"],
                 "plots": self.plots,
-                "groups": self.plot_groups
+                "groups": self.plot_groups,
             },
-            "plugins": {
-                "search_path": [],
-                "global_plugins": self.plugins
-            },
+            "plugins": {"search_path": [], "global_plugins": self.plugins},
         }
+
+    def get_notification_runtime_secrets(self) -> Dict[str, Any]:
+        return dict(self.notifications_widget.get_runtime_secrets())
 
     def load_config(self, config: Dict[str, Any]):
         if self._runtime_locked:
@@ -2211,21 +2319,28 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if idx >= 0:
             self.decimation_combo.setCurrentIndex(idx)
 
-        self.csv_config = config.get("csv_sink", {
-            "enabled": True,
-            "directory": "data",
-            "filename": "labdaq.csv",
-            "flush_every": 50,
-            "topic_prefix": "data."
-        })
+        self.csv_config = config.get(
+            "csv_sink",
+            {
+                "enabled": True,
+                "directory": "data",
+                "filename": "labdaq.csv",
+                "flush_every": 50,
+                "topic_prefix": "data.",
+            },
+        )
         self.csv_widget.set_config(self.csv_config)
+        self.notifications_config = copy.deepcopy(
+            config.get("notifications", self._default_notifications_config())
+        )
+        self.notifications_widget.set_config(self.notifications_config)
 
         plugins_config = config.get("plugins", {})
         if isinstance(plugins_config, list):
-             # Handle legacy or simple list format if any
-             self.plugins = plugins_config
+            # Handle legacy or simple list format if any
+            self.plugins = plugins_config
         else:
-             self.plugins = plugins_config.get("global_plugins", [])
+            self.plugins = plugins_config.get("global_plugins", [])
 
         self._refresh_device_table()
         self._refresh_signal_table()
