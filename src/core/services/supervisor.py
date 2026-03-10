@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from src.core.acquisition.startup_preflight import run_startup_preflight
+from src.core.config.loader import load_system_config
+from src.core.output_paths import resolve_metrics_dir
 from src.core.runtime_context import RunContext
 from src.core.services.acquisition_service import (
     check_ni_visa_available,
@@ -24,6 +26,7 @@ from src.core.services.acquisition_service import (
 )
 from src.core.services.protocol import CONTROL_HOST, CONTROL_PORT, build_labdaq_command
 from src.core.watchdog_policy import WatchdogThresholds, evaluate_health
+from src.drivers.session.factory import device_uses_visa
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +132,26 @@ class RunMetricsCsvWriter:
                 "acq_watchdog_heartbeat_age_s",
                 "acq_watchdog_progress_age_s",
                 "acq_bus_published",
+                "acq_bus_reliable_published",
                 "acq_bus_enqueued",
                 "acq_bus_dropped",
                 "acq_bus_subscribers",
+                "acq_bus_hot_subscriber",
+                "acq_bus_hot_queue_fill_pct",
+                "acq_bus_best_effort_dropped_total",
+                "acq_bus_reliable_blocked_puts_total",
                 "acq_heartbeat_drop_count",
+                "acq_csv_rows_written",
+                "acq_csv_buffered_batches",
+                "acq_csv_last_flush_age_s",
+                "acq_csv_flush_count",
+                "acq_csv_fsync_count",
+                "acq_csv_write_errors",
+                "acq_plugin_workers",
+                "acq_plugin_buffered_batches",
+                "acq_plugin_blocked_puts",
+                "acq_plugin_total_processed",
+                "acq_plugin_total_dropped",
                 "acq_devices_total",
                 "acq_devices_healthy",
                 "acq_devices_degraded",
@@ -201,6 +220,7 @@ class SupervisorRuntime:
         self._run_context: RunContext | None = None
         self._run_started_at: float | None = None
         self._config_path: str | None = None
+        self._metrics_base_dir: Path | None = None
 
         self._acq_process: mp.Process | None = None
         self._acq_stop_event: mp.Event | None = None
@@ -309,10 +329,16 @@ class SupervisorRuntime:
                 ),
                 "acq_startup_grace_s": ACQ_STARTUP_HEARTBEAT_GRACE_S,
                 "acq_bus_published": hb.get("bus_published"),
+                "acq_bus_reliable_published": hb.get("bus_reliable_published"),
                 "acq_bus_enqueued": hb.get("bus_enqueued"),
                 "acq_bus_dropped": hb.get("bus_dropped"),
                 "acq_bus_subscribers": hb.get("bus_subscribers"),
+                "acq_bus_subscriber_summary": dict(hb.get("bus_subscriber_summary") or {}),
+                "acq_bus_subscribers_detail": list(hb.get("bus_subscribers_detail") or []),
                 "acq_heartbeat_drop_count": self._acq_heartbeat_drop_count,
+                "acq_csv_sink": dict(hb.get("csv_sink") or {}),
+                "acq_plugin_workers_summary": dict(hb.get("plugin_workers_summary") or {}),
+                "acq_plugin_workers": list(hb.get("plugin_workers") or []),
                 "acq_device_health_summary": dict(self._acq_device_health_summary),
                 "acq_device_health": dict(self._acq_device_health),
                 "watchdog_heartbeat_timeout_s": self._watchdog_thresholds.heartbeat_timeout_s,
@@ -358,13 +384,32 @@ class SupervisorRuntime:
         else:
             parsed_ui_command = build_labdaq_command("gui")
 
-        visa_started_s = time.perf_counter()
-        visa_ok, visa_msg = check_ni_visa_available()
-        visa_elapsed_ms = (time.perf_counter() - visa_started_s) * 1000.0
-        if not visa_ok:
-            logger.error("NI-VISA preflight failed in %.1f ms: %s", visa_elapsed_ms, visa_msg)
-            return {"ok": False, "error": visa_msg}
-        logger.info("NI-VISA preflight passed in %.1f ms (%s)", visa_elapsed_ms, visa_msg)
+        requires_visa = False
+        metrics_base_dir: Path | None = None
+        try:
+            cfg = load_system_config(Path(config_path))
+            metrics_base_dir = resolve_metrics_dir(cfg.csv_sink.directory)
+            requires_visa = any(
+                device_uses_visa(
+                    resource_name=device.resource,
+                    backend=device.session_backend,
+                    driver_hint=device.driver_hint,
+                )
+                for device in cfg.devices
+            )
+        except Exception as exc:
+            logger.debug("Skipping NI-VISA requirement detection due to config load failure: %s", exc)
+
+        if requires_visa:
+            visa_started_s = time.perf_counter()
+            visa_ok, visa_msg = check_ni_visa_available()
+            visa_elapsed_ms = (time.perf_counter() - visa_started_s) * 1000.0
+            if not visa_ok:
+                logger.error("NI-VISA preflight failed in %.1f ms: %s", visa_elapsed_ms, visa_msg)
+                return {"ok": False, "error": visa_msg}
+            logger.info("NI-VISA preflight passed in %.1f ms (%s)", visa_elapsed_ms, visa_msg)
+        else:
+            logger.info("Skipping NI-VISA preflight (all configured sessions resolve to non-VISA backends)")
 
         if STARTUP_PREFLIGHT_ENABLED:
             startup_preflight_started_s = time.perf_counter()
@@ -395,6 +440,7 @@ class SupervisorRuntime:
 
             self._run_context = RunContext.create(prefix="acq-svc")
             self._config_path = config_path
+            self._metrics_base_dir = metrics_base_dir
             self._run_started_at = time.time()
             self._acq_failure_reason = None
             self._ui_pid = int(ui_pid) if ui_pid is not None else None
@@ -438,6 +484,7 @@ class SupervisorRuntime:
                 self._run_context = None
                 self._run_started_at = None
                 self._config_path = None
+                self._metrics_base_dir = None
                 self._ui_pid = None
                 self._ui_lease_enabled = False
                 self._ui_last_lease_s = None
@@ -853,8 +900,14 @@ class SupervisorRuntime:
         if self._run_context is None:
             return
         try:
-            self._metrics_writer = RunMetricsCsvWriter(run_id=self._run_context.run_id)
-            self._event_writer = RunEventJsonlWriter(run_id=self._run_context.run_id)
+            self._metrics_writer = RunMetricsCsvWriter(
+                run_id=self._run_context.run_id,
+                base_dir=self._metrics_base_dir,
+            )
+            self._event_writer = RunEventJsonlWriter(
+                run_id=self._run_context.run_id,
+                base_dir=self._metrics_base_dir,
+            )
             self._last_metrics_write_s = 0.0
         except Exception as exc:
             logger.warning("Failed opening supervisor metrics CSV: %s", exc)
@@ -918,10 +971,26 @@ class SupervisorRuntime:
             "acq_watchdog_heartbeat_age_s": heartbeat_age_s,
             "acq_watchdog_progress_age_s": progress_age_s,
             "acq_bus_published": hb.get("bus_published"),
+            "acq_bus_reliable_published": hb.get("bus_reliable_published"),
             "acq_bus_enqueued": hb.get("bus_enqueued"),
             "acq_bus_dropped": hb.get("bus_dropped"),
             "acq_bus_subscribers": hb.get("bus_subscribers"),
+            "acq_bus_hot_subscriber": (hb.get("bus_subscriber_summary") or {}).get("hot_subscriber"),
+            "acq_bus_hot_queue_fill_pct": (hb.get("bus_subscriber_summary") or {}).get("hot_queue_fill_pct"),
+            "acq_bus_best_effort_dropped_total": (hb.get("bus_subscriber_summary") or {}).get("best_effort_dropped_total"),
+            "acq_bus_reliable_blocked_puts_total": (hb.get("bus_subscriber_summary") or {}).get("reliable_blocked_puts_total"),
             "acq_heartbeat_drop_count": self._acq_heartbeat_drop_count,
+            "acq_csv_rows_written": (hb.get("csv_sink") or {}).get("rows_written"),
+            "acq_csv_buffered_batches": (hb.get("csv_sink") or {}).get("buffered_batches"),
+            "acq_csv_last_flush_age_s": (hb.get("csv_sink") or {}).get("last_flush_age_s"),
+            "acq_csv_flush_count": (hb.get("csv_sink") or {}).get("flush_count"),
+            "acq_csv_fsync_count": (hb.get("csv_sink") or {}).get("fsync_count"),
+            "acq_csv_write_errors": (hb.get("csv_sink") or {}).get("write_errors"),
+            "acq_plugin_workers": (hb.get("plugin_workers_summary") or {}).get("workers"),
+            "acq_plugin_buffered_batches": (hb.get("plugin_workers_summary") or {}).get("buffered_batches"),
+            "acq_plugin_blocked_puts": (hb.get("plugin_workers_summary") or {}).get("blocked_puts"),
+            "acq_plugin_total_processed": (hb.get("plugin_workers_summary") or {}).get("total_processed"),
+            "acq_plugin_total_dropped": (hb.get("plugin_workers_summary") or {}).get("total_dropped"),
             "acq_devices_total": self._acq_device_health_summary.get("devices_total"),
             "acq_devices_healthy": self._acq_device_health_summary.get("devices_healthy"),
             "acq_devices_degraded": self._acq_device_health_summary.get("devices_degraded"),
@@ -979,6 +1048,7 @@ class SupervisorRuntime:
         self._run_started_at = None
         self._run_context = None
         self._config_path = None
+        self._metrics_base_dir = None
         self._ui_lease_enabled = False
         self._ui_last_lease_s = None
         self._ui_state = "idle"

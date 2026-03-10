@@ -103,14 +103,20 @@ def build_channel_settings(signals: Iterable[SignalConfig]) -> Dict[str, Dict[st
     result: Dict[str, Dict[str, ReadSettings]] = {}
     for sig_cfg in signals:
         settings = sig_cfg.read.to_read_settings()
-        option_channel_raw = settings.options.get("channel")
-        option_channel = str(option_channel_raw).strip() if option_channel_raw is not None else ""
-        channel_key = option_channel or str(sig_cfg.channel)
+        options = dict(settings.options or {})
+        option_channel_raw = options.get("channel")
+        normalized_channel = (
+            str(option_channel_raw).strip()
+            if option_channel_raw is not None and str(option_channel_raw).strip()
+            else str(sig_cfg.channel).strip()
+        )
+        options["channel"] = normalized_channel
+        normalized_settings = ReadSettings(
+            mode=settings.mode,
+            rate_hz=settings.rate_hz,
+            batch_size=settings.batch_size,
+            options=options,
+        )
         per_device = result.setdefault(sig_cfg.device, {})
-        existing = per_device.get(channel_key)
-        if existing and existing != settings:
-            raise ValueError(
-                f"Conflicting ReadSettings for {sig_cfg.device}:{channel_key}"
-            )
-        per_device[channel_key] = settings
+        per_device[sig_cfg.id] = normalized_settings
     return result

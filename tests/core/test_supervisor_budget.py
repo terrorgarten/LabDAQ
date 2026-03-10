@@ -128,6 +128,45 @@ def test_start_run_with_ui_lease_marks_connected(
     runtime.handle_command("stop_run", {"reason": "test_teardown"})
 
 
+def test_start_run_writes_metrics_into_configured_output_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "data_sharp"
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "csv_sink:\n"
+        f"  directory: {out_dir.as_posix()}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok"))
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.pass_result(),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr(
+        "src.core.services.supervisor.mp.Queue",
+        lambda maxsize=0: queue.Queue(maxsize=maxsize),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FakeProcess)
+
+    runtime = SupervisorRuntime()
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+    assert response["ok"] is True
+    status = response["status"]
+    assert status["metrics_csv_path"] is not None
+    assert status["events_jsonl_path"] is not None
+    assert Path(status["metrics_csv_path"]).parent == out_dir / "metrics"
+    assert Path(status["events_jsonl_path"]).parent == out_dir / "metrics"
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
 def test_restart_when_acquisition_process_exits(
     supervisor_runtime: tuple[SupervisorRuntime, Path],
 ) -> None:

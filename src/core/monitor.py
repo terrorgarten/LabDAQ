@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 class BusMetrics:
     """Metrics from the message bus."""
     published: int = 0
+    reliable_published: int = 0
     enqueued: int = 0
     dropped: int = 0
     subscriber_count: int = 0
@@ -146,7 +147,7 @@ class PerformanceMonitor:
             # Time
             "timestamp", "elapsed_s",
             # Bus/IPC
-            "bus_published", "bus_enqueued", "bus_dropped", "bus_subscribers",
+            "bus_published", "bus_reliable_published", "bus_enqueued", "bus_dropped", "bus_subscribers",
             "bus_throughput_msg_s",
             # UI
             "ui_queue_size", "ui_queue_max", "ui_updates_sent", "ui_updates_dropped",
@@ -196,6 +197,7 @@ class PerformanceMonitor:
         """Update bus metrics from bus.stats()."""
         with self._lock:
             self._bus_metrics.published = stats.published
+            self._bus_metrics.reliable_published = getattr(stats, "reliable_published", stats.published)
             self._bus_metrics.enqueued = stats.enqueued
             self._bus_metrics.dropped = stats.dropped
             self._bus_metrics.subscriber_count = stats.subscriber_count
@@ -273,6 +275,7 @@ class PerformanceMonitor:
             with self._lock:
                 bus = BusMetrics(
                     published=self._bus_metrics.published,
+                    reliable_published=self._bus_metrics.reliable_published,
                     enqueued=self._bus_metrics.enqueued,
                     dropped=self._bus_metrics.dropped,
                     subscriber_count=self._bus_metrics.subscriber_count
@@ -323,6 +326,7 @@ class PerformanceMonitor:
                     "elapsed_s": round(elapsed, 3),
                     # Bus
                     "bus_published": bus.published,
+                    "bus_reliable_published": bus.reliable_published,
                     "bus_enqueued": bus.enqueued,
                     "bus_dropped": bus.dropped,
                     "bus_subscribers": bus.subscriber_count,

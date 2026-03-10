@@ -63,6 +63,18 @@ def test_configure_single(session: MockSession) -> None:
     assert ":SENS:FUNC 'VOLT:DC'" in session.writes
 
 
+def test_configure_single_accepts_signal_id_key(session: MockSession) -> None:
+    driver = Dmm7510Driver("dev1", session)
+    settings = ReadSettings(
+        mode=ReadMode.SINGLE,
+        rate_hz=10.0,
+        batch_size=1,
+        options={"measurement_type": "DCV", "channel": "ch1"},
+    )
+    driver.configure_channels({"sig_voltage": settings})
+    assert "ch1" in driver._channel_settings
+
+
 def test_read_single(session: MockSession) -> None:
     driver = Dmm7510Driver("dev1", session)
     settings = ReadSettings(

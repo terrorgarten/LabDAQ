@@ -7,7 +7,7 @@ import numpy as np
 from src.core.acquisition.worker import DeviceWorker
 from src.core.health.device_health import DeviceHealthRegistry
 from src.core.models import ReadMode, SampleChunk
-from src.drivers.session.exceptions import SessionTimeoutError
+from src.drivers.session.exceptions import SessionCommunicationError, SessionTimeoutError
 
 
 class _FlakyDevice:
@@ -49,8 +49,12 @@ class _FlakyDevice:
 
 
 class _NoopBus:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, object]] = []
+
     def publish(self, *_args, **_kwargs) -> None:
-        pass
+        if _args:
+            self.published.append((_args[0], _args[1]))
 
 
 class _AlwaysTimeoutAfterFirstReadDevice(_FlakyDevice):
@@ -72,6 +76,48 @@ class _AlwaysTimeoutAfterFirstReadDevice(_FlakyDevice):
                 )
             }
         raise SessionTimeoutError("simulated permanent timeout")
+
+
+class _ReconnectableSession:
+    def __init__(self) -> None:
+        self.reconnect_calls = 0
+
+    def reconnect(self) -> None:
+        self.reconnect_calls += 1
+
+
+class _RestartNeedsSessionRefreshDevice(_FlakyDevice):
+    def __init__(self, device_id: str) -> None:
+        super().__init__(device_id, fail_count=10_000)
+        self.session = _ReconnectableSession()
+        self.start_calls = 0
+        self._needs_session_refresh = False
+
+    def start_acquisition(self) -> None:
+        self.start_calls += 1
+        if self._needs_session_refresh and self.session.reconnect_calls == 0:
+            raise SessionCommunicationError("Failed to write to 'TCPIP::1.2.3.4::INSTR': VI_ERROR_CONN_LOST")
+        self._needs_session_refresh = False
+        self.started = True
+
+    def read(self):
+        self._reads += 1
+        if self._reads == 1:
+            return {
+                "ch1": SampleChunk(
+                    signal_id="",
+                    t0=time.time(),
+                    dt=None,
+                    values=np.array([1.0], dtype=float),
+                    mode=ReadMode.SINGLE,
+                    meta={},
+                    rtt_ms=1.0,
+                )
+            }
+        if self._reads == 2:
+            # Simulate transport loss while reading; restart path should refresh session.
+            self._needs_session_refresh = True
+        raise SessionTimeoutError("simulated timeout after disconnect")
 
 
 def test_device_worker_fault_state_retries_and_recovers(monkeypatch) -> None:
@@ -141,3 +187,76 @@ def test_device_worker_marks_unavailable_after_restart_budget_exhausted(monkeypa
     assert state == "unavailable"
     summary = registry.summary()
     assert summary["devices_unavailable"] == 1
+
+
+def test_device_worker_restart_refreshes_session_on_connection_loss(monkeypatch) -> None:
+    monkeypatch.setattr(DeviceWorker, "MAX_CONSECUTIVE_ERRORS", 1)
+    monkeypatch.setattr(DeviceWorker, "FAULT_BACKOFF_SECONDS", 0.0)
+
+    device = _RestartNeedsSessionRefreshDevice("dev3")
+    stop_event = threading.Event()
+    worker = DeviceWorker(
+        device=device,  # type: ignore[arg-type]
+        signal_mappings=[("sig1", "ch1")],
+        bus=_NoopBus(),  # type: ignore[arg-type]
+        stop_event=stop_event,
+        poll_interval=0.0,
+        heartbeat_interval_s=0.05,
+        progress_timeout_s=0.2,
+        max_consecutive_errors_before_restart=1,
+        restart_max_attempts=2,
+        restart_window_s=60.0,
+        restart_delay_schedule_s=[0.01, 0.01],
+    )
+
+    worker.start()
+    deadline = time.time() + 2.0
+    recovered = False
+    while time.time() < deadline:
+        if device.session.reconnect_calls >= 1 and device.start_calls >= 3:
+            recovered = True
+            break
+        time.sleep(0.02)
+
+    stop_event.set()
+    worker.join(timeout=2.0)
+
+    assert not worker.is_alive()
+    assert recovered is True
+
+
+def test_device_worker_resolves_signal_id_key_before_channel_key() -> None:
+    class _SignalKeyDevice(_FlakyDevice):
+        def read(self):
+            return {
+                "sig1": SampleChunk(
+                    signal_id="",
+                    t0=time.time(),
+                    dt=None,
+                    values=np.array([2.0], dtype=float),
+                    mode=ReadMode.SINGLE,
+                    meta={},
+                    rtt_ms=1.0,
+                )
+            }
+
+    bus = _NoopBus()
+    device = _SignalKeyDevice("dev4", fail_count=0)
+    stop_event = threading.Event()
+    worker = DeviceWorker(
+        device=device,  # type: ignore[arg-type]
+        signal_mappings=[("sig1", ("sig1", "ch1"))],
+        bus=bus,  # type: ignore[arg-type]
+        stop_event=stop_event,
+        poll_interval=0.0,
+    )
+
+    worker.start()
+    deadline = time.time() + 1.0
+    while time.time() < deadline and not bus.published:
+        time.sleep(0.01)
+    stop_event.set()
+    worker.join(timeout=2.0)
+
+    assert bus.published
+    assert bus.published[0][0] == "data.sig1"

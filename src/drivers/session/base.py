@@ -53,3 +53,11 @@ class InstrumentSession(ABC):
     def close(self) -> None:
         """Close and clean up the underlying connection."""
         ...
+
+    def reconnect(self) -> None:
+        """Refresh the underlying connection/session.
+
+        Optional operation. Session implementations that can reopen their transport
+        should override this method.
+        """
+        raise NotImplementedError("Session reconnect is not supported by this backend")

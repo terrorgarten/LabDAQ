@@ -14,8 +14,26 @@ class DeviceConfig(BaseModel):
     id: str
     resource: str
     driver_hint: str | None = None
+    session_backend: str | None = None
+    session_options: dict[str, Any] = Field(default_factory=dict)
     critical: bool = True
     options: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_session_backend_keys(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if "driver_hint" not in out and "driver" in out:
+            out["driver_hint"] = out.get("driver")
+        if "session_backend" not in out and "session" in out:
+            out["session_backend"] = out.get("session")
+        if "session_options" not in out:
+            opts = out.get("options")
+            if isinstance(opts, dict) and isinstance(opts.get("session_options"), dict):
+                out["session_options"] = dict(opts.get("session_options"))
+        return out
 
 
 class SignalReadConfig(BaseModel):
@@ -91,6 +109,9 @@ class CsvSinkConfig(BaseModel):
     directory: str = "data"
     filename: str = "labdaq.csv"
     flush_every: int = Field(default=50, ge=1)
+    queue_size: int | None = Field(default=None, ge=1)
+    flush_interval_s: float = Field(default=1.0, ge=0.0)
+    fsync_interval_s: float = Field(default=1.0, ge=0.0)
     topic_prefix: str = "data."
     auto_timestamp: bool = False
 
@@ -128,7 +149,7 @@ class PlotGroupConfig(BaseModel):
     refresh_hz: float | None = None
     window_seconds: float | None = None
     max_points: int | None = None
-    queue_size: int | None = None
+    queue_size: int | None = Field(default=None, ge=1, le=64)
     display_points: int | None = None  # Points actually rendered in UI
     ingest_nth: int | None = None  # Subsample every Nth point on ingest
     debug_monitor: bool | None = None
@@ -150,7 +171,7 @@ class UiConfig(BaseModel):
     refresh_hz: float = Field(default=30.0, gt=0.0, le=120.0)
     window_seconds: float = Field(default=30.0, gt=0.1, le=259200.0)  # Max 72h
     max_points: int = Field(default=10000, ge=100, le=500000)  # Support up to 500k points
-    queue_size: int = Field(default=2, ge=1, le=10)  # Small queue for mailbox pattern
+    queue_size: int = Field(default=2, ge=1, le=64)  # IPC mailbox depth
     decimation: Literal["minmax", "raw", "lttb", "average", "nth"] = "minmax"
     display_points: int = Field(default=2000, ge=100, le=10000)  # Points actually rendered
     ingest_nth: int = Field(default=1, ge=1)  # Subsample every Nth point on ingest (1=no subsampling)

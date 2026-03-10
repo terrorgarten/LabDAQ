@@ -11,7 +11,7 @@ import yaml
 from src.core.config.models import DeviceConfig
 from src.drivers.registry import create_driver_for_session
 from src.drivers.session.exceptions import SessionError
-from src.drivers.session.visa_session import VisaSession
+from src.drivers.session.factory import create_session
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ class DeviceScanner:
 
     def identify(self, resource: str) -> Dict[str, Any]:
         try:
-            session = VisaSession(resource, rm=self._rm, timeout_ms=2000)
+            session = create_session(resource, backend="visa", rm=self._rm, timeout_ms=2000)
         except SessionError as exc:
             logger.error("Failed to connect to %s: %s", resource, exc)
             raise RuntimeError(f"Failed to connect to {resource}: {exc}") from exc
@@ -58,7 +58,7 @@ class DeviceScanner:
         resources = self.list_resources()
         for resource in resources:
             try:
-                session = VisaSession(resource, rm=self._rm, timeout_ms=2000)
+                session = create_session(resource, backend="visa", rm=self._rm, timeout_ms=2000)
             except SessionError as exc:
                 logger.warning("Unable to open session for %s: %s", resource, exc)
                 continue

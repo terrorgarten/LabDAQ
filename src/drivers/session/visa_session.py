@@ -33,52 +33,61 @@ class VisaSession(InstrumentSession):
         super().__init__()
         self._rm = rm if rm is not None else pyvisa.ResourceManager()
         self._resource_name = resource_name
+        self._timeout_ms = int(timeout_ms)
+        self._chunk_size = int(chunk_size)
+        self._encoding = str(encoding)
+        self._is_socket_resource = "SOCKET" in resource_name.upper()
+        self._inst = None
+        self._open_resource()
 
+    def _open_resource(self) -> None:
         try:
-            self._inst = self._rm.open_resource(resource_name)
+            self._inst = self._rm.open_resource(self._resource_name)
         except VisaIOError as exc:
             if exc.error_code == pyvisa.constants.StatusCode.error_resource_not_found:
                 raise SessionNotFoundError(
-                    f"Device not found at '{resource_name}'. "
+                    f"Device not found at '{self._resource_name}'. "
                     f"Please verify the device is connected and the resource address is correct."
                 ) from exc
             elif exc.error_code == pyvisa.constants.StatusCode.error_timeout:
                 raise SessionTimeoutError(
-                    f"Timeout while connecting to '{resource_name}'. "
+                    f"Timeout while connecting to '{self._resource_name}'. "
                     f"Device may be unresponsive or the address may be incorrect."
                     f"Also verify that no other application (such as NI MAX) is holding the resource session open."
                 ) from exc
             else:
                 raise SessionConnectionError(
-                    f"Failed to connect to '{resource_name}': {exc}"
+                    f"Failed to connect to '{self._resource_name}': {exc}"
                 ) from exc
         except (pyvisa.errors.Error, OSError, ValueError) as exc:
             raise SessionConnectionError(
-                f"Unexpected error connecting to '{resource_name}': {exc}"
+                f"Unexpected error connecting to '{self._resource_name}': {exc}"
             ) from exc
+        self._apply_session_settings()
 
+    def _apply_session_settings(self) -> None:
         try:
-            self._inst.timeout = timeout_ms
+            self._inst.timeout = self._timeout_ms
         except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
-            logger.warning("Failed to set VISA timeout for %s: %s", resource_name, exc)
+            logger.warning("Failed to set VISA timeout for %s: %s", self._resource_name, exc)
         try:
-            self._inst.chunk_size = chunk_size
+            self._inst.chunk_size = self._chunk_size
         except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
-            logger.warning("Failed to set VISA chunk_size for %s: %s", resource_name, exc)
+            logger.warning("Failed to set VISA chunk_size for %s: %s", self._resource_name, exc)
         try:
-            self._inst.encoding = encoding
+            self._inst.encoding = self._encoding
         except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
-            logger.warning("Failed to set VISA encoding for %s: %s", resource_name, exc)
+            logger.warning("Failed to set VISA encoding for %s: %s", self._resource_name, exc)
 
         # Set appropriate termination for SOCKET connections
         # Many instruments (like Lake Shore) using raw socket connections expect \n
-        if 'SOCKET' in resource_name:
+        if self._is_socket_resource:
             try:
-                self._inst.read_termination = '\n'
-                self._inst.write_termination = '\n'
-                logger.debug("Set termination to \\n for SOCKET connection: %s", resource_name)
+                self._inst.read_termination = "\n"
+                self._inst.write_termination = "\n"
+                logger.debug("Set termination to \\n for SOCKET connection: %s", self._resource_name)
             except (AttributeError, TypeError, ValueError, pyvisa.errors.Error, OSError) as exc:
-                logger.warning("Failed to set termination for SOCKET %s: %s", resource_name, exc)
+                logger.warning("Failed to set termination for SOCKET %s: %s", self._resource_name, exc)
 
     @property
     def resource_name(self) -> str:
@@ -200,10 +209,19 @@ class VisaSession(InstrumentSession):
             return resp
 
     def close(self) -> None:
+        if self._inst is None:
+            return
         try:
             self._inst.close()
         except (pyvisa.errors.Error, OSError, AttributeError) as exc:
             logger.warning("Failed to close VISA session %s: %s", self._resource_name, exc)
+        finally:
+            self._inst = None
+
+    def reconnect(self) -> None:
+        logger.warning("Reopening VISA session for %s", self._resource_name)
+        self.close()
+        self._open_resource()
 
     # Convenience helper for ID query
     def ask_idn(self) -> str:

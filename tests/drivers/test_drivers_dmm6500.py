@@ -77,6 +77,17 @@ def test_configure_channels_validates_channel_and_normalizes_batch(driver: Dmm65
         driver.configure_channels({"ch2": single_settings})
 
 
+def test_configure_channels_accepts_signal_id_key_when_channel_in_options(driver: Dmm6500Driver) -> None:
+    settings = ReadSettings(
+        mode=ReadMode.SINGLE,
+        rate_hz=10.0,
+        batch_size=1,
+        options={"channel": "ch1"},
+    )
+    driver.configure_channels({"voltage_signal": settings})
+    assert "ch1" in driver._channel_settings
+
+
 def test_start_acquisition_single_mode_emits_expected_scpi(driver: Dmm6500Driver, session: MockSession) -> None:
     settings = ReadSettings(mode=ReadMode.SINGLE, rate_hz=10.0, batch_size=1, options={})
     driver.configure_channels({"ch1": settings})

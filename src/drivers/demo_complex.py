@@ -173,7 +173,9 @@ class DemoComplexDriver(BaseReadDevice):
         self._channels = {}
         valid_chs = self.list_channels()
 
-        for ch, settings in channel_settings.items():
+        for signal_key, settings in channel_settings.items():
+            channel_raw = settings.options.get("channel", signal_key)
+            ch = str(channel_raw).strip()
             # Robust case matching
             matched_ch = next((vc for vc in valid_chs if vc.upper() == ch.upper()), None)
             if not matched_ch:

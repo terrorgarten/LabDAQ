@@ -13,7 +13,8 @@ from src.core.models import SampleBatch, SampleChunk
 from src.drivers.base import BaseReadDevice
 from src.drivers.session.exceptions import SessionError, SessionTimeoutError
 
-SignalMapping = Tuple[str, str]
+SignalSourceKey = str | tuple[str, ...]
+SignalMapping = Tuple[str, SignalSourceKey]
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,15 @@ class DeviceWorker(threading.Thread):
     MAX_CONSECUTIVE_ERRORS = 5
     FAULT_BACKOFF_SECONDS = 2.0
     MAX_BACKOFF_SECONDS = 10.0
+    _CONNECTION_LOSS_HINTS = (
+        "vi_error_conn_lost",
+        "connection lost",
+        "failed to write",
+        "failed to read",
+        "failed to query",
+        "device not found",
+        "timeout while connecting",
+    )
 
     @dataclass
     class _RestartPolicy:
@@ -308,8 +318,8 @@ class DeviceWorker(threading.Thread):
         published_samples = 0
         observed_channels: set[str] = set()
         rtts: list[float] = []
-        for signal_id, channel_id in self.signal_mappings:
-            chunk = chunks.get(channel_id)
+        for signal_id, source_keys in self.signal_mappings:
+            chunk = self._resolve_chunk(chunks, source_keys)
             if chunk is None or chunk.values.size == 0:
                 continue
 
@@ -320,7 +330,7 @@ class DeviceWorker(threading.Thread):
                 self.bus.publish(f"data.{signal_id}", batch)
                 published_batches += 1
                 published_samples += int(batch.values.size)
-                observed_channels.add(channel_id)
+                observed_channels.add(self._primary_source_key(source_keys))
                 if batch.rtt_ms is not None:
                     rtts.append(float(batch.rtt_ms))
             except RuntimeError as exc:
@@ -331,6 +341,25 @@ class DeviceWorker(threading.Thread):
                 logger.exception("Unexpected error publishing %s: %s", signal_id, exc)
         avg_rtt = (sum(rtts) / len(rtts)) if rtts else None
         return published_batches, published_samples, len(observed_channels), avg_rtt
+
+    @staticmethod
+    def _resolve_chunk(
+        chunks: Dict[str, SampleChunk],
+        source_keys: SignalSourceKey,
+    ) -> SampleChunk | None:
+        if isinstance(source_keys, str):
+            return chunks.get(source_keys)
+        for key in source_keys:
+            chunk = chunks.get(key)
+            if chunk is not None:
+                return chunk
+        return None
+
+    @staticmethod
+    def _primary_source_key(source_keys: SignalSourceKey) -> str:
+        if isinstance(source_keys, str):
+            return source_keys
+        return source_keys[0] if source_keys else ""
 
     def _chunk_to_batch(self, signal_id: str, chunk: SampleChunk) -> SampleBatch:
         """Convert SampleChunk to SampleBatch for bus publication."""
@@ -401,22 +430,32 @@ class DeviceWorker(threading.Thread):
             self.device.stop_acquisition()
         except Exception as exc:
             logger.warning("Device stop during restart failed device=%s error=%s", self.device.id, exc)
+        start_error: Exception | None = None
+        recovered_via_session_refresh = False
         try:
             self.device.start_acquisition()
         except Exception as exc:
-            self._consecutive_errors += 1
-            self._mark_error("restart_failed", str(exc))
-            self._restart_scheduled_reason = None
-            self._next_restart_allowed_monotonic = None
-            self._schedule_restart(f"restart_failed:{reason}")
-            logger.error(
-                "Device restart failed device=%s attempt=%d reason=%s error=%s",
-                self.device.id,
-                attempt_no,
-                reason,
-                exc,
-            )
-            return
+            start_error = exc
+            if self._should_attempt_session_refresh(exc):
+                recovered_via_session_refresh = self._attempt_session_refresh_for_restart(
+                    reason=reason,
+                    attempt_no=attempt_no,
+                    first_error=exc,
+                )
+            if not recovered_via_session_refresh:
+                self._consecutive_errors += 1
+                self._mark_error("restart_failed", str(exc))
+                self._restart_scheduled_reason = None
+                self._next_restart_allowed_monotonic = None
+                self._schedule_restart(f"restart_failed:{reason}")
+                logger.error(
+                    "Device restart failed device=%s attempt=%d reason=%s error=%s",
+                    self.device.id,
+                    attempt_no,
+                    reason,
+                    exc,
+                )
+                return
 
         self._restart_scheduled_reason = None
         self._next_restart_allowed_monotonic = None
@@ -424,12 +463,71 @@ class DeviceWorker(threading.Thread):
         self._is_faulted = False
         self._last_success_monotonic = time.monotonic()
         self._mark_started()
+        if recovered_via_session_refresh:
+            logger.warning(
+                "Device restart successful after session refresh device=%s attempt=%d reason=%s first_error=%s",
+                self.device.id,
+                attempt_no,
+                reason,
+                start_error,
+            )
+        else:
+            logger.warning(
+                "Device restart successful device=%s attempt=%d reason=%s",
+                self.device.id,
+                attempt_no,
+                reason,
+            )
+
+    def _should_attempt_session_refresh(self, exc: Exception) -> bool:
+        if isinstance(exc, SessionError):
+            return True
+        lowered = str(exc).lower()
+        return any(hint in lowered for hint in self._CONNECTION_LOSS_HINTS)
+
+    def _attempt_session_refresh_for_restart(
+        self,
+        *,
+        reason: str,
+        attempt_no: int,
+        first_error: Exception,
+    ) -> bool:
+        session = getattr(self.device, "session", None)
+        reconnect = getattr(session, "reconnect", None)
+        if not callable(reconnect):
+            return False
+
         logger.warning(
-            "Device restart successful device=%s attempt=%d reason=%s",
+            "Restart start failed; attempting session refresh device=%s attempt=%d reason=%s error=%s",
             self.device.id,
             attempt_no,
             reason,
+            first_error,
         )
+        try:
+            reconnect()
+        except Exception as reconnect_exc:
+            logger.error(
+                "Session refresh failed during restart device=%s attempt=%d reason=%s error=%s",
+                self.device.id,
+                attempt_no,
+                reason,
+                reconnect_exc,
+            )
+            return False
+
+        try:
+            self.device.start_acquisition()
+        except Exception as retry_exc:
+            logger.error(
+                "Restart still failed after session refresh device=%s attempt=%d reason=%s error=%s",
+                self.device.id,
+                attempt_no,
+                reason,
+                retry_exc,
+            )
+            return False
+        return True
 
     def _emit_heartbeat_if_due(self) -> None:
         now = time.monotonic()

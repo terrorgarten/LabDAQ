@@ -286,8 +286,18 @@ def _build_channel_settings_or_error(
 def _build_signal_lookup(config: SystemConfig) -> dict[tuple[str, str], tuple[str, ...]]:
     by_key: dict[tuple[str, str], list[str]] = {}
     for signal in config.signals:
-        key = (signal.device, str(signal.channel))
-        by_key.setdefault(key, []).append(signal.id)
+        candidates = [signal.id]
+        channel_raw = signal.read.options.get("channel")
+        normalized_channel = (
+            str(channel_raw).strip()
+            if channel_raw is not None and str(channel_raw).strip()
+            else str(signal.channel).strip()
+        )
+        if normalized_channel and normalized_channel not in candidates:
+            candidates.append(normalized_channel)
+        for candidate in candidates:
+            key = (signal.device, candidate)
+            by_key.setdefault(key, []).append(signal.id)
     return {key: tuple(sorted(set(values))) for key, values in by_key.items()}
 
 
@@ -307,34 +317,40 @@ def _validate_preflight_read(
 ) -> list[StartupPreflightIssue]:
     issues: list[StartupPreflightIssue] = []
     if not isinstance(chunks, dict) or not chunks:
-        signal_ids: list[str] = []
-        for channel in settings:
-            signal_ids.extend(signal_lookup.get((device_id, str(channel)), ()))
         issues.append(
             StartupPreflightIssue(
                 stage="read",
                 code="device_read_empty",
                 device_id=device_id,
-                signal_ids=tuple(sorted(set(signal_ids))),
+                signal_ids=tuple(sorted(str(signal_id) for signal_id in settings.keys())),
                 message="Device produced no data during startup preflight read.",
                 details="read() returned no channel data.",
             )
         )
         return issues
 
-    for channel in settings:
-        channel_key = str(channel)
-        signal_ids = signal_lookup.get((device_id, channel_key), ())
-        chunk = chunks.get(channel_key)
+    for signal_id, read_settings in settings.items():
+        configured_channel = str(read_settings.options.get("channel", signal_id)).strip()
+        candidate_keys: list[str] = []
+        for raw in (signal_id, configured_channel):
+            text = str(raw).strip()
+            if text and text not in candidate_keys:
+                candidate_keys.append(text)
+        signal_ids = signal_lookup.get((device_id, str(signal_id)), (str(signal_id),))
+        chunk = None
+        for candidate in candidate_keys:
+            chunk = chunks.get(candidate)
+            if chunk is not None:
+                break
         if chunk is None:
             issues.append(
                 StartupPreflightIssue(
                     stage="read",
                     code="channel_missing_data",
                     device_id=device_id,
-                    channel=channel_key,
+                    channel=configured_channel or str(signal_id),
                     signal_ids=signal_ids,
-                    message=f"Channel '{channel_key}' produced no data during startup preflight.",
+                    message=f"Signal '{signal_id}' produced no data during startup preflight.",
                     details="read() did not return this configured channel.",
                 )
             )
@@ -347,9 +363,9 @@ def _validate_preflight_read(
                     stage="read",
                     code="channel_missing_values",
                     device_id=device_id,
-                    channel=channel_key,
+                    channel=configured_channel or str(signal_id),
                     signal_ids=signal_ids,
-                    message=f"Channel '{channel_key}' returned data without sample values.",
+                    message=f"Signal '{signal_id}' returned data without sample values.",
                     details="Sample chunk has no 'values' payload.",
                 )
             )
@@ -365,9 +381,9 @@ def _validate_preflight_read(
                     stage="read",
                     code="channel_empty_values",
                     device_id=device_id,
-                    channel=channel_key,
+                    channel=configured_channel or str(signal_id),
                     signal_ids=signal_ids,
-                    message=f"Channel '{channel_key}' returned an empty sample set.",
+                    message=f"Signal '{signal_id}' returned an empty sample set.",
                     details="Sample chunk contains zero values.",
                 )
             )
@@ -379,9 +395,9 @@ def _validate_preflight_read(
                     stage="read",
                     code="channel_all_nan",
                     device_id=device_id,
-                    channel=channel_key,
+                    channel=configured_channel or str(signal_id),
                     signal_ids=signal_ids,
-                    message=f"Channel '{channel_key}' returned only NaN values during preflight.",
+                    message=f"Signal '{signal_id}' returned only NaN values during preflight.",
                     details="Signal may be misconfigured or sensor input is unavailable.",
                 )
             )

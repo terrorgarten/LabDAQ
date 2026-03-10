@@ -154,10 +154,16 @@ class Dmm7510Driver(BaseReadDevice):
         return ["ch1"]
 
     def configure_channels(self, channel_settings: Dict[str, ReadSettings]) -> None:
-        if set(channel_settings.keys()) != {"ch1"}:
+        if len(channel_settings) != 1:
             raise ValueError("DMM7510 currently exposes a single channel 'ch1'")
 
-        settings = channel_settings["ch1"]
+        signal_key, settings = next(iter(channel_settings.items()))
+        channel_raw = settings.options.get("channel", signal_key)
+        channel = str(channel_raw).strip().lower()
+        if channel == "1":
+            channel = "ch1"
+        if channel != "ch1":
+            raise ValueError("DMM7510 currently exposes a single channel 'ch1'")
         if settings.rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
 

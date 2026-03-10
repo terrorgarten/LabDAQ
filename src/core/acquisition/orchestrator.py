@@ -17,6 +17,7 @@ from src.core.health.device_health import DeviceHealthRegistry
 from src.core.models import ReadMode, ReadSettings
 from src.core.sinks.base import BaseSink
 from src.core.sinks.csv_sink import CsvSink
+from src.drivers.session.factory import device_uses_visa
 
 # UI sink is optional to keep headless installs lean
 try:
@@ -65,7 +66,16 @@ class AcquisitionOrchestrator:
         )
 
     def start(self) -> None:
-        if self._visa_rm is None:
+        requires_visa = any(
+            device_uses_visa(
+                resource_name=device.resource,
+                backend=device.session_backend,
+                driver_hint=device.driver_hint,
+            )
+            for device in self.config.devices
+        )
+
+        if self._visa_rm is None and requires_visa:
             self._visa_rm = pyvisa.ResourceManager()
 
         self._devices = discover_devices(self._visa_rm, self.config.devices)
@@ -107,12 +117,22 @@ class AcquisitionOrchestrator:
             try:
                 plugin_instance = create_plugin_instance(plugin_cfg.type, plugin_cfg.model_dump())
 
-                policy = "latest_only" if "scatter" in plugin_cfg.type.lower() else "process_all"
+                policy = self._resolve_plugin_policy(plugin_cfg)
+                try:
+                    plugin_buffer_size = max(1, int(plugin_cfg.params.get("buffer_size", 1024)))
+                except (TypeError, ValueError):
+                    plugin_buffer_size = 1024
+                try:
+                    plugin_batch_interval = max(0.001, float(plugin_cfg.params.get("batch_interval_s", 0.05)))
+                except (TypeError, ValueError):
+                    plugin_batch_interval = 0.05
 
                 plugin_worker = PluginWorker(
                     plugin=plugin_instance,
                     bus=self.bus,
                     stop_event=self._stop_event,
+                    buffer_size=plugin_buffer_size,
+                    batch_interval=plugin_batch_interval,
                     policy=policy,
                 )
                 plugin_worker.start()
@@ -143,6 +163,9 @@ class AcquisitionOrchestrator:
                         directory=cfg.directory,
                         filename=cfg.filename,
                         flush_every=optimal_flush,
+                        queue_size=cfg.queue_size,
+                        flush_interval_s=cfg.flush_interval_s,
+                        fsync_interval_s=cfg.fsync_interval_s,
                         topic_prefix=cfg.topic_prefix,
                         auto_timestamp=cfg.auto_timestamp,
                     )
@@ -297,6 +320,49 @@ class AcquisitionOrchestrator:
     def device_health_summary(self) -> dict[str, int]:
         return self._device_health.summary()
 
+    def csv_sink_stats(self) -> dict[str, object]:
+        for sink in self._sinks:
+            if isinstance(sink, CsvSink) and hasattr(sink, "stats"):
+                try:
+                    stats = sink.stats()
+                    return {
+                        "batches_received": stats.batches_received,
+                        "buffered_batches": stats.buffered_batches,
+                        "max_buffered_batches": stats.max_buffered_batches,
+                        "rows_written": stats.rows_written,
+                        "flush_count": stats.flush_count,
+                        "fsync_count": stats.fsync_count,
+                        "write_errors": stats.write_errors,
+                        "last_flush_age_s": stats.last_flush_age_s,
+                    }
+                except Exception:
+                    logger.debug("Failed collecting CSV sink stats", exc_info=True)
+                    return {}
+        return {}
+
+    def plugin_worker_stats(self) -> list[dict[str, object]]:
+        snapshots: list[dict[str, object]] = []
+        for worker in self._plugin_workers:
+            if not hasattr(worker, "stats"):
+                continue
+            try:
+                stats = worker.stats()
+            except Exception:
+                logger.debug("Failed collecting plugin worker stats for %s", worker.name, exc_info=True)
+                continue
+            snapshots.append(
+                {
+                    "plugin_id": stats.plugin_id,
+                    "policy": stats.policy,
+                    "buffered_batches": stats.buffered_batches,
+                    "max_buffered_batches": stats.max_buffered_batches,
+                    "total_processed": stats.total_processed,
+                    "total_dropped": stats.total_dropped,
+                    "blocked_puts": stats.blocked_puts,
+                }
+            )
+        return snapshots
+
     def _calculate_optimal_flush(self, signals) -> int:
         """Calculate optimal flush_every based on signal count and sampling rates.
 
@@ -333,12 +399,21 @@ class AcquisitionOrchestrator:
         return optimal
 
     def _build_signal_mappings(self, device_id: str) -> List[SignalMapping]:
-        """Build signal mappings for a device (signal_id -> channel_id)."""
+        """Build signal mappings for a device (signal_id -> possible source keys)."""
         mappings: List[SignalMapping] = []
         for signal in self.config.signals:
             if signal.device != device_id:
                 continue
-            mappings.append((signal.id, signal.channel))
+            candidates: list[str] = []
+            for raw in (
+                signal.id,
+                signal.read.options.get("channel"),
+                signal.channel,
+            ):
+                text = str(raw).strip() if raw is not None else ""
+                if text and text not in candidates:
+                    candidates.append(text)
+            mappings.append((signal.id, tuple(candidates)))
         return mappings
 
     def _instantiate_plugins(self, plugin_configs) -> List[BaseSignalPlugin]:
@@ -360,3 +435,14 @@ class AcquisitionOrchestrator:
             return 0.001
         min_period = min(intervals)
         return max(0.001, min_period)
+
+    def _resolve_plugin_policy(self, plugin_cfg) -> str:
+        raw_policy = str(plugin_cfg.params.get("policy", "process_all")).strip().lower()
+        if raw_policy not in {"process_all", "latest_only"}:
+            logger.warning(
+                "Plugin %s requested unsupported policy '%s'; falling back to process_all",
+                plugin_cfg.id,
+                raw_policy,
+            )
+            return "process_all"
+        return raw_policy
