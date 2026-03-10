@@ -133,6 +133,9 @@ csv_sink:
   directory: data
   filename: output.csv
   flush_every: 100
+  queue_size: 8192        # Optional durable intake queue override
+  flush_interval_s: 1.0   # Flush tail rows at least this often
+  fsync_interval_s: 1.0   # Force OS-level durability at this cadence
 
 ui:
   enabled: true
@@ -199,13 +202,13 @@ For experiments running 24-72 hours at 1Hz:
 ```yaml
 ui:
   enabled: true
-  window_seconds: 86400      # 24 hours displayed
+  window_seconds: 86400      # Rolling last 24 hours; run can continue indefinitely
   max_points: 100000         # Store 100k points
   display_points: 2000       # Render only 2000 points
-  ingest_nth: 1              # Keep all (or 5-10 for very long runs)
+  ingest_nth: 2              # Trim UI load for long multi-device runs
   decimation: lttb           # Best visual quality
-  refresh_hz: 10             # Lower refresh saves CPU
-  queue_size: 2              # Prevents queue buildup
+  refresh_hz: 5              # Lower refresh saves CPU and IPC churn
+  queue_size: 8              # IPC mailbox depth for long runs
 ```
 
 ### Plugin Configuration

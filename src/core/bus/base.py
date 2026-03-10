@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import abc
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 
 class Subscription(Protocol):
@@ -23,16 +23,21 @@ class AbstractBus(abc.ABC):
     @abc.abstractmethod
     def subscribe(
         self,
-        topic: str,
+        topic: str | Iterable[str],
         callback: Callable[[str, Any], None],
         queue_size: int | None = None,
+        drop_if_full: bool = True,
+        name: str | None = None,
     ) -> Subscription:
         """Subscribe to topics matching a prefix.
 
         Args:
-            topic: Topic prefix to match
+            topic: Topic prefix or prefixes to match
             callback: Handler function called for matching messages
             queue_size: Optional override for subscriber queue size
+            drop_if_full: When True, messages may be dropped under backpressure.
+                When False, publishers block until the subscriber queue has room.
+            name: Optional subscriber label used in diagnostics/metrics.
 
         Returns:
             Subscription object that can be used to unsubscribe

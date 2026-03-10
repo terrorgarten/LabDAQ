@@ -1,3 +1,4 @@
+import threading
 import time
 from typing import Any, List, Tuple
 
@@ -156,5 +157,80 @@ def test_handler_exception_does_not_kill_subscription_thread():
 
     assert wait_for_condition(lambda: received == [("data.b", 2)])
 
+    sub.unsubscribe()
+    bus.close()
+
+
+def test_lossless_subscriber_blocks_instead_of_dropping() -> None:
+    bus = LocalBus()
+    received: List[int] = []
+    release = time.time() + 0.15
+
+    def handler(topic: str, msg: Any) -> None:
+        while time.time() < release:
+            time.sleep(0.01)
+        received.append(int(msg))
+
+    sub = bus.subscribe("data.", handler, queue_size=1, drop_if_full=False)
+
+    bus.publish("data.a", 1)
+    bus.publish("data.a", 2)
+
+    assert wait_for_condition(lambda: received == [1, 2], timeout=1.0)
+    stats = bus.stats()
+    assert stats.dropped == 0
+    assert stats.reliable_published == 2
+
+    sub.unsubscribe()
+    bus.close()
+
+
+def test_lossy_subscriber_drops_when_full() -> None:
+    bus = LocalBus()
+    release = threading.Event()
+    received: List[int] = []
+
+    def handler(topic: str, msg: Any) -> None:
+        release.wait(timeout=1.0)
+        received.append(int(msg))
+
+    sub = bus.subscribe("data.", handler, queue_size=1, drop_if_full=True)
+
+    bus.publish("data.a", 1)
+    bus.publish("data.a", 2)
+
+    release.set()
+    assert wait_for_condition(lambda: received == [1], timeout=1.0)
+    stats = bus.stats()
+    assert stats.dropped == 1
+    assert stats.reliable_published == 2
+
+    sub.unsubscribe()
+    bus.close()
+
+
+def test_bus_stats_expose_named_subscriber_details() -> None:
+    bus = LocalBus()
+    release = threading.Event()
+
+    def handler(topic: str, msg: Any) -> None:
+        release.wait(timeout=1.0)
+
+    sub = bus.subscribe("data.", handler, queue_size=1, drop_if_full=True, name="ui:test")
+
+    bus.publish("data.a", 1)
+    bus.publish("data.a", 2)
+
+    stats = bus.stats()
+    assert len(stats.subscribers) == 1
+    detail = stats.subscribers[0]
+    assert detail.name == "ui:test"
+    assert detail.drop_if_full is True
+    assert detail.queue_capacity == 1
+    assert detail.matched == 2
+    assert detail.dropped == 1
+    assert detail.max_queue_depth >= 1
+
+    release.set()
     sub.unsubscribe()
     bus.close()

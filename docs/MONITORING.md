@@ -12,7 +12,7 @@ Metrics are automatically collected and written to CSV files for analysis.
 
 ## Reliability Postmortem Data
 
-For run-failure analysis, collect these run-scoped files from `data/metrics/`:
+For run-failure analysis, collect these run-scoped files from `<csv_sink.directory>/metrics/`:
 - `*_supervisor_metrics.csv`
 - `*_supervisor_events.jsonl`
 - `ui_debug_metrics*.csv` (per UI group, when enabled)
@@ -25,6 +25,10 @@ Key reliability fields:
 - `acq_restart_cooldown_remaining_s`
 - `acq_heartbeat_drop_count`
 - `acq_bus_published`, `acq_bus_enqueued`, `acq_bus_dropped`, `acq_bus_subscribers`
+- `acq_bus_hot_subscriber`, `acq_bus_hot_queue_fill_pct`
+- `acq_bus_best_effort_dropped_total`, `acq_bus_reliable_blocked_puts_total`
+- `acq_csv_rows_written`, `acq_csv_buffered_batches`, `acq_csv_last_flush_age_s`, `acq_csv_write_errors`
+- `acq_plugin_workers`, `acq_plugin_buffered_batches`, `acq_plugin_blocked_puts`, `acq_plugin_total_dropped`
 - `acq_devices_total`, `acq_devices_healthy`, `acq_devices_degraded`, `acq_devices_restarting`, `acq_devices_unavailable`
 
 ### Supervisor Events (`*_supervisor_events.jsonl`)
@@ -39,8 +43,10 @@ Primary event types:
 ### UI Debug Metrics (`ui_debug_metrics*.csv`)
 
 Includes transport + device summary counters:
-- `lag_s`, `sample_age_s`, `transport_idle_s`
-- `queue_size`, `queue_max`, `updates_dropped`
+- `source_age_s`, `input_idle_s`, `transport_idle_s`
+- `queue_size`, `queue_max`, `queue_fill_pct`
+- `pending_batches`, `pending_batch_limit`
+- `updates_dropped`, `pending_dropped_updates`, `transport_dropped_updates`
 - `devices_total`, `devices_healthy`, `devices_degraded`, `devices_restarting`, `devices_unavailable`
 
 ## Running a Benchmark
@@ -113,8 +119,8 @@ The analysis script generates:
 
 | Metric | Description | Good Value |
 |--------|-------------|------------|
-| `ui_queue_size` | Current queue depth | 0-2 (mailbox pattern) |
-| `ui_lag_s` | Lag behind real-time | <1.0 second |
+| `ui_queue_size` | Current queue depth | Low and not pinned at `queue_max` |
+| `ui_lag_s` | Source age of latest plotted data | Stable and within expected signal cadence |
 | `ui_updates_sent` | Total updates sent | Increases at refresh_hz |
 | `ui_incremental_updates` | Incremental updates | >> Full updates |
 | `ui_full_updates` | Full snapshots sent | ~1 per 30 incremental |

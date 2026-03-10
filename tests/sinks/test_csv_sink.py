@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import time
 from pathlib import Path
 from typing import Any
 
@@ -65,3 +66,44 @@ def test_csv_sink_writes_rows_with_rtt(tmp_path, monkeypatch):
     sink._write_chunk(chunk)
     assert writer_calls
     assert writer_calls[0]["rtt_ms"] == 5.5
+
+
+def test_csv_sink_periodic_flush_writes_tail_without_reaching_flush_every(tmp_path: Path) -> None:
+    bus = LocalBus()
+    sink = CsvSink(
+        directory=str(tmp_path),
+        filename="periodic.csv",
+        flush_every=100,
+        flush_interval_s=0.05,
+        fsync_interval_s=0.0,
+    )
+    sink.attach(bus)
+
+    chunk = SampleChunk(
+        signal_id="sig1",
+        t0=0.0,
+        dt=None,
+        values=np.array([1.0], dtype=float),
+        mode=ReadMode.SINGLE,
+        meta={},
+    )
+    bus.publish("data.sig1", chunk)
+
+    csv_path = tmp_path / "periodic.csv"
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        if csv_path.exists():
+            rows = list(csv.DictReader(csv_path.open()))
+            if rows:
+                break
+        time.sleep(0.02)
+
+    sink.detach()
+    bus.close()
+
+    rows = list(csv.DictReader(csv_path.open()))
+    stats = sink.stats()
+    assert len(rows) == 1
+    assert stats.rows_written == 1
+    assert stats.flush_count >= 1
+    assert stats.write_errors == 0

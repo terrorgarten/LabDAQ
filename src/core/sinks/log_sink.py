@@ -25,7 +25,7 @@ class LogSink(BaseSink):
         def handler(topic: str, chunk: SampleChunk) -> None:
             logger.info("[LogSink] %s: %s samples mode=%s", topic, len(chunk.values), chunk.mode.value)
 
-        self._subscription = bus.subscribe(self.topic_prefix, handler)
+        self._subscription = bus.subscribe(self.topic_prefix, handler, name="log-sink")
 
     def detach(self) -> None:
         if self._subscription:
