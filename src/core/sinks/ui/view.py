@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import time
-from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping
 
 import numpy as np
@@ -14,7 +15,7 @@ from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
 
 try:
     import pyqtgraph as pg
-    from PyQt5 import QtCore, QtGui, QtWidgets
+    from PyQt5 import QtCore, QtWidgets
 except ImportError as exc:  # pragma: no cover - optional dependency
     raise RuntimeError("PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui]).") from exc
 
@@ -22,16 +23,14 @@ logger = logging.getLogger(__name__)
 
 SnapshotPayload = Mapping[str, Any]
 
-try:
-    import psutil
-except Exception:  # pragma: no cover - optional dependency
-    psutil = None  # type: ignore[assignment]
-
-
-def _truncate_text(value: str, limit: int) -> str:
-    if len(value) <= limit:
-        return value
-    return value[: max(0, limit - 3)] + "..."
+from src.core.sinks.ui.debug_window import DebugMonitorWindow
+from src.core.sinks.ui.plot_autocenter import PlotAutoCenterController
+from src.core.sinks.ui.plot_style import (
+    LIVE_CURVE_PALETTE,
+    PLOT_THEME,
+    configure_pyqtgraph_defaults,
+    style_plot_widget,
+)
 
 
 @dataclass
@@ -122,6 +121,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         max_points: int = 10000,
         decimation: str = "minmax",
         ingest_nth: int = 1,
+        snapshot_directory: str | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("LabDAQ Live Plots")
@@ -134,6 +134,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._time_axes: Dict[str, TimeAxisItem] = {}  # Store time axis refs
         self._crosshairs: Dict[str, Dict[str, Any]] = {}  # plot_id -> {v: line, h: {signal_id: line}}
         self._markers: Dict[str, Dict[str, pg.ScatterPlotItem]] = {}  # plot_id -> {signal_id: scatter_item}
+        self._plot_auto_center_controls: Dict[str, PlotAutoCenterController] = {}
         self._curve_visibility: Dict[str, bool] = {}  # signal_id -> is_visible (tracked via legend clicks)
         self._constant_line_items: Dict[str, list[pg.InfiniteLine]] = {}  # plot_id -> list of constant lines
         self._data_queue: Any = None
@@ -141,24 +142,20 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._t0: float | None = None  # Reference time for relative timestamps
         self._hovering_plot_id: str | None = None
         self._signal_to_plot_id: Dict[str, str] = {}  # Map signal_id to plot_id for fast lookup
-        self._palette = [
-            "#00d1b2",
-            "#209cee",
-            "#ffdd57",
-            "#ff3860",
-            "#b86bff",
-            "#48c774",
-            "#ff9f1c",
-            "#7f5af0",
-        ]
-        pg.setConfigOptions(
-            antialias=False,  # CRITICAL: Disable anti-aliasing for 4K performance
-            useOpenGL=False,  # OpenGL can be slower on integrated GPUs
-            background="#10121a",
-            foreground="#f5f7fa",
-            enableExperimental=False
+        self._palette = LIVE_CURVE_PALETTE
+        self._snapshot_directory = Path(snapshot_directory or "data")
+        self._snapshot_jobs: list[tuple[pg.PlotWidget, Path]] = []
+        self._snapshot_saved_paths: list[Path] = []
+        self._snapshot_errors: list[tuple[Path, str]] = []
+        self._snapshot_in_progress = False
+        configure_pyqtgraph_defaults()
+        self.resize(1320, 860)
+        self.setStyleSheet(
+            f"QMainWindow {{ background-color: {PLOT_THEME['window_bg']}; color: {PLOT_THEME['text']}; }}"
+            f"QToolBar {{ background-color: {PLOT_THEME['surface_bg']}; border: 1px solid {PLOT_THEME['border']}; padding: 4px; spacing: 8px; }}"
+            f"QToolButton {{ padding: 6px 10px; color: {PLOT_THEME['toolbar_text']}; }}"
+            f"QToolButton:hover {{ background-color: {PLOT_THEME['plot_bg']}; }}"
         )
-        self.setStyleSheet("background-color: #0b0d16; color: #f5f7fa;")
         self._setup_ui()
         self._timer = QtCore.QTimer()
         self._timer.setInterval(self._refresh_ms)
@@ -178,12 +175,23 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
         # UX: Add toolbar for controls
         self._setup_toolbar()
+        try:
+            self._snapshot_directory.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            logger.warning("Failed to create snapshot directory '%s': %s", self._snapshot_directory, exc)
 
     def bind_snapshot_queue(self, data_queue: Any) -> None:
         self._data_queue = data_queue
 
     def _setup_toolbar(self) -> None:
         toolbar = QtWidgets.QToolBar("Controls")
+        toolbar.setMovable(False)
+        toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
+        toolbar.setStyleSheet(
+            f"QToolBar {{ background-color: {PLOT_THEME['surface_bg']}; border: 1px solid {PLOT_THEME['border']}; }}"
+            f"QToolButton {{ color: {PLOT_THEME['toolbar_text']}; padding: 6px 10px; }}"
+            f"QToolButton:hover {{ background-color: {PLOT_THEME['plot_bg']}; }}"
+        )
         self.addToolBar(toolbar)
 
         # Pause Action
@@ -192,36 +200,112 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._pause_action.setStatusTip("Pause live plotting to inspect data")
         toolbar.addAction(self._pause_action)
 
-        # Fit View Action
         fit_action = QtWidgets.QAction("Fit All", self)
-        fit_action.setStatusTip("Auto-scale all plots to fit current data")
+        fit_action.setStatusTip("Auto-center all plots in this window")
         fit_action.triggered.connect(self._on_fit_all)
         toolbar.addAction(fit_action)
 
+        self._save_snapshot_action = QtWidgets.QAction("Save Snapshot", self)
+        self._save_snapshot_action.setStatusTip("Save all visible plots as PNG files")
+        self._save_snapshot_action.triggered.connect(self._on_save_snapshot)
+        toolbar.addAction(self._save_snapshot_action)
+
+    @staticmethod
+    def _sanitize_filename_component(value: str) -> str:
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value).strip())
+        cleaned = cleaned.strip("._-")
+        return cleaned or "plot"
+
+    def _on_save_snapshot(self) -> None:
+        if self._snapshot_in_progress:
+            self.statusBar().showMessage("Snapshot rendering already in progress", 3000)
+            return
+
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        jobs: list[tuple[pg.PlotWidget, Path]] = []
+        for idx, plot_cfg in enumerate(self._plots_config, start=1):
+            widget = self._widgets.get(plot_cfg.id)
+            if widget is None:
+                continue
+            plot_title = plot_cfg.title or plot_cfg.id or f"plot_{idx}"
+            slug = self._sanitize_filename_component(plot_title)
+            filename = f"plot_snapshot_{timestamp}_{idx:02d}_{slug}.png"
+            jobs.append((widget, self._snapshot_directory / filename))
+
+        if not jobs:
+            self.statusBar().showMessage("No plots available for snapshot export", 4000)
+            return
+
+        self._snapshot_jobs = jobs
+        self._snapshot_saved_paths = []
+        self._snapshot_errors = []
+        self._snapshot_in_progress = True
+        self._save_snapshot_action.setEnabled(False)
+        self.statusBar().showMessage(f"Saving {len(jobs)} plot snapshot(s)...")
+        QtCore.QTimer.singleShot(0, self._process_next_snapshot_job)
+
+    def _process_next_snapshot_job(self) -> None:
+        if not self._snapshot_jobs:
+            self._snapshot_in_progress = False
+            self._save_snapshot_action.setEnabled(True)
+            saved = len(self._snapshot_saved_paths)
+            failed = len(self._snapshot_errors)
+            if failed == 0 and saved > 0:
+                self.statusBar().showMessage(
+                    f"Saved {saved} snapshot file(s) to {self._snapshot_directory}",
+                    6000,
+                )
+            elif saved > 0:
+                self.statusBar().showMessage(
+                    f"Saved {saved} snapshot(s), {failed} failed",
+                    6000,
+                )
+            else:
+                self.statusBar().showMessage("Snapshot export failed", 6000)
+            return
+
+        widget, path = self._snapshot_jobs.pop(0)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pixmap = widget.grab()
+            if pixmap.isNull() or not pixmap.save(str(path), "PNG"):
+                raise RuntimeError("QPixmap save failed")
+            self._snapshot_saved_paths.append(path)
+        except Exception as exc:
+            logger.warning("Failed to save snapshot '%s': %s", path, exc)
+            self._snapshot_errors.append((path, str(exc)))
+
+        QtCore.QTimer.singleShot(0, self._process_next_snapshot_job)
+
     def _on_fit_all(self) -> None:
         """Auto-range all plots once, including constant lines."""
-        for plot_id, widget in self._widgets.items():
-            # Enable auto-range to fit all data points
-            widget.enableAutoRange()
+        for plot_id in self._widgets.keys():
+            self._auto_center_plot(plot_id)
 
-            # Also ensure constant lines are in view
-            const_lines = self._constant_line_items.get(plot_id, [])
-            if const_lines and self._latest_payload:
-                # Get current Y range from auto-range
-                view_box = widget.getPlotItem().getViewBox()
-                [[x_min, x_max], [y_min, y_max]] = view_box.viewRange()
+    def _auto_center_plot(self, plot_id: str) -> None:
+        widget = self._widgets.get(plot_id)
+        if widget is None:
+            return
+        widget.enableAutoRange()
 
-                # Expand range to include all constant lines
-                for const_line_item in const_lines:
-                    const_y = const_line_item.value()
-                    y_min = min(y_min, const_y)
-                    y_max = max(y_max, const_y)
+        const_lines = self._constant_line_items.get(plot_id, [])
+        if not const_lines or not self._latest_payload:
+            return
 
-                # Add 5% padding
-                y_range = y_max - y_min
-                if y_range > 0:
-                    padding = y_range * 0.05
-                    widget.setYRange(y_min - padding, y_max + padding, padding=0)
+        view_box = widget.getPlotItem().getViewBox()
+        [[_x_min, _x_max], [y_min, y_max]] = view_box.viewRange()
+        for const_line_item in const_lines:
+            const_y = const_line_item.value()
+            y_min = min(y_min, const_y)
+            y_max = max(y_max, const_y)
+
+        y_range = y_max - y_min
+        if y_range > 0:
+            padding = y_range * 0.05
+            widget.setYRange(y_min - padding, y_max + padding, padding=0)
+        controller = self._plot_auto_center_controls.get(plot_id)
+        if controller is not None:
+            controller.update_button_visibility()
 
     def _on_legend_click(self, plot_id: str, evt: Any) -> None:
         """Handle legend item clicks to track curve visibility."""
@@ -262,7 +346,11 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._clear_crosshair(plot_id)
 
     def _on_mouse_click(self, plot_id: str, evt: tuple) -> None:
-        """Handle mouse click to clear crosshair."""
+        """Handle mouse click (clear crosshair on left, auto-center on right)."""
+        mouse_evt = evt[0] if isinstance(evt, tuple) and evt else evt
+        controller = self._plot_auto_center_controls.get(plot_id)
+        if controller is not None and controller.handle_mouse_event(mouse_evt):
+            return
         self._clear_crosshair(plot_id)
 
     def _clear_crosshair(self, plot_id: str) -> None:
@@ -503,11 +591,18 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                 # Add indicator if hovering
                 prefix = "Cursor @" if hover_x is not None else "Latest @"
-                label_lines.append(f"<span style='font-size: 8pt; color: #888;'>{prefix} {time_str}</span>")
+                label_lines.append(
+                    f"<span style='font-size: 8pt; color: {PLOT_THEME['muted_text']};'>{prefix} {time_str}</span>"
+                )
 
             full_text = "<br/>".join(label_lines)
-            # Use monospace font for stable width
-            value_label.setText(f"<span style='color: #f5f7fa; background-color: rgba(0,0,0,180); padding: 4px; font-family: Consolas, monospace;'>{full_text}</span>")
+            value_label.setText(
+                "<span style='color: {fg}; background-color: rgba(30, 30, 30, 215); "
+                "padding: 5px; border-radius: 4px; font-family: Consolas, monospace;'>{text}</span>".format(
+                    fg=PLOT_THEME["text"],
+                    text=full_text,
+                )
+            )
 
     def _setup_ui(self) -> None:
         central = QtWidgets.QWidget()
@@ -528,7 +623,13 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 axisItems={'bottom': time_axis}
             )
             widget.setMenuEnabled(False)
-            widget.showGrid(x=True, y=True, alpha=0.2)
+            style_plot_widget(
+                widget,
+                title=plot.title or f"Plot {idx + 1}",
+                x_label=plot.x_axis_label or "Time (s)",
+                y_label=plot.y_axis_label or "Value",
+                min_height=240,
+            )
 
             # PERFORMANCE CRITICAL: Disable auto-ranging (from old DAQ)
             # widget.enableAutoRange(False, False)
@@ -541,18 +642,13 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     plot.y_min if plot.y_min is not None else -1,
                     plot.y_max if plot.y_max is not None else 1,
                 )
-            axes_pen = pg.mkPen("#6c7a89")
-            widget.getAxis("left").setPen(axes_pen)
-            widget.getAxis("bottom").setPen(axes_pen)
-            widget.getPlotItem().setLabels(
-                left=plot.y_axis_label or "Value",
-                bottom=plot.x_axis_label or "Time"
-            )
 
             # Add Legend if multiple curves
             legend = None
             if len(plot.curves) > 1:
                 legend = widget.addLegend(offset=(10, 10))
+                legend.setBrush(pg.mkBrush(14, 23, 39, 220))
+                legend.setPen(pg.mkPen(PLOT_THEME["axis"], width=1))
 
             # Add constant lines BEFORE curves so they appear behind data
             self._constant_line_items[plot.id] = []
@@ -570,7 +666,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                         line_style = QtCore.Qt.SolidLine
 
                     # Use provided color or default to gray
-                    line_color = const_line.color or "#888888"
+                    line_color = const_line.color or PLOT_THEME["axis"]
                     pen = pg.mkPen(line_color, width=2, style=line_style)
 
                     # Create horizontal infinite line
@@ -595,20 +691,26 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 logger.info(f"No constant lines for plot {plot.id}")
 
             # Add value label using LabelItem which has fixed positioning
-            value_label = pg.LabelItem(
-                text="",
-                color="#f5f7fa",
-                size="10pt",
-                parent=widget.getPlotItem()
-            )
+            value_label = pg.LabelItem(text="", color=PLOT_THEME["text"], size="10pt", parent=widget.getPlotItem())
             # Position in top-right corner (justifyContent and anchors handled by LabelItem)
             value_label.anchor(itemPos=(1, 0), parentPos=(1, 0), offset=(-10, 10))
             self._value_labels[plot.id] = value_label
             self._time_axes[plot.id] = time_axis
             self._widgets[plot.id] = widget
+            self._plot_auto_center_controls[plot.id] = PlotAutoCenterController(
+                widget=widget,
+                auto_center_callback=lambda pid=plot.id: self._auto_center_plot(pid),
+                theme=PLOT_THEME,
+                parent=self,
+                hook_scene_right_click=False,
+            )
 
             # Add Crosshairs (InfiniteLine)
-            v_line = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen('#f5f7fa', width=1, style=QtCore.Qt.DashLine))
+            v_line = pg.InfiniteLine(
+                angle=90,
+                movable=False,
+                pen=pg.mkPen(PLOT_THEME["text"], width=1, style=QtCore.Qt.DashLine),
+            )
             v_line.setVisible(False)
             widget.addItem(v_line)
 
@@ -649,7 +751,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                 # PERFORMANCE CRITICAL: Optimize curve rendering (from old DAQ)
                 curve = widget.plot(
-                    pen=pg.mkPen(pg.mkColor(color), width=1.5),  # Thinner lines = faster
+                    pen=pg.mkPen(pg.mkColor(color), width=1.9),
                     name=curve_desc.label or curve_desc.signal_id,
                     # Key optimizations:
                     skipFiniteCheck=True,  # Skip NaN checks (we know data is clean)
@@ -665,7 +767,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 # Add marker for this curve (hidden by default)
                 marker = pg.ScatterPlotItem(
                     size=10,
-                    pen=pg.mkPen('#f5f7fa', width=1),
+                    pen=pg.mkPen(PLOT_THEME["text"], width=1),
                     brush=pg.mkBrush(color),
                     symbol='o',
                     pxMode=True
@@ -676,7 +778,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
                 # Add horizontal line for this curve (hidden by default)
                 # Use same color but dashed and slightly transparent
-                h_pen = pg.mkPen(pg.mkColor(color), width=1, style=QtCore.Qt.DashLine)
+                h_pen = pg.mkPen(pg.mkColor(color), width=1.2, style=QtCore.Qt.DashLine)
                 h_line = pg.InfiniteLine(angle=0, movable=False, pen=h_pen)
                 h_line.setVisible(False)
                 widget.addItem(h_line)
@@ -705,11 +807,19 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         payload = None
         ingested = False
         for item in queue_items:
-            if isinstance(item, dict) and item.get("_kind") == "sample_batch":
-                self._ingest_batch_payload(item)
-                ingested = True
-            else:
-                payload = item
+            if isinstance(item, dict):
+                kind = item.get("_kind")
+                if kind == "sample_batch":
+                    self._ingest_batch_payload(item)
+                    ingested = True
+                    continue
+                if kind == "sample_batch_bundle":
+                    for batch_payload in item.get("batches", []):
+                        if isinstance(batch_payload, dict):
+                            self._ingest_batch_payload(batch_payload)
+                            ingested = True
+                    continue
+            payload = item
 
         # If paused, we still drain the queue to prevent overflow, but we don't update the plots
         if self._pause_action.isChecked():
@@ -951,442 +1061,6 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             kind=str(payload.get("kind", "time_series")),
         )
         self._local_aggregator.ingest(batch)
-
-
-class DebugMonitorWindow(QtWidgets.QMainWindow):
-    """Secondary window showing runtime health/diagnostics for long runs."""
-
-    def __init__(
-        self,
-        stop_event: Any | None = None,
-        refresh_ms: int = 500,
-        title: str = "LabDAQ Debug Monitor",
-        thresholds: dict[str, Any] | None = None,
-    ) -> None:
-        super().__init__()
-        self.setWindowTitle(title)
-        self.resize(920, 760)
-        self.setStyleSheet("background-color: #0b0f16; color: #e6edf3;")
-        self._stop_event = stop_event
-        self._refresh_ms = max(100, int(refresh_ms))
-        self._metrics_queue: Any = None
-        self._latest_metrics: dict[str, Any] = {}
-        self._status_value = QtWidgets.QLabel("WAITING")
-        self._status_value.setStyleSheet("font-weight: 700; color: #ffd166;")
-        self._status_reason = QtWidgets.QLabel("Waiting for metrics...")
-        self._status_reason.setStyleSheet("font-size: 10px; color: #9aa0a6;")
-        self._metric_labels: dict[str, QtWidgets.QLabel] = {}
-        self._device_summary_label = QtWidgets.QLabel("Devices: --")
-        self._device_summary_label.setStyleSheet("font-family: Consolas, monospace; color: #9aa0a6;")
-        self._device_table: QtWidgets.QTableWidget | None = None
-        self._history_len = 600
-        self._history_t: deque[float] = deque(maxlen=self._history_len)
-        self._history_lag: deque[float] = deque(maxlen=self._history_len)
-        self._history_sample_age: deque[float] = deque(maxlen=self._history_len)
-        self._history_transport_idle: deque[float] = deque(maxlen=self._history_len)
-        self._history_queue: deque[float] = deque(maxlen=self._history_len)
-        self._history_drop_rate: deque[float] = deque(maxlen=self._history_len)
-        self._history_backend_cpu: deque[float] = deque(maxlen=self._history_len)
-        self._history_ui_cpu: deque[float] = deque(maxlen=self._history_len)
-        self._history_backend_mem: deque[float] = deque(maxlen=self._history_len)
-        self._history_ui_mem: deque[float] = deque(maxlen=self._history_len)
-        self._prev_updates_dropped = 0
-        self._prev_ts = 0.0
-        thresholds = thresholds or {}
-        self._thresholds = {
-            "lag_warn_s": float(thresholds.get("lag_warn_s", 1.0)),
-            "lag_critical_s": float(thresholds.get("lag_critical_s", 3.0)),
-            "queue_warn_percent": float(thresholds.get("queue_warn_percent", 80.0)),
-            "dropped_warn": int(thresholds.get("dropped_warn", 1)),
-            "stale_warn_s": float(thresholds.get("stale_warn_s", 3.0)),
-        }
-        if self._thresholds["lag_critical_s"] < self._thresholds["lag_warn_s"]:
-            self._thresholds["lag_critical_s"] = self._thresholds["lag_warn_s"]
-        self._ui_proc = None
-        if psutil is not None:
-            try:
-                self._ui_proc = psutil.Process()
-                self._ui_proc.cpu_percent(interval=None)
-            except Exception:
-                self._ui_proc = None
-        self._setup_ui()
-        self._timer = QtCore.QTimer()
-        self._timer.setInterval(self._refresh_ms)
-        self._timer.timeout.connect(self._on_tick)
-        self._timer.start()
-
-    def bind_metrics_queue(self, metrics_queue: Any) -> None:
-        self._metrics_queue = metrics_queue
-
-    def _setup_ui(self) -> None:
-        central = QtWidgets.QWidget()
-        layout = QtWidgets.QVBoxLayout()
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
-        layout.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
-
-        header = QtWidgets.QHBoxLayout()
-        title = QtWidgets.QLabel("System Health")
-        title.setStyleSheet("font-size: 14px; font-weight: 700;")
-        header.addWidget(title)
-        header.addStretch(1)
-        header.addWidget(QtWidgets.QLabel("Status:"))
-        header.addWidget(self._status_value)
-        layout.addLayout(header)
-        layout.addWidget(self._status_reason)
-
-        grid = QtWidgets.QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        grid.setAlignment(QtCore.Qt.AlignTop | QtCore.Qt.AlignLeft)
-        grid.setColumnStretch(0, 0)
-        grid.setColumnStretch(1, 0)
-        grid.setColumnMinimumWidth(0, 180)
-        grid.setColumnMinimumWidth(1, 140)
-        rows = [
-            ("Uptime", "uptime"),
-            ("Lag (s)", "lag_s"),
-            ("Sample Age (s)", "sample_age_s"),
-            ("Transport Idle (s)", "transport_idle_s"),
-            ("Queue", "queue"),
-            ("Dropped", "dropped"),
-            ("Update Rate (Hz)", "update_rate"),
-            ("Inc/Full", "ratio"),
-            ("IPC (KB/s)", "ipc_kb_s"),
-            ("Backend CPU (%)", "backend_cpu"),
-            ("Backend Mem (MB)", "backend_mem"),
-            ("UI CPU (%)", "ui_cpu"),
-            ("UI Mem (MB)", "ui_mem"),
-        ]
-        for idx, (label, key) in enumerate(rows):
-            lbl = QtWidgets.QLabel(f"{label}:")
-            lbl.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-            val = QtWidgets.QLabel("--")
-            val.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-            val.setStyleSheet("font-family: Consolas, monospace; min-width: 120px;")
-            self._metric_labels[key] = val
-            grid.addWidget(lbl, idx, 0)
-            grid.addWidget(val, idx, 1)
-        layout.addLayout(grid)
-        layout.addWidget(self._device_summary_label)
-
-        devices_group = QtWidgets.QGroupBox("Device Heartbeats")
-        devices_layout = QtWidgets.QVBoxLayout(devices_group)
-        self._device_table = QtWidgets.QTableWidget(0, 6)
-        self._device_table.setHorizontalHeaderLabels(
-            ["Device", "State", "Last OK (s)", "Errors", "Restart #", "Last Error"]
-        )
-        self._device_table.horizontalHeader().setStretchLastSection(True)
-        self._device_table.verticalHeader().setVisible(False)
-        self._device_table.setAlternatingRowColors(True)
-        self._device_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
-        self._device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        self._device_table.setMinimumHeight(180)
-        devices_layout.addWidget(self._device_table)
-        layout.addWidget(devices_group)
-
-        plots_group = QtWidgets.QGroupBox("Live Metrics")
-        plots_layout = QtWidgets.QVBoxLayout(plots_group)
-        plots_layout.setContentsMargins(8, 8, 8, 8)
-        plots_layout.setSpacing(6)
-
-        plots_grid = QtWidgets.QGridLayout()
-        plots_grid.setHorizontalSpacing(8)
-        plots_grid.setVerticalSpacing(8)
-
-        self._plot_lag = pg.PlotWidget(title="Lag (s)")
-        self._plot_lag.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_lag.setLabel("bottom", "Time (s)")
-        self._curve_lag = self._plot_lag.plot(pen=pg.mkPen("#ffdd57", width=1.8))
-
-        self._plot_sample_age = pg.PlotWidget(title="Sample Age (s)")
-        self._plot_sample_age.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_sample_age.setLabel("bottom", "Time (s)")
-        self._curve_sample_age = self._plot_sample_age.plot(pen=pg.mkPen("#ffd166", width=1.8))
-
-        self._plot_transport_idle = pg.PlotWidget(title="Transport Idle (s)")
-        self._plot_transport_idle.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_transport_idle.setLabel("bottom", "Time (s)")
-        self._curve_transport_idle = self._plot_transport_idle.plot(pen=pg.mkPen("#f9844a", width=1.8))
-
-        self._plot_queue = pg.PlotWidget(title="Queue Utilization (%)")
-        self._plot_queue.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_queue.setLabel("bottom", "Time (s)")
-        self._curve_queue = self._plot_queue.plot(pen=pg.mkPen("#209cee", width=1.8))
-
-        self._plot_drop = pg.PlotWidget(title="Dropped Updates Rate (/s)")
-        self._plot_drop.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_drop.setLabel("bottom", "Time (s)")
-        self._curve_drop_rate = self._plot_drop.plot(pen=pg.mkPen("#ff3860", width=1.8))
-
-        self._plot_backend_cpu = pg.PlotWidget(title="Backend CPU (%)")
-        self._plot_backend_cpu.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_backend_cpu.setLabel("bottom", "Time (s)")
-        self._curve_backend_cpu = self._plot_backend_cpu.plot(pen=pg.mkPen("#48c774", width=1.8))
-
-        self._plot_ui_cpu = pg.PlotWidget(title="UI CPU (%)")
-        self._plot_ui_cpu.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_ui_cpu.setLabel("bottom", "Time (s)")
-        self._curve_ui_cpu = self._plot_ui_cpu.plot(pen=pg.mkPen("#b86bff", width=1.8))
-
-        self._plot_backend_mem = pg.PlotWidget(title="Backend Memory (MB)")
-        self._plot_backend_mem.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_backend_mem.setLabel("bottom", "Time (s)")
-        self._curve_backend_mem = self._plot_backend_mem.plot(pen=pg.mkPen("#ff9f1c", width=1.8))
-
-        self._plot_ui_mem = pg.PlotWidget(title="UI Memory (MB)")
-        self._plot_ui_mem.showGrid(x=True, y=True, alpha=0.2)
-        self._plot_ui_mem.setLabel("bottom", "Time (s)")
-        self._curve_ui_mem = self._plot_ui_mem.plot(pen=pg.mkPen("#00d1b2", width=1.8))
-
-        plots_grid.addWidget(self._plot_lag, 0, 0)
-        plots_grid.addWidget(self._plot_sample_age, 0, 1)
-        plots_grid.addWidget(self._plot_transport_idle, 1, 0)
-        plots_grid.addWidget(self._plot_queue, 1, 1)
-        plots_grid.addWidget(self._plot_drop, 2, 0)
-        plots_grid.addWidget(self._plot_backend_cpu, 2, 1)
-        plots_grid.addWidget(self._plot_ui_cpu, 3, 0)
-        plots_grid.addWidget(self._plot_backend_mem, 3, 1)
-        plots_grid.addWidget(self._plot_ui_mem, 4, 0, 1, 2)
-        plots_layout.addLayout(plots_grid)
-
-        layout.addWidget(plots_group)
-
-        central.setLayout(layout)
-        self.setCentralWidget(central)
-
-    def _on_tick(self) -> None:
-        if self._stop_event and self._stop_event.is_set():
-            QtWidgets.QApplication.instance().quit()
-            return
-
-        try:
-            payload = self._drain_metrics_queue()
-            if payload is not None:
-                self._latest_metrics = payload
-            if not self._latest_metrics:
-                return
-            self._update_labels(self._latest_metrics)
-        except Exception as exc:
-            logger.exception("Debug monitor tick failed: %s", exc)
-
-    def _drain_metrics_queue(self) -> dict[str, Any] | None:
-        if not self._metrics_queue:
-            return None
-        latest = None
-        while True:
-            try:
-                latest = self._metrics_queue.get_nowait()
-            except queue.Empty:
-                break
-            except Exception:
-                break
-        return latest
-
-    def _set_metric_severity(self, key: str, severity: str) -> None:
-        label = self._metric_labels.get(key)
-        if not label:
-            return
-        if severity == "critical":
-            label.setStyleSheet("font-family: Consolas, monospace; color: #ef476f; font-weight: 700;")
-        elif severity == "warn":
-            label.setStyleSheet("font-family: Consolas, monospace; color: #ffd166; font-weight: 700;")
-        else:
-            label.setStyleSheet("font-family: Consolas, monospace; color: #f5f7fa;")
-
-    def _update_labels(self, metrics: dict[str, Any]) -> None:
-        now = time.time()
-        last_ts = float(metrics.get("timestamp", now))
-        age = max(0.0, now - last_ts)
-
-        sent = int(metrics.get("updates_sent", 0))
-        dropped = int(metrics.get("updates_dropped", 0))
-        inc = int(metrics.get("incremental_updates", 0))
-        full = int(metrics.get("full_updates", 0))
-        lag = float(metrics.get("lag_s", 0.0))
-        sample_age = float(metrics.get("sample_age_s", lag))
-        transport_idle = float(metrics.get("transport_idle_s", 0.0))
-        queue_size = int(metrics.get("queue_size", 0))
-        queue_max = max(1, int(metrics.get("queue_max", 1)))
-        queue_percent = (queue_size / queue_max) * 100.0 if queue_max > 0 else 0.0
-        bytes_sent = int(metrics.get("bytes_sent", 0))
-        uptime = float(metrics.get("uptime_s", 0.0))
-
-        update_rate = sent / max(1.0, uptime)
-        ipc_kb_s = (bytes_sent / 1024.0) / max(1.0, uptime)
-        ratio = f"{inc}:{full}" if full > 0 else f"{inc}:0"
-
-        backend_cpu = metrics.get("backend_cpu_percent")
-        backend_mem = metrics.get("backend_memory_mb")
-        ui_cpu = None
-        ui_mem = None
-        if self._ui_proc is not None:
-            try:
-                ui_cpu = float(self._ui_proc.cpu_percent(interval=None))
-                ui_mem = float(self._ui_proc.memory_info().rss / (1024 * 1024))
-            except Exception:
-                ui_cpu = None
-                ui_mem = None
-
-        delta_t = max(1e-6, now - self._prev_ts) if self._prev_ts > 0 else 1.0
-        dropped_delta = max(0, dropped - self._prev_updates_dropped)
-        drop_rate = dropped_delta / delta_t
-        self._prev_updates_dropped = dropped
-        self._prev_ts = now
-
-        self._metric_labels["uptime"].setText(f"{uptime:.1f}")
-        self._metric_labels["lag_s"].setText(f"{lag:.3f}")
-        self._metric_labels["sample_age_s"].setText(f"{sample_age:.3f}")
-        self._metric_labels["transport_idle_s"].setText(f"{transport_idle:.3f}")
-        self._metric_labels["queue"].setText(f"{queue_size}/{queue_max}")
-        self._metric_labels["dropped"].setText(str(dropped))
-        self._metric_labels["update_rate"].setText(f"{update_rate:.2f}")
-        self._metric_labels["ratio"].setText(ratio)
-        self._metric_labels["ipc_kb_s"].setText(f"{ipc_kb_s:.2f}")
-        self._metric_labels["backend_cpu"].setText("--" if backend_cpu is None else f"{float(backend_cpu):.1f}")
-        self._metric_labels["backend_mem"].setText("--" if backend_mem is None else f"{float(backend_mem):.1f}")
-        self._metric_labels["ui_cpu"].setText("--" if ui_cpu is None else f"{ui_cpu:.1f}")
-        self._metric_labels["ui_mem"].setText("--" if ui_mem is None else f"{ui_mem:.1f}")
-
-        t_rel = uptime
-        self._history_t.append(t_rel)
-        self._history_lag.append(lag)
-        self._history_sample_age.append(sample_age)
-        self._history_transport_idle.append(transport_idle)
-        self._history_queue.append(queue_percent)
-        self._history_drop_rate.append(drop_rate)
-        self._history_backend_cpu.append(float(backend_cpu) if backend_cpu is not None else 0.0)
-        self._history_ui_cpu.append(float(ui_cpu) if ui_cpu is not None else 0.0)
-        self._history_backend_mem.append(float(backend_mem) if backend_mem is not None else 0.0)
-        self._history_ui_mem.append(float(ui_mem) if ui_mem is not None else 0.0)
-        self._update_plots()
-        self._update_device_panel(metrics)
-
-        warn_reasons: list[str] = []
-        crit_reasons: list[str] = []
-
-        stale_warn_s = self._thresholds["stale_warn_s"]
-        lag_warn_s = self._thresholds["lag_warn_s"]
-        lag_critical_s = self._thresholds["lag_critical_s"]
-        queue_warn_percent = self._thresholds["queue_warn_percent"]
-        dropped_warn = self._thresholds["dropped_warn"]
-
-        if age >= stale_warn_s:
-            crit_reasons.append(f"metrics stale ({age:.1f}s)")
-        if sample_age >= lag_critical_s:
-            crit_reasons.append(f"sample age {sample_age:.2f}s")
-        elif sample_age >= lag_warn_s:
-            warn_reasons.append(f"sample age {sample_age:.2f}s")
-        if transport_idle >= lag_critical_s:
-            crit_reasons.append(f"transport idle {transport_idle:.2f}s")
-        elif transport_idle >= lag_warn_s:
-            warn_reasons.append(f"transport idle {transport_idle:.2f}s")
-        if queue_percent >= 100.0:
-            crit_reasons.append(f"queue full ({queue_size}/{queue_max})")
-        elif queue_percent >= queue_warn_percent:
-            warn_reasons.append(f"queue {queue_percent:.0f}%")
-        if dropped >= max(0, dropped_warn):
-            # dropped_warn=0 means any run starts in warn immediately; keep it useful by requiring >0 in that case.
-            if dropped_warn == 0 and dropped > 0:
-                warn_reasons.append(f"dropped {dropped}")
-            elif dropped_warn > 0 and dropped >= dropped_warn:
-                warn_reasons.append(f"dropped {dropped}")
-
-        lag_severity = "critical" if sample_age >= lag_critical_s else ("warn" if sample_age >= lag_warn_s else "ok")
-        idle_severity = "critical" if transport_idle >= lag_critical_s else ("warn" if transport_idle >= lag_warn_s else "ok")
-        self._set_metric_severity("lag_s", lag_severity)
-        self._set_metric_severity("sample_age_s", lag_severity)
-        self._set_metric_severity("transport_idle_s", idle_severity)
-        self._set_metric_severity("queue", "critical" if queue_percent >= 100.0 else ("warn" if queue_percent >= queue_warn_percent else "ok"))
-        if dropped_warn == 0:
-            dropped_sev = "warn" if dropped > 0 else "ok"
-        else:
-            dropped_sev = "warn" if dropped >= dropped_warn else "ok"
-        self._set_metric_severity("dropped", dropped_sev)
-
-        if crit_reasons:
-            self._status_value.setText("CRITICAL")
-            self._status_value.setStyleSheet("font-weight: 700; color: #ef476f;")
-            self._status_reason.setText("; ".join(crit_reasons[:3]))
-            self._status_reason.setStyleSheet("font-size: 10px; color: #ef476f;")
-        elif warn_reasons:
-            self._status_value.setText("WARN")
-            self._status_value.setStyleSheet("font-weight: 700; color: #ffd166;")
-            self._status_reason.setText("; ".join(warn_reasons[:3]))
-            self._status_reason.setStyleSheet("font-size: 10px; color: #ffd166;")
-        else:
-            self._status_value.setText("OK")
-            self._status_value.setStyleSheet("font-weight: 700; color: #06d6a0;")
-            self._status_reason.setText("Within configured thresholds")
-            self._status_reason.setStyleSheet("font-size: 10px; color: #9aa0a6;")
-
-    def _update_device_panel(self, metrics: dict[str, Any]) -> None:
-        if self._device_table is None:
-            return
-        summary = metrics.get("device_health_summary")
-        if not isinstance(summary, dict):
-            summary = {}
-        total = int(summary.get("devices_total", metrics.get("devices_total", 0)) or 0)
-        healthy = int(summary.get("devices_healthy", metrics.get("devices_healthy", 0)) or 0)
-        degraded = int(summary.get("devices_degraded", metrics.get("devices_degraded", 0)) or 0)
-        restarting = int(summary.get("devices_restarting", metrics.get("devices_restarting", 0)) or 0)
-        unavailable = int(summary.get("devices_unavailable", metrics.get("devices_unavailable", 0)) or 0)
-        self._device_summary_label.setText(
-            f"Devices H/D/R/U: {healthy}/{degraded}/{restarting}/{unavailable} (total={total})"
-        )
-
-        rows = metrics.get("device_health_rows")
-        if not isinstance(rows, list):
-            rows = []
-        self._device_table.setRowCount(len(rows))
-
-        for idx, row in enumerate(rows):
-            if not isinstance(row, dict):
-                continue
-            device_id = str(row.get("device_id", "-"))
-            state = str(row.get("state", "unknown"))
-            last_ok = row.get("last_success_age_s")
-            errors = row.get("consecutive_errors")
-            restart_attempt = row.get("restart_attempt")
-            error_kind = str(row.get("last_error_kind") or "")
-            error_msg = str(row.get("last_error_message") or "")
-            last_error = error_kind if not error_msg else f"{error_kind}: {error_msg}"
-
-            values = [
-                device_id,
-                state,
-                "--" if last_ok is None else f"{float(last_ok):.1f}",
-                str(errors if errors is not None else 0),
-                str(restart_attempt if restart_attempt is not None else 0),
-                _truncate_text(last_error, 160),
-            ]
-            for col, value in enumerate(values):
-                item = QtWidgets.QTableWidgetItem(value)
-                if col == 1:
-                    lowered = state.lower()
-                    if lowered == "healthy":
-                        item.setForeground(QtGui.QColor("#06d6a0"))
-                    elif lowered in {"degraded", "restarting"}:
-                        item.setForeground(QtGui.QColor("#ffd166"))
-                    elif lowered == "unavailable":
-                        item.setForeground(QtGui.QColor("#ef476f"))
-                self._device_table.setItem(idx, col, item)
-
-        self._device_table.resizeColumnsToContents()
-
-    def _update_plots(self) -> None:
-        if not self._history_t:
-            return
-        x = np.asarray(self._history_t, dtype=float)
-        self._curve_lag.setData(x, np.asarray(self._history_lag, dtype=float))
-        self._curve_sample_age.setData(x, np.asarray(self._history_sample_age, dtype=float))
-        self._curve_transport_idle.setData(x, np.asarray(self._history_transport_idle, dtype=float))
-        self._curve_queue.setData(x, np.asarray(self._history_queue, dtype=float))
-        self._curve_drop_rate.setData(x, np.asarray(self._history_drop_rate, dtype=float))
-        self._curve_backend_cpu.setData(x, np.asarray(self._history_backend_cpu, dtype=float))
-        self._curve_ui_cpu.setData(x, np.asarray(self._history_ui_cpu, dtype=float))
-        self._curve_backend_mem.setData(x, np.asarray(self._history_backend_mem, dtype=float))
-        self._curve_ui_mem.setData(x, np.asarray(self._history_ui_mem, dtype=float))
 
 
 class UiApp(QtWidgets.QApplication):

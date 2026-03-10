@@ -15,6 +15,7 @@ import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
 from src.core.acquisition.scanner import DeviceScanner
 from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
+from src.core.output_paths import extract_csv_output_directory, resolve_run_configs_dir
 from src.core.services.protocol import (
     SupervisorClientError,
     build_labdaq_command,
@@ -33,7 +34,7 @@ from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.8.14-beta"
+VERSION = "v0.9.0-beta"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
@@ -645,7 +646,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._active_run_context = None
 
     def _write_run_snapshot(self, config_dict: dict) -> Path:
-        run_dir = Path("data") / "run_configs"
+        run_dir = resolve_run_configs_dir(extract_csv_output_directory(config_dict))
         run_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         path = run_dir / f"run_snapshot_{stamp}.yaml"

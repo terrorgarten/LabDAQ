@@ -20,70 +20,9 @@ from src.drivers.schema import (
     DeviceSignalConfigDefinition,
     DriverParameter,
 )
+from src.ui.common_controls import FormattedDoubleSpinBox, FormattedSpinBox
 
 logger = logging.getLogger(__name__)
-
-
-def format_number_with_spaces(value: Any) -> str:
-    """Format a number with space separation for thousands."""
-    if isinstance(value, str):
-        if not value.replace(".", "").replace("-", "").isdigit():
-            return value
-        try:
-            value = float(value)
-        except ValueError:
-            return value
-
-    if isinstance(value, (int, float)):
-        s = f"{value:.10f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
-        if "." in s:
-            parts = s.split(".")
-            int_part = parts[0]
-            dec_part = parts[1]
-            int_fmt = f"{int(int_part):,}".replace(",", " ")
-            dec_fmt = ""
-            for i in range(0, len(dec_part), 3):
-                chunk = dec_part[i:i+3]
-                dec_fmt += chunk + " "
-            dec_fmt = dec_fmt.strip()
-            return f"{int_fmt}.{dec_fmt}"
-        else:
-            return f"{int(value):,}".replace(",", " ")
-    return str(value)
-
-
-class FormattedDoubleSpinBox(QtWidgets.QDoubleSpinBox):
-    """DoubleSpinBox with space-separated thousands."""
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setGroupSeparatorShown(True)
-
-    def textFromValue(self, value):
-        return format_number_with_spaces(value)
-
-    def valueFromText(self, text):
-        clean = text.replace(" ", "").replace(",", "")
-        try:
-            return float(clean)
-        except ValueError:
-            return 0.0
-
-
-class FormattedSpinBox(QtWidgets.QSpinBox):
-    """SpinBox with space-separated thousands."""
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setGroupSeparatorShown(True)
-
-    def textFromValue(self, value):
-        return format_number_with_spaces(value)
-
-    def valueFromText(self, text):
-        clean = text.replace(" ", "").replace(",", "")
-        try:
-            return int(clean)
-        except ValueError:
-            return 0
 
 
 class DynamicFormWidget(QtWidgets.QWidget):
