@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from typing import Any, Dict, List, Set, Tuple
 
@@ -101,6 +102,7 @@ class Daq6510Driver(BaseReadDevice):
         self._read_cursor = 0
         self._is_scanning = False
         self._num_channels = 0
+        self._io_lock = threading.RLock()
 
     @classmethod
     def detect(cls, session: InstrumentSession) -> bool:
@@ -311,37 +313,40 @@ class Daq6510Driver(BaseReadDevice):
             self._validate_scan_timing(global_rate, max_nplc, self._num_channels)
 
     def start_acquisition(self) -> None:
-        if not self._channel_configs:
-            raise RuntimeError("No channels configured")
+        with self._io_lock:
+            if not self._channel_configs:
+                raise RuntimeError("No channels configured")
 
-        self._reset_instrument()
-        self._read_cursor = 0
-        self._buffer_capacity = 0
-        self._is_scanning = False
+            self._reset_instrument()
+            self._read_cursor = 0
+            self._buffer_capacity = 0
+            self._is_scanning = False
 
-        if self._mode == ReadMode.BUFFERED:
-            self._setup_trigger_model_scan()
-        else:
-            self._setup_single_mode()
+            if self._mode == ReadMode.BUFFERED:
+                self._setup_trigger_model_scan()
+            else:
+                self._setup_single_mode()
 
     def read(self) -> Dict[str, SampleChunk]:
-        if self._mode == ReadMode.BUFFERED:
-            return self._read_buffered_scan()
+        with self._io_lock:
+            if self._mode == ReadMode.BUFFERED:
+                return self._read_buffered_scan()
 
-        # Software Polling Logic for Single Mode
-        return self._read_single_polled()
+            # Software Polling Logic for Single Mode
+            return self._read_single_polled()
 
     def stop_acquisition(self) -> None:
-        try:
-            self._write(":ABOR")
-            self._write(f":TRAC:CLE '{self._buffer_name}'")
-            self._write(":ROUT:OPEN:ALL")
-        except Exception as e:
-            logger.warning("%s Error stopping acquisition: %s", self._log_prefix, e)
-            return
+        with self._io_lock:
+            try:
+                self._write(":ABOR")
+                self._write(f":TRAC:CLE '{self._buffer_name}'")
+                self._write(":ROUT:OPEN:ALL")
+            except Exception as e:
+                logger.warning("%s Error stopping acquisition: %s", self._log_prefix, e)
+                return
 
-        self._read_cursor = 0
-        self._is_scanning = False
+            self._read_cursor = 0
+            self._is_scanning = False
 
     def shutdown(self) -> None:
         try:
@@ -527,31 +532,29 @@ class Daq6510Driver(BaseReadDevice):
     def _read_single_polled(self) -> Dict[str, SampleChunk]:
         results = {}
         t0 = time.time()
-        for ch_id in self._scan_channels:
-            try:
-                self._write(f":ROUT:CLOS (@{ch_id})")
-                val_str = self._query(":READ?")
-                val = float(val_str.split(",")[0])
-                results[ch_id] = SampleChunk(
-                    signal_id="",
-                    t0=t0,
-                    dt=None,
-                    values=np.array([val], dtype=float),
-                    mode=ReadMode.SINGLE,
-                    meta={"mode": "single_polled"},
-                    rtt_ms=self._latest_rtt_ms(),
-                )
-            except Exception as e:
-                logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
+        try:
+            for ch_id in self._scan_channels:
                 try:
-                    self._write(f":ROUT:OPEN (@{ch_id})")
-                except SessionError as exc:
-                    logger.debug(
-                        "%s Failed to open channel %s after read error: %s",
-                        self._log_prefix,
-                        ch_id,
-                        exc,
+                    # Keep the scan card in a single closed-route state while polling.
+                    self._write(f":ROUT:CLOS:EXCL (@{ch_id})")
+                    val_str = self._query(":READ?")
+                    val = float(val_str.split(",")[0])
+                    results[ch_id] = SampleChunk(
+                        signal_id="",
+                        t0=t0,
+                        dt=None,
+                        values=np.array([val], dtype=float),
+                        mode=ReadMode.SINGLE,
+                        meta={"mode": "single_polled"},
+                        rtt_ms=self._latest_rtt_ms(),
                     )
+                except Exception as e:
+                    logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
+        finally:
+            try:
+                self._write(":ROUT:OPEN:ALL")
+            except SessionError as exc:
+                logger.debug("%s Failed to reopen channels after poll loop: %s", self._log_prefix, exc)
         return results
 
     # =========================================================================
@@ -769,41 +772,52 @@ class Daq6510Driver(BaseReadDevice):
     # =========================================================================
 
     def _write(self, cmd: str) -> None:
-        logger.info(f"CMD: {cmd}")
-        try:
-            self.session.write(cmd)
-        except Exception as e:
-            logger.error("%s Write failed for '%s': %s", self._log_prefix, cmd, e)
-            raise
-        self._check_error(cmd)
+        with self._io_lock:
+            logger.info(f"CMD: {cmd}")
+            try:
+                self.session.write(cmd)
+            except Exception as e:
+                logger.error("%s Write failed for '%s': %s", self._log_prefix, cmd, e)
+                self._log_error_queue(f"write '{cmd}'")
+                raise
 
     def _query(self, cmd: str) -> str:
-        logger.info(f"QRY: {cmd}")
-        try:
-            resp = self.session.query(cmd)
-            log_resp = resp.strip()
-            if len(log_resp) > 100:
-                log_resp = log_resp[:100] + "..."
-            logger.info(f"RSP: {log_resp}")
-        except Exception as e:
-            logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
-            self._check_error(cmd)
-            raise
+        with self._io_lock:
+            logger.info(f"QRY: {cmd}")
+            try:
+                resp = self.session.query(cmd)
+                log_resp = resp.strip()
+                if len(log_resp) > 100:
+                    log_resp = log_resp[:100] + "..."
+                logger.info(f"RSP: {log_resp}")
+            except Exception as e:
+                logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
+                self._log_error_queue(f"query '{cmd}'")
+                raise
 
-        self._check_error(cmd)
-        return resp
+            return resp
 
-    def _check_error(self, context: str) -> None:
-        """Check and log instrument errors"""
+    def _log_error_queue(self, context: str, max_entries: int = 5) -> None:
+        """Best-effort diagnostic read of the error queue after failures."""
+        errors: list[str] = []
         try:
-            err_resp = self.session.query("SYST:ERR?")
-            if "No error" not in err_resp and "+0" not in err_resp:
-                logger.error(f"!!! SCPI ERROR after '{context}': {err_resp.strip()}")
-                self.session.write("*CLS")
-                if "TRIG" in context or "ROUT" in context:
-                    self._is_scanning = False
+            for _ in range(max_entries):
+                err_resp = self.session.query("SYST:ERR?")
+                msg = err_resp.strip()
+                if "No error" in msg or "+0" in msg:
+                    break
+                errors.append(msg)
         except Exception as e:
-            logger.debug("%s Failed to check errors: %s", self._log_prefix, e)
+            logger.debug("%s Failed to inspect error queue after %s: %s", self._log_prefix, context, e)
+            return
+
+        if errors:
+            logger.error(
+                "%s Instrument error queue after %s: %s",
+                self._log_prefix,
+                context,
+                " | ".join(errors),
+            )
 
     # =========================================================================
     # MATH HELPERS
