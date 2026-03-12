@@ -4,7 +4,6 @@ import pytest
 
 from src.drivers.daq6510 import Daq6510Driver
 from src.drivers.session.base import InstrumentSession
-from src.drivers.session.exceptions import SessionTimeoutError
 
 
 class RecordingSession(InstrumentSession):
@@ -77,10 +76,9 @@ def test_single_polled_uses_exclusive_route_and_reopens_all_channels() -> None:
     assert session.queries == [":READ?", ":READ?"]
 
 
-def test_single_polled_logs_error_queue_only_after_read_failure() -> None:
+def test_single_polled_does_not_probe_error_queue_after_read_failure() -> None:
     session = RecordingSession()
-    session.queue_query_response(":READ?", SessionTimeoutError("boom"))
-    session.queue_query_response("SYST:ERR?", "-230,Data corrupt or stale", "+0,No error")
+    session.queue_query_response(":READ?", RuntimeError("boom"))
     driver = Daq6510Driver("dev1", session)
     driver._scan_channels = ["101"]
 
@@ -91,8 +89,4 @@ def test_single_polled_logs_error_queue_only_after_read_failure() -> None:
         ":ROUT:CLOS:EXCL (@101)",
         ":ROUT:OPEN:ALL",
     ]
-    assert session.queries == [
-        ":READ?",
-        "SYST:ERR?",
-        "SYST:ERR?",
-    ]
+    assert session.queries == [":READ?"]

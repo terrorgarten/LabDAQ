@@ -313,40 +313,37 @@ class Daq6510Driver(BaseReadDevice):
             self._validate_scan_timing(global_rate, max_nplc, self._num_channels)
 
     def start_acquisition(self) -> None:
-        with self._io_lock:
-            if not self._channel_configs:
-                raise RuntimeError("No channels configured")
+        if not self._channel_configs:
+            raise RuntimeError("No channels configured")
 
-            self._reset_instrument()
-            self._read_cursor = 0
-            self._buffer_capacity = 0
-            self._is_scanning = False
+        self._reset_instrument()
+        self._read_cursor = 0
+        self._buffer_capacity = 0
+        self._is_scanning = False
 
-            if self._mode == ReadMode.BUFFERED:
-                self._setup_trigger_model_scan()
-            else:
-                self._setup_single_mode()
+        if self._mode == ReadMode.BUFFERED:
+            self._setup_trigger_model_scan()
+        else:
+            self._setup_single_mode()
 
     def read(self) -> Dict[str, SampleChunk]:
-        with self._io_lock:
-            if self._mode == ReadMode.BUFFERED:
-                return self._read_buffered_scan()
+        if self._mode == ReadMode.BUFFERED:
+            return self._read_buffered_scan()
 
-            # Software Polling Logic for Single Mode
-            return self._read_single_polled()
+        # Software Polling Logic for Single Mode
+        return self._read_single_polled()
 
     def stop_acquisition(self) -> None:
-        with self._io_lock:
-            try:
-                self._write(":ABOR")
-                self._write(f":TRAC:CLE '{self._buffer_name}'")
-                self._write(":ROUT:OPEN:ALL")
-            except Exception as e:
-                logger.warning("%s Error stopping acquisition: %s", self._log_prefix, e)
-                return
+        try:
+            self._write(":ABOR")
+            self._write(f":TRAC:CLE '{self._buffer_name}'")
+            self._write(":ROUT:OPEN:ALL")
+        except Exception as e:
+            logger.warning("%s Error stopping acquisition: %s", self._log_prefix, e)
+            return
 
-            self._read_cursor = 0
-            self._is_scanning = False
+        self._read_cursor = 0
+        self._is_scanning = False
 
     def shutdown(self) -> None:
         try:
@@ -778,7 +775,6 @@ class Daq6510Driver(BaseReadDevice):
                 self.session.write(cmd)
             except Exception as e:
                 logger.error("%s Write failed for '%s': %s", self._log_prefix, cmd, e)
-                self._log_error_queue(f"write '{cmd}'")
                 raise
 
     def _query(self, cmd: str) -> str:
@@ -792,32 +788,9 @@ class Daq6510Driver(BaseReadDevice):
                 logger.info(f"RSP: {log_resp}")
             except Exception as e:
                 logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
-                self._log_error_queue(f"query '{cmd}'")
                 raise
 
             return resp
-
-    def _log_error_queue(self, context: str, max_entries: int = 5) -> None:
-        """Best-effort diagnostic read of the error queue after failures."""
-        errors: list[str] = []
-        try:
-            for _ in range(max_entries):
-                err_resp = self.session.query("SYST:ERR?")
-                msg = err_resp.strip()
-                if "No error" in msg or "+0" in msg:
-                    break
-                errors.append(msg)
-        except Exception as e:
-            logger.debug("%s Failed to inspect error queue after %s: %s", self._log_prefix, context, e)
-            return
-
-        if errors:
-            logger.error(
-                "%s Instrument error queue after %s: %s",
-                self._log_prefix,
-                context,
-                " | ".join(errors),
-            )
 
     # =========================================================================
     # MATH HELPERS
