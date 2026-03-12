@@ -143,6 +143,10 @@ def test_plugin_worker_process_all_aligns_when_inputs_arrive_in_order() -> None:
     assert len(outputs) == 2
     vals = [float(o.values[0]) for o in outputs]
     assert vals == [11.0, 22.0]
+    assert outputs[0].data_source.kind == "plugin_output"
+    assert outputs[0].data_source.component_id == "_SumPlugin"
+    assert outputs[0].data_source.output_id == "out"
+    assert outputs[0].data_source.upstream_signal_ids == ("a", "b")
 
 
 def test_plugin_worker_process_all_preserves_misaligned_head_without_dropping() -> None:

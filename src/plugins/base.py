@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from src.core.models import SampleChunk
+from src.core.models import DataSource, SampleChunk
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,11 @@ class BaseSignalPlugin(ABC):
             mode=source_chunk.mode,
             meta=meta,
             rtt_ms=source_chunk.rtt_ms,
+            data_source=DataSource.plugin_output(
+                plugin_id=self.config.get("id", self.__class__.__name__),
+                output_id=output_id,
+                upstream_signal_ids=(source_chunk.signal_id,),
+            ),
         )
 
     @classmethod

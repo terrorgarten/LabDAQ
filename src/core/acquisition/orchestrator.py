@@ -17,6 +17,7 @@ from src.core.health.device_health import DeviceHealthRegistry
 from src.core.models import ReadMode, ReadSettings
 from src.core.sinks.base import BaseSink
 from src.core.sinks.csv_sink import CsvSink
+from src.core.sinks.zmq_publisher_sink import ZmqPublisherSink
 from src.drivers.session.factory import device_uses_visa
 
 # UI sink is optional to keep headless installs lean
@@ -173,6 +174,18 @@ class AcquisitionOrchestrator:
                         fsync_interval_s=cfg.fsync_interval_s,
                         topic_prefix=cfg.topic_prefix,
                         auto_timestamp=cfg.auto_timestamp,
+                    )
+                )
+            stream_cfg = self.config.stream
+            if stream_cfg.enabled:
+                self._sinks.append(
+                    ZmqPublisherSink(
+                        endpoint=stream_cfg.endpoint,
+                        topic_prefix=stream_cfg.topic_prefix,
+                        bind=stream_cfg.bind,
+                        sndhwm=stream_cfg.sndhwm,
+                        linger_ms=stream_cfg.linger_ms,
+                        subscriber_queue_size=stream_cfg.subscriber_queue_size,
                     )
                 )
         ui_cfg = self.config.ui

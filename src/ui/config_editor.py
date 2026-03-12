@@ -74,6 +74,17 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             },
         }
 
+    @staticmethod
+    def _default_stream_config() -> Dict[str, Any]:
+        return {
+            "enabled": False,
+            "endpoint": "tcp://127.0.0.1:5556",
+            "topic_prefix": "data.",
+            "bind": True,
+            "sndhwm": 1000,
+            "linger_ms": 0,
+        }
+
     def __init__(self):
         super().__init__()
         self.devices: List[Dict[str, Any]] = []
@@ -89,6 +100,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "flush_every": 50,
             "topic_prefix": "data.",
         }
+        self.stream_config: Dict[str, Any] = self._default_stream_config()
         self.notifications_config: Dict[str, Any] = self._default_notifications_config()
         self._setup_ui()
 
@@ -2258,6 +2270,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             "devices": output_devices,
             "signals": processed_signals,
             "csv_sink": self.csv_widget.get_config(),
+            "stream": copy.deepcopy(self.stream_config),
             "notifications": self.notifications_widget.get_config(),
             "ui": {
                 "enabled": True,
@@ -2330,6 +2343,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             },
         )
         self.csv_widget.set_config(self.csv_config)
+        self.stream_config = copy.deepcopy(config.get("stream", self._default_stream_config()))
         self.notifications_config = copy.deepcopy(
             config.get("notifications", self._default_notifications_config())
         )

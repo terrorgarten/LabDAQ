@@ -24,6 +24,7 @@ from src.core.output_paths import resolve_output_root
 from src.core.process.service import SubprocessService
 from src.core.sinks.base import BaseSink
 from src.core.sinks.ui.debug_window import DebugMonitorWindow
+from src.core.transport import StreamDataEnvelope
 from src.core.sinks.ui.view import (
     ConstantLine,
     CurveDescriptor,
@@ -113,20 +114,9 @@ def _batch_to_payload(batch: SampleBatch) -> tuple[dict[str, Any], float, int]:
         if count > 0:
             latest_ts = float(batch.t0) + (float(batch.dt) * float(max(0, count - 1)))
     size_estimate = int(values.size) * 8 if hasattr(values, "size") else 0
-    return (
-        {
-            "_kind": "sample_batch",
-            "signal_id": batch.signal_id,
-            "t0": float(batch.t0),
-            "dt": float(batch.dt) if batch.dt is not None else None,
-            "mode": batch.mode.value,
-            "kind": batch.kind,
-            "rtt_ms": float(batch.rtt_ms) if batch.rtt_ms is not None else None,
-            "values": values,
-        },
-        latest_ts,
-        size_estimate,
-    )
+    payload = StreamDataEnvelope.from_sample_batch(batch).to_payload()
+    payload["_kind"] = "sample_batch"
+    return (payload, latest_ts, size_estimate)
 
 
 def _transport_item_batch_count(item: Any) -> int:

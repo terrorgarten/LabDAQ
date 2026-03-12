@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, Mapping
 import numpy as np
 
 from src.core.models import ReadMode, SampleBatch
+from src.core.transport import StreamDataEnvelope
 from src.core.sinks.ui.aggregator import DataAggregator, create_decimator
 from src.core.sinks.ui.plot_autocenter import PlotAutoCenterController
 from src.core.sinks.ui.plot_style import (
@@ -1085,20 +1086,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         signal_id = payload.get("signal_id")
         if not signal_id:
             return
-        try:
-            mode = ReadMode(payload.get("mode", "single"))
-        except Exception:
-            mode = ReadMode.SINGLE
-        batch = SampleBatch(
-            signal_id=str(signal_id),
-            t0=float(payload.get("t0", 0.0)),
-            dt=float(payload["dt"]) if payload.get("dt") is not None else None,
-            values=np.asarray(payload.get("values", []), dtype=float),
-            mode=mode,
-            meta={},
-            rtt_ms=float(payload["rtt_ms"]) if payload.get("rtt_ms") is not None else None,
-            kind=str(payload.get("kind", "time_series")),
-        )
+        batch = StreamDataEnvelope.from_payload(payload).to_sample_batch()
         self._local_aggregator.ingest(batch)
 
 

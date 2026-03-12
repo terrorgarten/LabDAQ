@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 from src.core.bus.local_bus import LocalBus
-from src.core.models import ReadMode, SampleChunk
+from src.core.models import DataSource, ReadMode, SampleChunk
 from src.core.sinks.csv_sink import CsvSink
 
 
@@ -36,7 +36,7 @@ def test_csv_sink_writes_batches(tmp_path: Path) -> None:
     assert rows[1]["value"] == "2.0"
 
 
-def test_csv_sink_writes_rows_with_rtt(tmp_path, monkeypatch):
+def test_csv_sink_writes_rows_with_rtt():
     writer_calls: list[dict[str, Any]] = []
 
     class DummyWriter:
@@ -49,7 +49,7 @@ def test_csv_sink_writes_rows_with_rtt(tmp_path, monkeypatch):
         def writerow(self, row):
             writer_calls.append(row)
 
-    sink = CsvSink(str(tmp_path))
+    sink = CsvSink("unused")
     sink._fh = io.StringIO()
     sink._csv_writer = DummyWriter()
 
@@ -66,6 +66,42 @@ def test_csv_sink_writes_rows_with_rtt(tmp_path, monkeypatch):
     sink._write_chunk(chunk)
     assert writer_calls
     assert writer_calls[0]["rtt_ms"] == 5.5
+
+
+def test_csv_sink_writes_data_source_columns():
+    writer_calls: list[dict[str, Any]] = []
+
+    class DummyWriter:
+        def writeheader(self):
+            pass
+
+        def writerow(self, row):
+            writer_calls.append(row)
+
+    sink = CsvSink("unused")
+    sink._fh = io.StringIO()
+    sink._csv_writer = DummyWriter()
+
+    chunk = SampleChunk(
+        signal_id="sig",
+        t0=0.0,
+        dt=None,
+        values=np.array([1.0]),
+        mode=ReadMode.SINGLE,
+        meta={},
+        data_source=DataSource.plugin_output(
+            plugin_id="shunt_plugin",
+            output_id="sig",
+            upstream_signal_ids=("raw_v",),
+        ),
+    )
+
+    sink._write_chunk(chunk)
+
+    assert writer_calls[0]["source_kind"] == "plugin_output"
+    assert writer_calls[0]["source_component_id"] == "shunt_plugin"
+    assert writer_calls[0]["source_output_id"] == "sig"
+    assert writer_calls[0]["source_upstream_signal_ids"] == "raw_v"
 
 
 def test_csv_sink_periodic_flush_writes_tail_without_reaching_flush_every(tmp_path: Path) -> None:

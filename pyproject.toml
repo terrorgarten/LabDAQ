@@ -17,6 +17,7 @@ dependencies = [
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "pyvisa>=1.14",
+    "pyzmq>=26",
 ]
 
 [project.optional-dependencies]

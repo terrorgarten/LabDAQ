@@ -174,6 +174,12 @@ class CsvSink(BaseSink):
         fieldnames = [
             "timestamp",
             "signal_id",
+            "source_kind",
+            "source_service",
+            "source_component_id",
+            "source_channel",
+            "source_output_id",
+            "source_upstream_signal_ids",
             "mode",
             "dt",
             "value_index",
@@ -194,6 +200,8 @@ class CsvSink(BaseSink):
 
         values_array = np.asarray(chunk.values)
         is_scatter = values_array.ndim == 2 and values_array.shape[1] >= 3
+        source = chunk.data_source
+        source_upstream = "|".join(source.upstream_signal_ids)
 
         rows_written = 0
         if is_scatter:
@@ -201,6 +209,12 @@ class CsvSink(BaseSink):
                 csv_row = {
                     "timestamp": row_data[0],
                     "signal_id": chunk.signal_id,
+                    "source_kind": source.kind,
+                    "source_service": source.source_service or "",
+                    "source_component_id": source.component_id or "",
+                    "source_channel": source.channel or "",
+                    "source_output_id": source.output_id or "",
+                    "source_upstream_signal_ids": source_upstream,
                     "mode": chunk.mode.value,
                     "dt": chunk.dt or "",
                     "value_index": idx,
@@ -216,6 +230,12 @@ class CsvSink(BaseSink):
                 row = {
                     "timestamp": chunk.t0 + (chunk.dt * idx if chunk.dt else 0.0),
                     "signal_id": chunk.signal_id,
+                    "source_kind": source.kind,
+                    "source_service": source.source_service or "",
+                    "source_component_id": source.component_id or "",
+                    "source_channel": source.channel or "",
+                    "source_output_id": source.output_id or "",
+                    "source_upstream_signal_ids": source_upstream,
                     "mode": chunk.mode.value,
                     "dt": chunk.dt or "",
                     "value_index": idx,

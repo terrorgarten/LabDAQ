@@ -9,7 +9,7 @@ from typing import Dict, Iterable, Tuple
 
 from src.core.bus.base import AbstractBus
 from src.core.health.device_health import DeviceHealthRegistry
-from src.core.models import SampleBatch, SampleChunk
+from src.core.models import DataSource, SampleBatch, SampleChunk
 from src.drivers.base import BaseReadDevice
 from src.drivers.session.exceptions import SessionError, SessionTimeoutError
 
@@ -378,6 +378,9 @@ class DeviceWorker(threading.Thread):
 
     def _chunk_to_batch(self, signal_id: str, chunk: SampleChunk) -> SampleBatch:
         """Convert SampleChunk to SampleBatch for bus publication."""
+        data_source = chunk.data_source
+        if data_source.kind == "unknown":
+            data_source = self._infer_data_source(signal_id)
         return SampleBatch(
             signal_id=signal_id,
             t0=chunk.t0,
@@ -386,6 +389,22 @@ class DeviceWorker(threading.Thread):
             mode=chunk.mode,
             meta=chunk.meta,
             rtt_ms=chunk.rtt_ms,
+            data_source=data_source,
+        )
+
+    def _infer_data_source(self, signal_id: str) -> DataSource:
+        for mapped_signal_id, source_keys in self.signal_mappings:
+            if mapped_signal_id != signal_id:
+                continue
+            channel = self._primary_source_key(source_keys) or None
+            return DataSource.device_channel(
+                device_id=self.device.id,
+                channel=channel,
+                attributes={"signal_id": signal_id},
+            )
+        return DataSource.device_channel(
+            device_id=self.device.id,
+            attributes={"signal_id": signal_id},
         )
 
     def _evaluate_progress_stall(self) -> None:

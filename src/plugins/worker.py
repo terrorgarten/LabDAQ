@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Deque, Dict, List
 
 from src.core.bus.base import AbstractBus, Subscription
-from src.core.models import SampleBatch, SampleChunk
+from src.core.models import DataSource, SampleBatch, SampleChunk
 from src.plugins.base import BaseSignalPlugin
 
 logger = logging.getLogger(__name__)
@@ -250,6 +250,13 @@ class PluginWorker(threading.Thread):
 
         # Publish outputs
         for chunk in output_chunks:
+            data_source = chunk.data_source
+            if data_source.kind == "unknown":
+                data_source = DataSource.plugin_output(
+                    plugin_id=self._plugin_id(),
+                    output_id=chunk.signal_id,
+                    upstream_signal_ids=tuple(sorted(inputs.keys())),
+                )
             batch = SampleBatch(
                 signal_id=chunk.signal_id,
                 t0=chunk.t0,
@@ -259,6 +266,7 @@ class PluginWorker(threading.Thread):
                 meta=chunk.meta,
                 rtt_ms=chunk.rtt_ms,
                 kind=chunk.meta.get("kind", "time_series"),
+                data_source=data_source,
             )
             topic = f"data.{chunk.signal_id}"
             try:
@@ -279,6 +287,7 @@ class PluginWorker(threading.Thread):
             mode=batch.mode,
             meta=batch.meta,
             rtt_ms=batch.rtt_ms,
+            data_source=batch.data_source,
         )
 
     def _resolve_alignment_tolerance(self) -> float:

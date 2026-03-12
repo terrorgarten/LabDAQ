@@ -4,9 +4,23 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="chore: remove legacy configuration-related files">
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="chore: remove unnecessary test suite test_analysis_notebooks_utils.py">
+      <change afterPath="$PROJECT_DIR$/docs/PSU_PLAN.MD" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tvocalc.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/pyproject.toml" beforeDir="false" afterPath="$PROJECT_DIR$/pyproject.toml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/acquisition/worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/worker.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/csv_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/sinks/ui/view.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/sinks/ui/view.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/daq6510.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/daq6510.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/base.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/plugins/base.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/worker.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/plugins/worker.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/config_editor.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/config_editor.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/plugins/test_plugin_worker_policies.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/plugins/test_plugin_worker_policies.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/sinks/test_csv_sink.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -36,7 +50,7 @@
   <component name="Git.Settings">
     <option name="RECENT_BRANCH_BY_REPOSITORY">
       <map>
-        <entry key="$PROJECT_DIR$" value="feat/supervisor" />
+        <entry key="$PROJECT_DIR$" value="feat/long-run-prep" />
       </map>
     </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
@@ -81,7 +95,7 @@
     "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
     "RunOnceActivity.git.unshallow": "true",
     "SHARE_PROJECT_CONFIGURATION_FILES": "true",
-    "git-widget-placeholder": "!8 on feat/device-reliability",
+    "git-widget-placeholder": "feat/zmq",
     "last_opened_file_path": "C:/Users/mkonopik/PycharmProjects/labdaq/data/poc_ic_test",
     "node.js.detected.package.eslint": "true",
     "node.js.detected.package.tslint": "true",
@@ -160,6 +174,7 @@
       <workItem from="1767599439195" duration="23863000" />
       <workItem from="1772545264171" duration="6574000" />
       <workItem from="1772619919168" duration="7027000" />
+      <workItem from="1773235088565" duration="4033000" />
     </task>
     <task id="LOCAL-00001" summary="initial commit">
       <option name="closed" value="true" />
@@ -457,7 +472,23 @@
       <option name="project" value="LOCAL" />
       <updated>1772638366047</updated>
     </task>
-    <option name="localTasksCounter" value="38" />
+    <task id="LOCAL-00038" summary="chore: remove legacy analyze_benchmark.py file">
+      <option name="closed" value="true" />
+      <created>1773146531393</created>
+      <option name="number" value="00038" />
+      <option name="presentableId" value="LOCAL-00038" />
+      <option name="project" value="LOCAL" />
+      <updated>1773146531393</updated>
+    </task>
+    <task id="LOCAL-00039" summary="chore: remove unnecessary test suite test_analysis_notebooks_utils.py">
+      <option name="closed" value="true" />
+      <created>1773154136185</created>
+      <option name="number" value="00039" />
+      <option name="presentableId" value="LOCAL-00039" />
+      <option name="project" value="LOCAL" />
+      <updated>1773154136185</updated>
+    </task>
+    <option name="localTasksCounter" value="40" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -475,8 +506,6 @@
     </option>
   </component>
   <component name="VcsManagerConfiguration">
-    <MESSAGE value="fix: rate limit in single mode" />
-    <MESSAGE value="feat: add intervals, add config validation steps for channel ids" />
     <MESSAGE value="feat: Live plots implementation" />
     <MESSAGE value="feat: add config examples" />
     <MESSAGE value="feat: improve ux of the plots" />
@@ -500,7 +529,9 @@
     <MESSAGE value="feat: UI UX improvements of the config UI: flush every removed, timestamps in csv files, device discovery speed improved" />
     <MESSAGE value="chore(versioning): bump version to 0.8.4" />
     <MESSAGE value="chore: remove legacy configuration-related files" />
-    <option name="LAST_COMMIT_MESSAGE" value="chore: remove legacy configuration-related files" />
+    <MESSAGE value="chore: remove legacy analyze_benchmark.py file" />
+    <MESSAGE value="chore: remove unnecessary test suite test_analysis_notebooks_utils.py" />
+    <option name="LAST_COMMIT_MESSAGE" value="chore: remove unnecessary test suite test_analysis_notebooks_utils.py" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

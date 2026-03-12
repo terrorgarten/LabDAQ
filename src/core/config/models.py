@@ -119,6 +119,22 @@ class CsvSinkConfig(BaseModel):
     auto_timestamp: bool = False
 
 
+class StreamConfig(BaseModel):
+    enabled: bool = False
+    endpoint: str = "tcp://127.0.0.1:5556"
+    topic_prefix: str = "data."
+    bind: bool = True
+    sndhwm: int = Field(default=1000, ge=1, le=1_000_000)
+    linger_ms: int = Field(default=0, ge=0, le=60_000)
+    subscriber_queue_size: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_enabled_requirements(self) -> "StreamConfig":
+        if self.enabled and not str(self.endpoint or "").strip():
+            raise ValueError("stream.endpoint must be set when stream is enabled")
+        return self
+
+
 class UiCurveConfig(BaseModel):
     signal_id: str
     label: str | None = None
@@ -313,6 +329,7 @@ class SystemConfig(BaseModel):
     devices: list[DeviceConfig]
     signals: list[SignalConfig]
     csv_sink: CsvSinkConfig = Field(default_factory=CsvSinkConfig)
+    stream: StreamConfig = Field(default_factory=StreamConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     reliability: ReliabilityConfig = Field(default_factory=ReliabilityConfig)
