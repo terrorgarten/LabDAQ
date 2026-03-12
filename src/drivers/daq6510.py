@@ -527,29 +527,32 @@ class Daq6510Driver(BaseReadDevice):
     def _read_single_polled(self) -> Dict[str, SampleChunk]:
         results = {}
         t0 = time.time()
-        try:
-            for ch_id in self._scan_channels:
-                try:
-                    # Keep the scan card in a single closed-route state while polling.
-                    self._write(f":ROUT:CLOS:EXCL (@{ch_id})")
-                    val_str = self._query(":READ?")
-                    val = float(val_str.split(",")[0])
-                    results[ch_id] = SampleChunk(
-                        signal_id="",
-                        t0=t0,
-                        dt=None,
-                        values=np.array([val], dtype=float),
-                        mode=ReadMode.SINGLE,
-                        meta={"mode": "single_polled"},
-                        rtt_ms=self._latest_rtt_ms(),
-                    )
-                except Exception as e:
-                    logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
-        finally:
+        for ch_id in self._scan_channels:
             try:
-                self._write(":ROUT:OPEN:ALL")
-            except SessionError as exc:
-                logger.debug("%s Failed to reopen channels after poll loop: %s", self._log_prefix, exc)
+                self._write(f":ROUT:CLOS (@{ch_id})")
+                val_str = self._query(":READ?")
+                val = float(val_str.split(",")[0])
+                results[ch_id] = SampleChunk(
+                    signal_id="",
+                    t0=t0,
+                    dt=None,
+                    values=np.array([val], dtype=float),
+                    mode=ReadMode.SINGLE,
+                    meta={"mode": "single_polled"},
+                    rtt_ms=self._latest_rtt_ms(),
+                )
+            except Exception as e:
+                logger.error("%s Error reading Ch %s: %s", self._log_prefix, ch_id, e)
+            finally:
+                try:
+                    self._write(f":ROUT:OPEN (@{ch_id})")
+                except SessionError as exc:
+                    logger.debug(
+                        "%s Failed to reopen channel %s after poll read: %s",
+                        self._log_prefix,
+                        ch_id,
+                        exc,
+                    )
         return results
 
     # =========================================================================

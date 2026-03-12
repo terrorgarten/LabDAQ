@@ -59,7 +59,7 @@ def test_write_and_query_do_not_poll_error_queue_on_success() -> None:
     assert session.queries == ["*IDN?"]
 
 
-def test_single_polled_uses_exclusive_route_and_reopens_all_channels() -> None:
+def test_single_polled_closes_and_reopens_each_channel() -> None:
     session = RecordingSession()
     session.queue_query_response(":READ?", "1.0", "2.0")
     driver = Daq6510Driver("dev1", session)
@@ -69,9 +69,10 @@ def test_single_polled_uses_exclusive_route_and_reopens_all_channels() -> None:
 
     assert list(chunks) == ["101", "102"]
     assert session.writes == [
-        ":ROUT:CLOS:EXCL (@101)",
-        ":ROUT:CLOS:EXCL (@102)",
-        ":ROUT:OPEN:ALL",
+        ":ROUT:CLOS (@101)",
+        ":ROUT:OPEN (@101)",
+        ":ROUT:CLOS (@102)",
+        ":ROUT:OPEN (@102)",
     ]
     assert session.queries == [":READ?", ":READ?"]
 
@@ -86,7 +87,7 @@ def test_single_polled_does_not_probe_error_queue_after_read_failure() -> None:
 
     assert chunks == {}
     assert session.writes == [
-        ":ROUT:CLOS:EXCL (@101)",
-        ":ROUT:OPEN:ALL",
+        ":ROUT:CLOS (@101)",
+        ":ROUT:OPEN (@101)",
     ]
     assert session.queries == [":READ?"]
