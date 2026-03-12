@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import math
-import threading
 import time
 from typing import Any, Dict, List, Set, Tuple
 
@@ -102,7 +101,6 @@ class Daq6510Driver(BaseReadDevice):
         self._read_cursor = 0
         self._is_scanning = False
         self._num_channels = 0
-        self._io_lock = threading.RLock()
 
     @classmethod
     def detect(cls, session: InstrumentSession) -> bool:
@@ -769,28 +767,26 @@ class Daq6510Driver(BaseReadDevice):
     # =========================================================================
 
     def _write(self, cmd: str) -> None:
-        with self._io_lock:
-            logger.info(f"CMD: {cmd}")
-            try:
-                self.session.write(cmd)
-            except Exception as e:
-                logger.error("%s Write failed for '%s': %s", self._log_prefix, cmd, e)
-                raise
+        logger.info(f"CMD: {cmd}")
+        try:
+            self.session.write(cmd)
+        except Exception as e:
+            logger.error("%s Write failed for '%s': %s", self._log_prefix, cmd, e)
+            raise
 
     def _query(self, cmd: str) -> str:
-        with self._io_lock:
-            logger.info(f"QRY: {cmd}")
-            try:
-                resp = self.session.query(cmd)
-                log_resp = resp.strip()
-                if len(log_resp) > 100:
-                    log_resp = log_resp[:100] + "..."
-                logger.info(f"RSP: {log_resp}")
-            except Exception as e:
-                logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
-                raise
+        logger.info(f"QRY: {cmd}")
+        try:
+            resp = self.session.query(cmd)
+            log_resp = resp.strip()
+            if len(log_resp) > 100:
+                log_resp = log_resp[:100] + "..."
+            logger.info(f"RSP: {log_resp}")
+        except Exception as e:
+            logger.error("%s Query failed for '%s': %s", self._log_prefix, cmd, e)
+            raise
 
-            return resp
+        return resp
 
     # =========================================================================
     # MATH HELPERS
