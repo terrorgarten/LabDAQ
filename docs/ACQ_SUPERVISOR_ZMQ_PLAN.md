@@ -1,7 +1,7 @@
 ﻿# Acquisition Reliability Migration Plan (Supervisor + Watchdog + ZMQ)
 
 ## Status
-Draft v5. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3+ pending.
+Draft v7. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3 service separation in progress.
 
 ## Current Implementation Snapshot (2026-02-24)
 
@@ -52,9 +52,17 @@ Draft v5. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3+ pending.
 - Frozen/EXE command launching fixed (`sys.executable <subcommand>` in frozen mode).
 
 ### Not implemented yet (still planned)
-- ZMQ data path migration for live plot transport.
+- Complete ZMQ data path migration hardening for live plot transport.
 - Week soak validation and hardening matrix.
 - PSU/control-device integration.
+
+### Phase 3 progress implemented now
+- Acquisition can publish `data.<signal_id>` over ZMQ when `stream.enabled=true`.
+- Live plotting has a standalone `live-plot` service entrypoint that consumes only the ZMQ stream.
+- Recorder has a standalone `recorder` service entrypoint that subscribes to the ZMQ data stream and writes CSV outside acquisition.
+- Supervisor now owns recorder startup and grouped live-plot consumer startup; Main UI no longer launches plot child processes directly.
+- Acquisition no longer owns plot windows or the authoritative CSV writer in the main runtime path.
+- ZMQ publisher binding now happens before device/plugin workers start so external consumers can attach before first samples are emitted.
 
 ## Scope (Phase Order)
 1. Decouple acquisition lifecycle from Main UI ownership (critical first).
@@ -94,10 +102,11 @@ Draft v5. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3+ pending.
 - `Main UI process`
   - config authoring
   - run commands (`start/stop/status`) to supervisor
-  - launch/close live plot windows
   - emits UI session heartbeat/lease while run is active
 - `Supervisor process` (single authority)
   - starts/stops acquisition service
+  - starts/stops recorder service
+  - starts/stops grouped live-plot consumer services
   - monitors acquisition process liveness
   - monitors UI lease and performs UI restart policy
   - restart policy with exponential backoff and restart budget
@@ -109,15 +118,94 @@ Draft v5. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3+ pending.
   - distributed mode: `labdaq-cli.exe ctl ...`
   - commands: `status`, `stop`, `restart-ui`, `ensure-supervisor`, `start-run`, `shutdown-supervisor`
 - `Acquisition service process`
-  - owns devices, plugins, CSV sink
-  - heartbeat/progress publication planned in Phase 2
+  - owns devices and plugin processing
+  - publishes `data.*` over ZMQ
+  - does not own plot windows or authoritative CSV persistence
+- `Recorder service process`
+  - subscribes to `data.*`
+  - writes authoritative CSV output
+  - reports heartbeat/status to supervisor
 - `Live plot process(es)`
-  - current transport unchanged from pre-ZMQ path
-  - ZMQ subscriber transport planned in Phase 3
+  - one process per configured plot group
+  - consume only configured `data.<signal_id>` topics over ZMQ
   - local aggregation + decimation + rendering
 
 ### Principle
 Acquisition execution must be process-isolated from UI for stability. Intentional operator close stops acquisition; unexpected UI crash does not.
+
+### Service Model To Lock In Before PSU
+- Each long-lived process is a **managed service** with:
+  - service identity (`kind`, `instance_id`, optional `group_id`)
+  - lifecycle state (`disabled`, `idle`, `starting`, `running`, `degraded`, `stopping`, `stopped`, `failed`)
+  - periodic heartbeat/status payload
+  - event/error stream for important transitions and failures
+- Managed services in current scope:
+  - `supervisor`
+  - `acquisition`
+  - `recorder`
+  - `live_plot` (one instance per group)
+  - future `psu`
+- The UI must not own service processes directly.
+- The supervisor must remain the only authority for:
+  - service spawn/stop/restart
+  - dependency ordering
+  - lifecycle state transitions
+  - operator command acknowledgement
+
+### Control Plane And Data Plane
+- Keep **control** explicit and synchronous through supervisor:
+  - UI/CLI -> supervisor via request/response
+  - supervisor -> managed services via explicit local control channels
+- Keep **data and observability** asynchronous over ZMQ:
+  - `data.*` for experiment signals
+  - `status.service.*` for service heartbeats/status
+  - `event.service.*` for important service events/errors
+- The UI should eventually consume service status/events from ZMQ for live feedback while still using supervisor REQ/REP for commands.
+- Supervisor should also continue exposing a `status` snapshot for compatibility and recovery scenarios.
+
+### Configuration Distribution
+- UI remains the authoring surface only.
+- On run start:
+  - UI writes immutable run snapshot
+  - UI sends only the snapshot path to supervisor
+  - supervisor loads/validates the snapshot once
+  - supervisor passes the same snapshot path to each managed service
+- This avoids service-to-service config coupling and keeps restart behavior deterministic.
+- Future PSU should follow the same rule: no mutable in-memory config handoff from UI.
+
+### Startup Dependency Graph
+- Base application startup:
+  - GUI EXE starts
+  - GUI ensures supervisor is running in background
+  - GUI becomes only a control client + status consumer
+- Run startup:
+  - supervisor validates config and dependency graph
+  - supervisor starts recorder first
+  - supervisor waits for recorder ready heartbeat
+  - supervisor starts acquisition
+  - supervisor starts grouped live-plot consumers
+  - future: supervisor may start PSU only when its configured dependency policy is satisfied
+- Run stop:
+  - supervisor stops non-critical consumers first (`live_plot`)
+  - supervisor stops acquisition
+  - supervisor lets recorder flush/finalize
+  - supervisor stops recorder
+
+### Future PSU Dependency Policy
+- PSU must be modeled as a managed service, not embedded into acquisition or UI.
+- Its dependency on acquisition must be **explicit policy**, not implicit code coupling.
+- Expected policy shape:
+  - `required_inputs = ["data.shunt_current"]`
+  - `startup_requires = ["acquisition_running"]`
+  - `loss_of_input_policy = fault|pause|hold_last`
+- That lets supervisor decide whether PSU may start before or only after acquisition publishes required feedback signals.
+
+### Current Discrepancies To Resolve Next
+- Supervisor status now exposes a managed-service registry, but acquisition and recorder still emit ad hoc heartbeat dicts instead of one shared service-heartbeat schema.
+- Live-plot services are supervisor-managed processes, but they do not yet publish first-class heartbeats/status/events.
+- UI still gets service state by polling supervisor TCP status instead of consuming `status.service.*` over ZMQ.
+- Supervisor status still carries legacy flattened acquisition fields for compatibility alongside the new service-registry view.
+- Service-to-supervisor control channels are still process-specific internals rather than one formal managed-service base.
 
 ## Phase Plan
 
@@ -227,7 +315,7 @@ Heartbeat payload from acquisition (every 1s):
 
 ## Phase 3: ZMQ IPC for Live Plot Path (4-6 days)
 ### Goal
-Replace current acquisition->live-plot multiprocessing queue path with explicit ZMQ stream.
+Replace current acquisition->live-plot multiprocessing queue path with explicit ZMQ stream and keep plot windows outside the acquisition service process.
 
 ### Why
 - Stronger process isolation boundaries.
@@ -252,8 +340,10 @@ Per data message:
 ### Implementation tasks
 1. Add sink: `src/core/sinks/zmq_publisher_sink.py`.
 2. Add live plot client transport: `src/ui/.../zmq_subscriber.py`.
-3. Keep local decimation in live plot UI as requested.
-4. Disable old queue transport path once validated.
+3. Add recorder service subscribed to `data.*` and remove acquisition-owned CSV writing.
+4. Run live plot windows as standalone per-group consumer services under supervisor ownership.
+5. Keep local decimation in live plot UI as requested.
+6. Disable old queue transport path once validated.
 
 ### Acceptance criteria
 - Closing plot windows does not impact acquisition.

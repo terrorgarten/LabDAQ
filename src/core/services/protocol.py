@@ -12,6 +12,13 @@ CONTROL_HOST = "127.0.0.1"
 CONTROL_PORT = 5555
 PROTOCOL_VERSION = 1
 DEFAULT_TIMEOUT_S = 3.0
+COMMAND_PING = "ping"
+COMMAND_STATUS = "status"
+COMMAND_START_RUN = "start_run"
+COMMAND_STOP_RUN = "stop_run"
+COMMAND_UI_LEASE = "ui_lease"
+COMMAND_RESTART_UI = "restart_ui"
+COMMAND_SHUTDOWN_SUPERVISOR = "shutdown_supervisor"
 
 
 class SupervisorClientError(RuntimeError):

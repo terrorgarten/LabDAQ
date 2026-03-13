@@ -29,11 +29,29 @@ from src.core.notifications import (
 )
 from src.core.output_paths import resolve_metrics_dir
 from src.core.runtime_context import RunContext
+from src.core.services.contracts import (
+    ServiceHeartbeat,
+    ServiceIdentity,
+    ServiceKind,
+    ServiceState,
+)
 from src.core.services.acquisition_service import (
     check_ni_visa_available,
     run_acquisition_service,
 )
-from src.core.services.protocol import CONTROL_HOST, CONTROL_PORT, build_labdaq_command
+from src.core.services.recorder_service import run_recorder_service
+from src.core.services.protocol import (
+    COMMAND_PING,
+    COMMAND_RESTART_UI,
+    COMMAND_SHUTDOWN_SUPERVISOR,
+    COMMAND_START_RUN,
+    COMMAND_STATUS,
+    COMMAND_STOP_RUN,
+    COMMAND_UI_LEASE,
+    CONTROL_HOST,
+    CONTROL_PORT,
+    build_labdaq_command,
+)
 from src.core.watchdog_policy import WatchdogThresholds, evaluate_health
 from src.drivers.session.factory import device_uses_visa
 
@@ -118,6 +136,69 @@ def _acq_restart_delay_s(next_attempt_number: int) -> float:
     """Return staged cooldown before the next acquisition restart attempt."""
     idx = max(0, min(len(ACQ_RESTART_DELAY_SCHEDULE) - 1, int(next_attempt_number) - 1))
     return float(ACQ_RESTART_DELAY_SCHEDULE[idx])
+
+
+def _stream_topology_error(config: Any) -> str | None:
+    stream_enabled = bool(getattr(getattr(config, "stream", None), "enabled", False))
+    csv_enabled = bool(getattr(getattr(config, "csv_sink", None), "enabled", False))
+    ui_enabled = bool(getattr(getattr(config, "ui", None), "enabled", False))
+    if csv_enabled and not stream_enabled:
+        return "stream_required_for_recorder"
+    if ui_enabled and not stream_enabled:
+        return "stream_required_for_live_plot"
+    return None
+
+
+def _build_live_plot_specs(config_path: str, config: Any) -> list[dict[str, Any]]:
+    ui_cfg = getattr(config, "ui", None)
+    if ui_cfg is None or not bool(getattr(ui_cfg, "enabled", False)):
+        return []
+    groups = list(getattr(ui_cfg, "groups", []) or [])
+    specs: list[dict[str, Any]] = []
+    if groups:
+        for group in groups:
+            if not bool(getattr(group, "enabled", True)):
+                continue
+            group_id = str(getattr(group, "id", "") or "").strip()
+            if not group_id:
+                continue
+            specs.append(
+                {
+                    "group_id": group_id,
+                    "name": str(getattr(group, "name", group_id)),
+                    "command": build_labdaq_command("live-plot")
+                    + ["--config", str(config_path), "--group", group_id],
+                }
+            )
+        return specs
+    return [
+        {
+            "group_id": "default",
+            "name": "default",
+            "command": build_labdaq_command("live-plot") + ["--config", str(config_path)],
+        }
+    ]
+
+
+def _to_service_state(raw: str | None, *, default: ServiceState = ServiceState.IDLE) -> ServiceState:
+    normalized = str(raw or "").strip().lower()
+    mapping = {
+        "disabled": ServiceState.DISABLED,
+        "idle": ServiceState.IDLE,
+        "starting": ServiceState.STARTING,
+        "running": ServiceState.RUNNING,
+        "connected": ServiceState.RUNNING,
+        "detached": ServiceState.IDLE,
+        "awaiting_lease": ServiceState.STARTING,
+        "recovering": ServiceState.DEGRADED,
+        "unavailable": ServiceState.FAILED,
+        "degraded": ServiceState.DEGRADED,
+        "stopping": ServiceState.STOPPING,
+        "stopped": ServiceState.STOPPED,
+        "failed": ServiceState.FAILED,
+        "restarting": ServiceState.DEGRADED,
+    }
+    return mapping.get(normalized, default)
 
 
 class RunMetricsCsvWriter:
@@ -250,6 +331,19 @@ class SupervisorRuntime:
         self._acq_watchdog_armed = False
         self._acq_launch_started_s: float | None = None
 
+        self._recorder_process: mp.Process | None = None
+        self._recorder_stop_event: mp.Event | None = None
+        self._recorder_heartbeat_queue: Any | None = None
+        self._recorder_state = "disabled"
+        self._recorder_failure_reason: str | None = None
+        self._recorder_last_heartbeat: dict[str, Any] | None = None
+        self._recorder_last_heartbeat_s: float | None = None
+        self._recorder_heartbeat_drop_count = 0
+        self._recorder_output_path: str | None = None
+
+        self._live_plot_specs: list[dict[str, Any]] = []
+        self._live_plot_processes: list[dict[str, Any]] = []
+
         self._ui_pid: int | None = None
         self._ui_command: list[str] = build_labdaq_command("gui")
         self._ui_lease_enabled = False
@@ -286,19 +380,19 @@ class SupervisorRuntime:
 
     def handle_command(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            if command == "ping":
+            if command == COMMAND_PING:
                 return {"ok": True, "result": "pong", "status": self.status_snapshot()}
-            if command == "status":
+            if command == COMMAND_STATUS:
                 return {"ok": True, "status": self.status_snapshot()}
-            if command == "start_run":
+            if command == COMMAND_START_RUN:
                 return self._handle_start_run(payload)
-            if command == "stop_run":
+            if command == COMMAND_STOP_RUN:
                 return self._handle_stop_run(payload)
-            if command == "ui_lease":
+            if command == COMMAND_UI_LEASE:
                 return self._handle_ui_lease(payload)
-            if command == "restart_ui":
+            if command == COMMAND_RESTART_UI:
                 return self._handle_restart_ui(payload)
-            if command == "shutdown_supervisor":
+            if command == COMMAND_SHUTDOWN_SUPERVISOR:
                 self.shutdown()
                 return {"ok": True, "result": "supervisor_stopping"}
             return {"ok": False, "error": f"unknown_command:{command}"}
@@ -321,6 +415,13 @@ class SupervisorRuntime:
                 else None
             )
             hb = self._acq_last_heartbeat or {}
+            recorder_alive = bool(self._recorder_process and self._recorder_process.is_alive())
+            recorder_heartbeat_age_s = (
+                (now_s - self._recorder_last_heartbeat_s)
+                if self._recorder_last_heartbeat_s is not None
+                else None
+            )
+            services = [item.to_payload() for item in self._build_services_locked(now_s=now_s)]
             return {
                 "acq_state": self._acq_state,
                 "acq_alive": acq_alive,
@@ -368,11 +469,153 @@ class SupervisorRuntime:
                     if self._acq_next_restart_allowed_s > 0
                     else 0.0
                 ),
+                "recorder_state": self._recorder_state,
+                "recorder_alive": recorder_alive,
+                "recorder_pid": self._recorder_process.pid if self._recorder_process else None,
+                "recorder_failure_reason": self._recorder_failure_reason,
+                "recorder_last_heartbeat_age_s": recorder_heartbeat_age_s,
+                "recorder_heartbeat_drop_count": self._recorder_heartbeat_drop_count,
+                "recorder_output_path": self._recorder_output_path,
+                "recorder_csv_sink": dict(
+                    (self._recorder_last_heartbeat or {}).get("csv_sink") or {}
+                ),
+                "live_plot_services": [
+                    {
+                        "group_id": item.get("group_id"),
+                        "name": item.get("name"),
+                        "pid": item.get("process").pid if item.get("process") else None,
+                        "alive": bool(
+                            item.get("process") is not None and item.get("process").poll() is None
+                        ),
+                    }
+                    for item in self._live_plot_processes
+                ],
+                "services": services,
                 "metrics_csv_path": (
                     str(self._metrics_writer.path) if self._metrics_writer else None
                 ),
                 "events_jsonl_path": (str(self._event_writer.path) if self._event_writer else None),
             }
+
+    def _build_services_locked(self, *, now_s: float) -> list[ServiceHeartbeat]:
+        run_id = self._run_context.run_id if self._run_context else None
+        session_id = self._run_context.session_id if self._run_context else None
+        restart_attempt = self._run_context.restart_attempt if self._run_context else None
+        services: list[ServiceHeartbeat] = []
+
+        services.append(
+            ServiceHeartbeat(
+                identity=ServiceIdentity(
+                    kind=ServiceKind.SUPERVISOR,
+                    instance_id="supervisor-main",
+                    display_name="Supervisor",
+                    run_scoped=False,
+                ),
+                state=ServiceState.RUNNING if not self._shutdown.is_set() else ServiceState.STOPPING,
+                timestamp_s=now_s,
+                uptime_s=max(0.0, (now_s - self._run_started_at)) if self._run_started_at else 0.0,
+                run_id=run_id,
+                session_id=session_id,
+                restart_attempt=restart_attempt,
+                pid=os.getpid(),
+                ready=True,
+                status={
+                    "ui_state": self._ui_state,
+                    "config_path": self._config_path,
+                },
+                metrics={
+                    "metrics_csv_path": str(self._metrics_writer.path) if self._metrics_writer else None,
+                    "events_jsonl_path": str(self._event_writer.path) if self._event_writer else None,
+                },
+            )
+        )
+
+        acq_uptime_s = 0.0
+        if self._acq_last_heartbeat is not None:
+            try:
+                acq_uptime_s = float(self._acq_last_heartbeat.get("uptime_s") or 0.0)
+            except (TypeError, ValueError):
+                acq_uptime_s = 0.0
+        services.append(
+            ServiceHeartbeat(
+                identity=ServiceIdentity(
+                    kind=ServiceKind.ACQUISITION,
+                    instance_id="acquisition-main",
+                    display_name="Acquisition",
+                ),
+                state=_to_service_state(self._acq_state, default=ServiceState.IDLE),
+                timestamp_s=now_s,
+                uptime_s=acq_uptime_s,
+                run_id=run_id,
+                session_id=session_id,
+                restart_attempt=restart_attempt,
+                pid=self._acq_process.pid if self._acq_process else None,
+                ready=bool(self._acq_process and self._acq_process.is_alive()),
+                heartbeat_drop_count=int(self._acq_heartbeat_drop_count),
+                status={
+                    "failure_reason": self._acq_failure_reason,
+                    "watchdog_armed": self._acq_watchdog_armed,
+                },
+                metrics={
+                    "bus_published": (self._acq_last_heartbeat or {}).get("bus_published"),
+                    "bus_dropped": (self._acq_last_heartbeat or {}).get("bus_dropped"),
+                    "devices_total": self._acq_device_health_summary.get("devices_total"),
+                    "devices_degraded": self._acq_device_health_summary.get("devices_degraded"),
+                },
+                reason=self._acq_failure_reason,
+            )
+        )
+
+        services.append(
+            ServiceHeartbeat(
+                identity=ServiceIdentity(
+                    kind=ServiceKind.RECORDER,
+                    instance_id="recorder-main",
+                    display_name="Recorder",
+                ),
+                state=_to_service_state(self._recorder_state, default=ServiceState.DISABLED),
+                timestamp_s=now_s,
+                uptime_s=float((self._recorder_last_heartbeat or {}).get("uptime_s") or 0.0),
+                run_id=run_id,
+                session_id=session_id,
+                restart_attempt=restart_attempt,
+                pid=self._recorder_process.pid if self._recorder_process else None,
+                ready=bool(self._recorder_process and self._recorder_process.is_alive()),
+                heartbeat_drop_count=int(self._recorder_heartbeat_drop_count),
+                status={
+                    "failure_reason": self._recorder_failure_reason,
+                    "output_path": self._recorder_output_path,
+                },
+                metrics=dict((self._recorder_last_heartbeat or {}).get("csv_sink") or {}),
+                reason=self._recorder_failure_reason,
+            )
+        )
+
+        for item in self._live_plot_processes:
+            proc = item.get("process")
+            alive = bool(proc is not None and proc.poll() is None)
+            services.append(
+                ServiceHeartbeat(
+                    identity=ServiceIdentity(
+                        kind=ServiceKind.LIVE_PLOT,
+                        instance_id="live-plot",
+                        display_name=str(item.get("name") or item.get("group_id") or "Live Plot"),
+                        group_id=str(item.get("group_id") or "default"),
+                    ),
+                    state=ServiceState.RUNNING if alive else ServiceState.FAILED,
+                    timestamp_s=now_s,
+                    uptime_s=0.0,
+                    run_id=run_id,
+                    session_id=session_id,
+                    restart_attempt=restart_attempt,
+                    pid=proc.pid if proc is not None else None,
+                    ready=alive,
+                    status={"command": list(item.get("command") or [])},
+                    metrics={},
+                    reason=None if alive else "live_plot_process_not_running",
+                )
+            )
+        return services
 
     def _handle_start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         started_s = time.perf_counter()
@@ -406,6 +649,9 @@ class SupervisorRuntime:
         try:
             cfg = load_system_config(Path(config_path))
             metrics_base_dir = resolve_metrics_dir(cfg.csv_sink.directory)
+            topology_error = _stream_topology_error(cfg)
+            if topology_error is not None:
+                return {"ok": False, "error": topology_error}
             requires_visa = any(
                 device_uses_visa(
                     resource_name=device.resource,
@@ -418,6 +664,8 @@ class SupervisorRuntime:
             logger.debug(
                 "Skipping NI-VISA requirement detection due to config load failure: %s", exc
             )
+        if cfg is None:
+            return {"ok": False, "error": "config_load_failed"}
 
         if requires_visa:
             visa_started_s = time.perf_counter()
@@ -494,14 +742,27 @@ class SupervisorRuntime:
             self._acq_device_state_cache = {}
             self._acq_watchdog_armed = False
             self._acq_launch_started_s = time.time()
+            self._recorder_state = "disabled"
+            self._recorder_failure_reason = None
+            self._recorder_last_heartbeat = None
+            self._recorder_last_heartbeat_s = None
+            self._recorder_heartbeat_drop_count = 0
+            self._recorder_output_path = None
+            self._live_plot_specs = _build_live_plot_specs(config_path, cfg)
+            self._live_plot_processes = []
             self._open_metrics_writer_locked()
             self._configure_notifications_locked(
                 getattr(cfg, "notifications", None),
                 runtime_secrets=notification_secrets,
             )
             try:
+                if cfg.csv_sink.enabled:
+                    self._start_recorder_process_locked()
                 process = self._start_acquisition_process_locked()
+                self._start_live_plot_processes_locked()
             except Exception as exc:
+                self._stop_live_plot_processes_locked()
+                self._stop_recorder_locked()
                 self._close_metrics_writer_locked()
                 self._close_notifications_locked()
                 self._acq_process = None
@@ -519,6 +780,13 @@ class SupervisorRuntime:
                 self._ui_state = "idle"
                 self._acq_watchdog_armed = False
                 self._acq_launch_started_s = None
+                self._recorder_state = "disabled"
+                self._recorder_failure_reason = None
+                self._recorder_last_heartbeat = None
+                self._recorder_last_heartbeat_s = None
+                self._recorder_heartbeat_drop_count = 0
+                self._recorder_output_path = None
+                self._live_plot_specs = []
                 logger.exception("Failed to start acquisition process: %s", exc)
                 return {"ok": False, "error": f"start_failed:{exc}"}
 
@@ -534,6 +802,7 @@ class SupervisorRuntime:
                 "run_started",
                 {
                     "acq_pid": process.pid,
+                    "recorder_pid": self._recorder_process.pid if self._recorder_process else None,
                     "config_path": config_path,
                     "ui_pid": self._ui_pid,
                 },
@@ -590,14 +859,211 @@ class SupervisorRuntime:
         self._acq_launch_started_s = time.time()
         return process
 
+    def _start_recorder_process_locked(self) -> mp.Process:
+        if self._config_path is None or self._run_context is None:
+            raise RuntimeError("Cannot start recorder process without run context/config")
+
+        self._recorder_stop_event = mp.Event()
+        self._recorder_heartbeat_queue = mp.Queue(maxsize=8)
+        process = mp.Process(
+            name="labdaq-recorder-service",
+            target=run_recorder_service,
+            kwargs={
+                "config_path": self._config_path,
+                "stop_event": self._recorder_stop_event,
+                "run_context_fields": self._run_context.as_log_fields(),
+                "heartbeat_queue": self._recorder_heartbeat_queue,
+                "heartbeat_interval_s": 1.0,
+            },
+            daemon=False,
+        )
+        process.start()
+        self._recorder_process = process
+        self._recorder_state = "starting"
+        self._wait_for_recorder_ready_locked(timeout_s=5.0)
+        return process
+
+    def _wait_for_recorder_ready_locked(self, *, timeout_s: float) -> None:
+        deadline = time.time() + max(0.5, float(timeout_s))
+        while time.time() < deadline:
+            self._drain_recorder_heartbeats_locked(now_s=time.time())
+            if self._recorder_state == "running":
+                return
+            if self._recorder_process is not None and not self._recorder_process.is_alive():
+                raise RuntimeError(
+                    f"recorder_process_exit:{self._recorder_process.exitcode}"
+                )
+            time.sleep(0.05)
+        raise RuntimeError("recorder_start_timeout")
+
+    def _start_live_plot_processes_locked(self) -> None:
+        self._stop_live_plot_processes_locked()
+        for spec in self._live_plot_specs:
+            command = list(spec.get("command") or [])
+            if not command:
+                continue
+            try:
+                kwargs: dict[str, Any] = {
+                    "close_fds": True,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                    "stdin": subprocess.DEVNULL,
+                }
+                if os.name == "nt":
+                    creationflags = 0
+                    creationflags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    creationflags |= getattr(subprocess, "DETACHED_PROCESS", 0)
+                    creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    kwargs["creationflags"] = creationflags
+                proc = subprocess.Popen(command, **kwargs)
+            except Exception as exc:
+                logger.warning(
+                    "Failed starting live plot service group=%s error=%s",
+                    spec.get("group_id"),
+                    exc,
+                )
+                self._record_event_locked(
+                    "live_plot_start_failed",
+                    {
+                        "group_id": spec.get("group_id"),
+                        "error": str(exc),
+                    },
+                )
+                continue
+            item = dict(spec)
+            item["process"] = proc
+            self._live_plot_processes.append(item)
+            self._record_event_locked(
+                "live_plot_started",
+                {
+                    "group_id": spec.get("group_id"),
+                    "pid": proc.pid,
+                },
+            )
+
+    def _stop_live_plot_processes_locked(self) -> None:
+        for item in self._live_plot_processes:
+            proc = item.get("process")
+            if proc is None or proc.poll() is not None:
+                continue
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        self._live_plot_processes = []
+
+    def _stop_recorder_locked(self) -> None:
+        process = self._recorder_process
+        stop_event = self._recorder_stop_event
+        if stop_event is not None:
+            stop_event.set()
+        if process is not None and process.is_alive():
+            process.join(timeout=5.0)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2.0)
+        self._recorder_process = None
+        self._recorder_stop_event = None
+        self._recorder_heartbeat_queue = None
+
     def _monitor_loop(self) -> None:
         while not self._shutdown.is_set():
             with self._lock:
                 now_s = time.time()
+                self._monitor_recorder_locked(now_s=now_s)
                 self._monitor_acquisition_locked(now_s=now_s)
+                self._monitor_live_plot_processes_locked()
                 self._monitor_ui_lease_locked()
                 self._write_metrics_locked(now_s=now_s)
             self._shutdown.wait(1.0)
+
+    def _monitor_recorder_locked(self, *, now_s: float) -> None:
+        self._drain_recorder_heartbeats_locked(now_s=now_s)
+        process = self._recorder_process
+        if process is None:
+            return
+        if process.is_alive():
+            return
+        exitcode = process.exitcode
+        self._recorder_process = None
+        self._recorder_stop_event = None
+        self._recorder_heartbeat_queue = None
+        if self._recorder_state in {"disabled", "stopped"}:
+            return
+        self._recorder_state = "failed"
+        self._recorder_failure_reason = f"recorder_process_exit:{exitcode}"
+        logger.error("Recorder process exited unexpectedly (exitcode=%s)", exitcode)
+        self._record_event_locked(
+            "recorder_process_exit",
+            {"exitcode": exitcode, "reason": self._recorder_failure_reason},
+        )
+        if self._acq_process is not None:
+            recorder_reason = self._recorder_failure_reason
+            self._stop_acquisition_locked(reason="recorder_failed")
+            self._acq_state = "failed"
+            self._acq_failure_reason = recorder_reason
+            self._recorder_state = "failed"
+            self._recorder_failure_reason = recorder_reason
+
+    def _monitor_live_plot_processes_locked(self) -> None:
+        if self._acq_state not in {"starting", "running", "restarting"}:
+            return
+        for item in list(self._live_plot_processes):
+            proc = item.get("process")
+            if proc is None or proc.poll() is None:
+                continue
+            group_id = item.get("group_id")
+            logger.warning(
+                "Live plot service exited unexpectedly group=%s exitcode=%s",
+                group_id,
+                proc.returncode,
+            )
+            self._record_event_locked(
+                "live_plot_exited",
+                {
+                    "group_id": group_id,
+                    "exitcode": proc.returncode,
+                },
+            )
+            self._live_plot_processes.remove(item)
+            spec = next(
+                (candidate for candidate in self._live_plot_specs if candidate.get("group_id") == group_id),
+                None,
+            )
+            if spec is None:
+                continue
+            try:
+                kwargs: dict[str, Any] = {
+                    "close_fds": True,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.DEVNULL,
+                    "stdin": subprocess.DEVNULL,
+                }
+                if os.name == "nt":
+                    creationflags = 0
+                    creationflags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    creationflags |= getattr(subprocess, "DETACHED_PROCESS", 0)
+                    creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    kwargs["creationflags"] = creationflags
+                new_proc = subprocess.Popen(list(spec.get("command") or []), **kwargs)
+            except Exception as exc:
+                logger.warning("Failed restarting live plot service group=%s error=%s", group_id, exc)
+                self._record_event_locked(
+                    "live_plot_restart_failed",
+                    {"group_id": group_id, "error": str(exc)},
+                )
+                continue
+            restarted = dict(spec)
+            restarted["process"] = new_proc
+            self._live_plot_processes.append(restarted)
+            self._record_event_locked(
+                "live_plot_restarted",
+                {"group_id": group_id, "pid": new_proc.pid},
+            )
 
     def _monitor_acquisition_locked(self, *, now_s: float) -> None:
         self._drain_acq_heartbeats_locked(now_s=now_s)
@@ -660,6 +1126,32 @@ class SupervisorRuntime:
             {"exitcode": exitcode, "reason": self._acq_failure_reason},
         )
         self._attempt_acq_restart_locked(reason=self._acq_failure_reason, now_s=now_s)
+
+    def _drain_recorder_heartbeats_locked(self, *, now_s: float) -> None:
+        q = self._recorder_heartbeat_queue
+        if q is None:
+            return
+        while True:
+            try:
+                heartbeat = q.get_nowait()
+            except queue.Empty:
+                break
+            except Exception:
+                break
+            if not isinstance(heartbeat, dict):
+                continue
+            self._recorder_last_heartbeat = heartbeat
+            self._recorder_last_heartbeat_s = now_s
+            self._recorder_state = "running"
+            output_path = heartbeat.get("output_path")
+            if output_path:
+                self._recorder_output_path = str(output_path)
+            hb_drop_raw = heartbeat.get("heartbeat_drop_count")
+            try:
+                hb_drop_count = max(0, int(hb_drop_raw))
+            except (TypeError, ValueError):
+                hb_drop_count = 0
+            self._recorder_heartbeat_drop_count = hb_drop_count
 
     def _drain_acq_heartbeats_locked(self, *, now_s: float) -> None:
         q = self._acq_heartbeat_queue
@@ -1143,6 +1635,7 @@ class SupervisorRuntime:
             logger.warning("Failed writing supervisor metrics row: %s", exc)
 
     def _stop_acquisition_locked(self, reason: str) -> None:
+        self._stop_live_plot_processes_locked()
         process = self._acq_process
         stop_event = self._acq_stop_event
         if stop_event is not None:
@@ -1157,6 +1650,7 @@ class SupervisorRuntime:
         self._acq_process = None
         self._acq_stop_event = None
         self._acq_heartbeat_queue = None
+        self._stop_recorder_locked()
         self._acq_state = "stopped"
         self._acq_failure_reason = reason
         self._acq_consecutive_restart_failures = 0
@@ -1171,6 +1665,14 @@ class SupervisorRuntime:
         self._acq_device_state_cache = {}
         self._acq_watchdog_armed = False
         self._acq_launch_started_s = None
+        self._recorder_state = "disabled"
+        self._recorder_failure_reason = None
+        self._recorder_last_heartbeat = None
+        self._recorder_last_heartbeat_s = None
+        self._recorder_heartbeat_drop_count = 0
+        self._recorder_output_path = None
+        self._live_plot_specs = []
+        self._live_plot_processes = []
         self._run_started_at = None
         self._run_context = None
         self._config_path = None

@@ -16,15 +16,8 @@ from src.core.config.models import SystemConfig
 from src.core.health.device_health import DeviceHealthRegistry
 from src.core.models import ReadMode, ReadSettings
 from src.core.sinks.base import BaseSink
-from src.core.sinks.csv_sink import CsvSink
 from src.core.sinks.zmq_publisher_sink import ZmqPublisherSink
 from src.drivers.session.factory import device_uses_visa
-
-# UI sink is optional to keep headless installs lean
-try:
-    from src.core.sinks.ui.sink import PyQtGraphSink
-except ImportError:  # pragma: no cover - UI extra not installed
-    PyQtGraphSink = None  # type: ignore
 
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin
@@ -84,6 +77,48 @@ class AcquisitionOrchestrator:
             self._device_health.ensure_device(device_id)
         device_options_by_id = {dev.id: dict(dev.options or {}) for dev in self.config.devices}
         channel_settings = build_channel_settings(self.config.signals)
+
+        if not self._sinks:
+            stream_cfg = self.config.stream
+            if stream_cfg.enabled:
+                self._sinks.append(
+                    ZmqPublisherSink(
+                        endpoint=stream_cfg.endpoint,
+                        topic_prefix=stream_cfg.topic_prefix,
+                        bind=stream_cfg.bind,
+                        sndhwm=stream_cfg.sndhwm,
+                        linger_ms=stream_cfg.linger_ms,
+                        subscriber_queue_size=stream_cfg.subscriber_queue_size,
+                    )
+                )
+            elif self.config.csv_sink.enabled or self.config.ui.enabled:
+                logger.warning(
+                    "Acquisition has external consumers configured but stream.enabled is false; no process-boundary data will be published"
+                )
+        ui_cfg = self.config.ui
+        if ui_cfg.enabled:
+            if self.config.stream.enabled:
+                logger.info(
+                    "UI plotting is externalized: acquisition publishes ZMQ only, live plot services consume the stream independently"
+                )
+            else:
+                logger.warning(
+                    "ui.enabled is set but stream.enabled is false. Acquisition no longer owns plot windows; enable stream and launch live-plot services from the UI."
+                )
+        for sink in self._sinks:
+            if hasattr(sink, "set_device_health_provider"):
+                try:
+                    sink.set_device_health_provider(self.device_health_snapshot)
+                except Exception:
+                    logger.exception("Failed binding device health provider to sink %s", sink)
+            try:
+                sink.attach(self.bus)
+            except ValueError as exc:
+                logger.error("Invalid configuration for sink %s: %s", sink, exc)
+            except RuntimeError as exc:
+                logger.error("Runtime error attaching sink %s: %s", sink, exc)
+            except Exception as exc:
+                logger.exception("Unexpected error attaching sink %s: %s", sink, exc)
 
         dev_reliability = self.config.reliability.device
         for device_id, driver in self._devices.items():
@@ -156,143 +191,6 @@ class AcquisitionOrchestrator:
                     "Failed to start plugin %s (%s): %s", plugin_cfg.id, plugin_cfg.type, exc
                 )
 
-        if not self._sinks:
-            cfg = self.config.csv_sink
-            if cfg.enabled:
-                optimal_flush = self._calculate_optimal_flush(self.config.signals)
-                logger.info(
-                    f"Using optimized flush_every: {optimal_flush} (based on {len(self.config.signals)} signals)"
-                )
-
-                self._sinks.append(
-                    CsvSink(
-                        directory=cfg.directory,
-                        filename=cfg.filename,
-                        flush_every=optimal_flush,
-                        queue_size=cfg.queue_size,
-                        flush_interval_s=cfg.flush_interval_s,
-                        fsync_interval_s=cfg.fsync_interval_s,
-                        topic_prefix=cfg.topic_prefix,
-                        auto_timestamp=cfg.auto_timestamp,
-                    )
-                )
-            stream_cfg = self.config.stream
-            if stream_cfg.enabled:
-                self._sinks.append(
-                    ZmqPublisherSink(
-                        endpoint=stream_cfg.endpoint,
-                        topic_prefix=stream_cfg.topic_prefix,
-                        bind=stream_cfg.bind,
-                        sndhwm=stream_cfg.sndhwm,
-                        linger_ms=stream_cfg.linger_ms,
-                        subscriber_queue_size=stream_cfg.subscriber_queue_size,
-                    )
-                )
-        ui_cfg = self.config.ui
-        if ui_cfg.enabled:
-            if PyQtGraphSink is None:
-                logger.warning("UI requested but ui extra missing; skipping PyQtGraph sink")
-            else:
-                all_signal_ids = [sig.id for sig in self.config.signals]
-                for plugin_cfg in self.config.plugins.global_plugins:
-                    all_signal_ids.extend([out.id for out in plugin_cfg.outputs])
-
-                if ui_cfg.groups:
-                    logger.info(f"Creating {len(ui_cfg.groups)} grouped UI windows")
-                    for group in ui_cfg.groups:
-                        if not group.enabled:
-                            logger.info(f"Skipping disabled group: {group.id}")
-                            continue
-
-                        group_signal_ids = set()
-                        for plot in group.plots:
-                            for curve in plot.curves:
-                                if curve.signal_id in all_signal_ids:
-                                    group_signal_ids.add(curve.signal_id)
-
-                        group_signal_ids = list(group_signal_ids)
-                        if not group_signal_ids:
-                            logger.warning(
-                                f"Plot group '{group.id}' has no valid signals, skipping"
-                            )
-                            continue
-
-                        group_ui_cfg = ui_cfg.model_copy()
-                        if group.refresh_hz is not None:
-                            group_ui_cfg.refresh_hz = group.refresh_hz
-                        if group.window_seconds is not None:
-                            group_ui_cfg.window_seconds = group.window_seconds
-                        if group.max_points is not None:
-                            group_ui_cfg.max_points = group.max_points
-                        if group.queue_size is not None:
-                            group_ui_cfg.queue_size = group.queue_size
-                        if group.display_points is not None:
-                            group_ui_cfg.display_points = group.display_points
-                        if group.ingest_nth is not None:
-                            group_ui_cfg.ingest_nth = group.ingest_nth
-                        if group.debug_monitor is not None:
-                            group_ui_cfg.debug_monitor = group.debug_monitor
-                        if group.debug_monitor_refresh_hz is not None:
-                            group_ui_cfg.debug_monitor_refresh_hz = group.debug_monitor_refresh_hz
-                        if group.debug_lag_warn_s is not None:
-                            group_ui_cfg.debug_lag_warn_s = group.debug_lag_warn_s
-                        if group.debug_lag_critical_s is not None:
-                            group_ui_cfg.debug_lag_critical_s = group.debug_lag_critical_s
-                        if group.debug_queue_warn_percent is not None:
-                            group_ui_cfg.debug_queue_warn_percent = group.debug_queue_warn_percent
-                        if group.debug_dropped_warn is not None:
-                            group_ui_cfg.debug_dropped_warn = group.debug_dropped_warn
-                        if group.debug_stale_warn_s is not None:
-                            group_ui_cfg.debug_stale_warn_s = group.debug_stale_warn_s
-                        if group.debug_metrics_csv is not None:
-                            group_ui_cfg.debug_metrics_csv = group.debug_metrics_csv
-                        if group.debug_metrics_filename is not None:
-                            group_ui_cfg.debug_metrics_filename = group.debug_metrics_filename
-                        if group.debug_metrics_directory is not None:
-                            group_ui_cfg.debug_metrics_directory = group.debug_metrics_directory
-                        if not group_ui_cfg.debug_metrics_directory:
-                            group_ui_cfg.debug_metrics_directory = self.config.csv_sink.directory
-                        group_ui_cfg.plots = group.plots
-
-                        logger.info(
-                            f"Creating UI sink for plot group '{group.id}' with {len(group.plots)} plots and {len(group_signal_ids)} signals"
-                        )
-                        self._sinks.append(
-                            PyQtGraphSink(
-                                group_ui_cfg,
-                                group_signal_ids,
-                                group_id=group.id,
-                                window_title=group.name,
-                            )
-                        )
-                else:
-                    logger.info("Creating single UI window")
-                    if not ui_cfg.debug_metrics_directory:
-                        ui_cfg = ui_cfg.model_copy()
-                        ui_cfg.debug_metrics_directory = self.config.csv_sink.directory
-                    self._sinks.append(
-                        PyQtGraphSink(
-                            ui_cfg,
-                            all_signal_ids,
-                            group_id="default",
-                            window_title="LabDAQ Live Plot",
-                        )
-                    )
-        for sink in self._sinks:
-            if hasattr(sink, "set_device_health_provider"):
-                try:
-                    sink.set_device_health_provider(self.device_health_snapshot)
-                except Exception:
-                    logger.exception("Failed binding device health provider to sink %s", sink)
-            try:
-                sink.attach(self.bus)
-            except ValueError as exc:
-                logger.error("Invalid configuration for sink %s: %s", sink, exc)
-            except RuntimeError as exc:
-                logger.error("Runtime error attaching sink %s: %s", sink, exc)
-            except Exception as exc:
-                logger.exception("Unexpected error attaching sink %s: %s", sink, exc)
-
     def stop(self) -> None:
         """Stop all workers, plugins, and sinks gracefully."""
         logger.info("Stopping acquisition orchestrator...")
@@ -343,23 +241,6 @@ class AcquisitionOrchestrator:
         return self._device_health.summary()
 
     def csv_sink_stats(self) -> dict[str, object]:
-        for sink in self._sinks:
-            if isinstance(sink, CsvSink) and hasattr(sink, "stats"):
-                try:
-                    stats = sink.stats()
-                    return {
-                        "batches_received": stats.batches_received,
-                        "buffered_batches": stats.buffered_batches,
-                        "max_buffered_batches": stats.max_buffered_batches,
-                        "rows_written": stats.rows_written,
-                        "flush_count": stats.flush_count,
-                        "fsync_count": stats.fsync_count,
-                        "write_errors": stats.write_errors,
-                        "last_flush_age_s": stats.last_flush_age_s,
-                    }
-                except Exception:
-                    logger.debug("Failed collecting CSV sink stats", exc_info=True)
-                    return {}
         return {}
 
     def plugin_worker_stats(self) -> list[dict[str, object]]:

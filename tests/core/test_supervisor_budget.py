@@ -74,6 +74,29 @@ class _FailingStartProcess(_FakeProcess):
         raise RuntimeError("start boom")
 
 
+class _FakePopen:
+    _next_pid = 9000
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        self.pid = _FakePopen._next_pid
+        _FakePopen._next_pid += 1
+        self.returncode = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.returncode = 0
+
+    def wait(self, timeout: float | None = None) -> int:
+        _ = timeout
+        self.returncode = 0
+        return 0
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+
 class _FakeNotificationManager:
     def __init__(self) -> None:
         self.submissions: list[dict[str, str]] = []
@@ -100,7 +123,13 @@ def supervisor_runtime(
     tmp_path: Path,
 ) -> tuple[SupervisorRuntime, Path]:
     config_path = tmp_path / "config.yaml"
-    config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "csv_sink:\n"
+        "  enabled: false\n",
+        encoding="utf-8",
+    )
 
     monkeypatch.setattr(
         "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
@@ -150,6 +179,28 @@ def test_start_run_with_ui_lease_marks_connected(
     runtime.handle_command("stop_run", {"reason": "test_teardown"})
 
 
+def test_status_snapshot_exposes_managed_services_registry(
+    supervisor_runtime: tuple[SupervisorRuntime, Path],
+) -> None:
+    runtime, config_path = supervisor_runtime
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": 1234},
+    )
+    assert response["ok"] is True
+
+    status = response["status"]
+    services = status.get("services")
+    assert isinstance(services, list) and services
+
+    by_kind = {str(item.get("identity", {}).get("kind")): item for item in services}
+    assert by_kind["supervisor"]["state"] == "running"
+    assert by_kind["acquisition"]["state"] == "running"
+    assert by_kind["recorder"]["state"] == "disabled"
+
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+
+
 def test_start_run_writes_metrics_into_configured_output_directory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -157,7 +208,11 @@ def test_start_run_writes_metrics_into_configured_output_directory(
     out_dir = tmp_path / "data_sharp"
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
-        f"devices: []\nsignals: []\ncsv_sink:\n  directory: {out_dir.as_posix()}\n",
+        f"devices: []\n"
+        f"signals: []\n"
+        f"stream:\n  enabled: true\n"
+        f"csv_sink:\n"
+        f"  directory: {out_dir.as_posix()}\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -173,6 +228,14 @@ def test_start_run_writes_metrics_into_configured_output_directory(
         lambda maxsize=0: queue.Queue(maxsize=maxsize),
     )
     monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FakeProcess)
+    monkeypatch.setattr(
+        SupervisorRuntime,
+        "_wait_for_recorder_ready_locked",
+        lambda self, timeout_s: (
+            setattr(self, "_recorder_state", "running"),
+            setattr(self, "_recorder_output_path", str(out_dir / "labdaq.csv")),
+        ),
+    )
 
     runtime = SupervisorRuntime()
     response = runtime.handle_command(
@@ -257,7 +320,13 @@ def test_start_run_failure_rolls_back_state(
     tmp_path: Path,
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "csv_sink:\n"
+        "  enabled: false\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
     )
@@ -290,7 +359,13 @@ def test_start_run_preflight_failure_returns_structured_error(
     tmp_path: Path,
 ) -> None:
     config_path = tmp_path / "config.yaml"
-    config_path.write_text("devices: []\nsignals: []\n", encoding="utf-8")
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "csv_sink:\n"
+        "  enabled: false\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
     )
@@ -428,6 +503,72 @@ def test_watchdog_restarts_after_startup_grace_expires(
     runtime.handle_command("stop_run", {"reason": "test_teardown"})
 
 
+def test_start_run_launches_recorder_and_grouped_live_plot_services(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "devices: []\n"
+        "signals: []\n"
+        "stream:\n"
+        "  enabled: true\n"
+        "csv_sink:\n"
+        "  enabled: true\n"
+        f"  directory: {tmp_path.as_posix()}\n"
+        "ui:\n"
+        "  enabled: true\n"
+        "  groups:\n"
+        "    - id: group_a\n"
+        "      name: Group A\n"
+        "      plots: []\n"
+        "    - id: group_b\n"
+        "      name: Group B\n"
+        "      plots: []\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "src.core.services.supervisor.check_ni_visa_available", lambda: (True, "ok")
+    )
+    monkeypatch.setattr(
+        "src.core.services.supervisor.run_startup_preflight",
+        lambda _config_path: StartupPreflightResult.pass_result(),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Event", _FakeEvent)
+    monkeypatch.setattr(
+        "src.core.services.supervisor.mp.Queue",
+        lambda maxsize=0: queue.Queue(maxsize=maxsize),
+    )
+    monkeypatch.setattr("src.core.services.supervisor.mp.Process", _FakeProcess)
+    monkeypatch.setattr("src.core.services.supervisor.subprocess.Popen", _FakePopen)
+    monkeypatch.setattr(
+        SupervisorRuntime,
+        "_wait_for_recorder_ready_locked",
+        lambda self, timeout_s: (
+            setattr(self, "_recorder_state", "running"),
+            setattr(self, "_recorder_output_path", str(tmp_path / "labdaq.csv")),
+        ),
+    )
+
+    runtime = SupervisorRuntime()
+    response = runtime.handle_command(
+        "start_run",
+        {"config_path": str(config_path), "ui_pid": None},
+    )
+
+    assert response["ok"] is True
+    status = response["status"]
+    assert status["recorder_state"] == "running"
+    assert status["recorder_pid"] is not None
+    assert len(status["live_plot_services"]) == 2
+    assert {item["group_id"] for item in status["live_plot_services"]} == {"group_a", "group_b"}
+
+    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+    stopped = runtime.status_snapshot()
+    assert stopped["recorder_state"] == "disabled"
+    assert stopped["live_plot_services"] == []
+
+
 def test_acquisition_halted_notification_emitted_on_restart_budget_exhaustion(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -436,6 +577,8 @@ def test_acquisition_halted_notification_emitted_on_restart_budget_exhaustion(
     config_path.write_text(
         "devices: []\n"
         "signals: []\n"
+        "csv_sink:\n"
+        "  enabled: false\n"
         "notifications:\n"
         "  enabled: true\n"
         "  recipients: [expert@cern.ch]\n"
@@ -490,6 +633,8 @@ def test_device_unavailable_notification_emitted_on_transition(
     config_path.write_text(
         "devices: []\n"
         "signals: []\n"
+        "csv_sink:\n"
+        "  enabled: false\n"
         "notifications:\n"
         "  enabled: true\n"
         "  recipients: [expert@cern.ch]\n"

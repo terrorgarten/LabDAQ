@@ -1,1 +1,1 @@
-"""Runtime services (supervisor, acquisition service, control protocol)."""
+"""Runtime services, shared service contracts, and supervisor control protocol."""

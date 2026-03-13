@@ -78,7 +78,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_status_failure_log_s = 0.0
         self._last_status_signature: Optional[tuple] = None
         self._ui_log_handler: Optional[LogHandler] = None
-
         self._lease_timer = QtCore.QTimer(self)
         self._lease_timer.setInterval(1000)
         self._lease_timer.timeout.connect(self._send_ui_lease)
@@ -960,10 +959,6 @@ class MainWindow(QtWidgets.QMainWindow):
                     )
                     self._sync_runtime_controls(active=False, state="idle")
                     return
-
-                if "ui" not in config_dict:
-                    config_dict["ui"] = {}
-                config_dict["ui"]["enabled"] = True
 
                 self._log_notification_configuration(
                     config_dict,

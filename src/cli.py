@@ -18,6 +18,11 @@ from src.core.logging_config import (
     setup_colored_logging,
 )
 from src.core.services.protocol import (
+    COMMAND_RESTART_UI,
+    COMMAND_SHUTDOWN_SUPERVISOR,
+    COMMAND_START_RUN,
+    COMMAND_STATUS,
+    COMMAND_STOP_RUN,
     SupervisorClientError,
     build_labdaq_command,
     ensure_supervisor_running,
@@ -40,7 +45,7 @@ def run_acquisition(config_path: Path) -> None:
     try:
         ensure_supervisor_running()
         response = send_supervisor_command(
-            "start_run",
+            COMMAND_START_RUN,
             payload={
                 "config_path": str(config_path),
                 "ui_pid": None,
@@ -89,7 +94,7 @@ def run_acquisition(config_path: Path) -> None:
         while True:
             try:
                 time.sleep(1.0)
-                status_resp = send_supervisor_command("status", timeout_s=2.0)
+                status_resp = send_supervisor_command(COMMAND_STATUS, timeout_s=2.0)
                 if not status_resp.get("ok"):
                     continue
                 current = status_resp.get("status", {})
@@ -116,7 +121,7 @@ def run_acquisition(config_path: Path) -> None:
         if started:
             try:
                 stop_response = send_supervisor_command(
-                    "stop_run",
+                    COMMAND_STOP_RUN,
                     payload={"reason": "cli_ctrl_c"},
                     timeout_s=5.0,
                 )
@@ -157,22 +162,22 @@ def run_ctl(action: str, *, config: Path | None = None) -> None:
     try:
         if action == "status":
             try:
-                response = send_supervisor_command("status")
+                response = send_supervisor_command(COMMAND_STATUS)
             except SupervisorClientError:
                 response = {"ok": False, "error": "supervisor_not_running"}
         elif action == "stop":
-            response = send_supervisor_command("stop_run", payload={"reason": "cli_stop"})
+            response = send_supervisor_command(COMMAND_STOP_RUN, payload={"reason": "cli_stop"})
         elif action == "restart-ui":
-            response = send_supervisor_command("restart_ui")
+            response = send_supervisor_command(COMMAND_RESTART_UI)
         elif action == "shutdown-supervisor":
-            response = send_supervisor_command("shutdown_supervisor")
+            response = send_supervisor_command(COMMAND_SHUTDOWN_SUPERVISOR)
         elif action == "start-run":
             ensure_supervisor_running()
             if config is None:
                 logger.error("ctl start-run requires --config")
                 sys.exit(1)
             response = send_supervisor_command(
-                "start_run",
+                COMMAND_START_RUN,
                 payload={
                     "config_path": str(config),
                     "ui_pid": None,
@@ -246,6 +251,27 @@ def main() -> None:
 
     subparsers.add_parser("gui", help="Launch the graphical user interface")
     subparsers.add_parser("supervisor", help="Run supervisor service")
+    recorder_parser = subparsers.add_parser(
+        "recorder",
+        help="Run a standalone recorder service subscribed to the ZMQ data stream",
+    )
+    recorder_parser.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="Path to run config snapshot",
+    )
+    live_plot_parser = subparsers.add_parser(
+        "live-plot",
+        help="Run a standalone live plot consumer service",
+    )
+    live_plot_parser.add_argument("--config", type=Path, required=True, help="Path to run config snapshot")
+    live_plot_parser.add_argument(
+        "--group",
+        type=str,
+        default=None,
+        help="Plot group id to launch when ui.groups are configured",
+    )
 
     ctl_parser = subparsers.add_parser("ctl", help="Control/query supervisor")
     ctl_subparsers = ctl_parser.add_subparsers(dest="ctl_action", required=True)
@@ -278,6 +304,34 @@ def main() -> None:
             gui_main()
         except ImportError as exc:
             logger.error("Failed to launch GUI. Ensure 'ui' dependencies are installed: %s", exc)
+            sys.exit(1)
+    elif args.command == "live-plot":
+        try:
+            from src.core.services.live_plot_service import run_live_plot_service
+
+            run_live_plot_service(args.config, group_id=args.group)
+        except ImportError as exc:
+            logger.error(
+                "Failed to launch live plot service. Ensure 'ui' dependencies are installed: %s",
+                exc,
+            )
+            sys.exit(1)
+    elif args.command == "recorder":
+        try:
+            from src.core.runtime_context import RunContext
+            from src.core.services.recorder_service import run_recorder_service
+
+            run_context = RunContext.create(prefix="recorder-cli")
+            stop_event = multiprocessing.Event()
+            run_recorder_service(
+                config_path=str(args.config),
+                stop_event=stop_event,
+                run_context_fields=run_context.as_log_fields(),
+                heartbeat_queue=None,
+                heartbeat_interval_s=1.0,
+            )
+        except ImportError as exc:
+            logger.error("Failed to launch recorder service: %s", exc)
             sys.exit(1)
     elif args.command == "supervisor":
         run_supervisor()
