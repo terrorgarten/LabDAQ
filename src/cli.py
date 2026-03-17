@@ -24,6 +24,7 @@ from src.core.services.protocol import (
     send_supervisor_command,
 )
 from src.core.services.supervisor import run_supervisor_server
+from src.core.utilities.csv_verticalize import verticalize_csv_output
 
 logger = logging.getLogger(__name__)
 setup_colored_logging(level=logging.INFO)
@@ -144,6 +145,11 @@ def run_supervisor() -> None:
     run_supervisor_server()
 
 
+def run_csv_verticalize(input_path: Path, *, output_path: Path | None = None) -> None:
+    output = verticalize_csv_output(input_path, output_path)
+    logger.info("Verticalized CSV written to %s", output)
+
+
 def run_ctl(action: str, *, config: Path | None = None) -> None:
     if action == "ensure-supervisor":
         try:
@@ -244,6 +250,17 @@ def main() -> None:
         help="Enable tracemalloc memory tracking (adds overhead)",
     )
 
+    verticalize_parser = subparsers.add_parser(
+        "csv-verticalize",
+        help="Convert a flat LabDAQ CSV into per-signal timestamp/value columns",
+    )
+    verticalize_parser.add_argument("input", type=Path, help="Input LabDAQ CSV path")
+    verticalize_parser.add_argument(
+        "--output",
+        type=Path,
+        help="Optional output CSV path (defaults to <input>_vertical.csv)",
+    )
+
     subparsers.add_parser("gui", help="Launch the graphical user interface")
     subparsers.add_parser("supervisor", help="Run supervisor service")
 
@@ -271,6 +288,8 @@ def main() -> None:
             out_dir=args.out,
             enable_tracemalloc=bool(args.tracemalloc),
         )
+    elif args.command == "csv-verticalize":
+        run_csv_verticalize(args.input, output_path=args.output)
     elif args.command == "gui":
         try:
             from src.ui.main_window import main as gui_main
