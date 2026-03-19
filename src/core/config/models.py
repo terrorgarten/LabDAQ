@@ -8,7 +8,12 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, RootModel, field_validator, model_validator
 
-from src.core.models import ReadMode, ReadSettings
+from src.core.contracts import ReadMode, ReadSettings
+
+DEFAULT_NOTIFICATION_SMTP_HOST = "cernmx.cern.ch"
+DEFAULT_NOTIFICATION_SMTP_PORT = 25
+DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS = False
+DEFAULT_NOTIFICATION_FROM_ADDR = "yourservice-noreply@cern.ch"
 
 
 class DeviceConfig(BaseModel):
@@ -192,7 +197,7 @@ class UiConfig(BaseModel):
     refresh_hz: float = Field(default=30.0, gt=0.0, le=120.0)
     window_seconds: float = Field(default=30.0, gt=0.1, le=259200.0)  # Max 72h
     max_points: int = Field(default=10000, ge=100, le=500000)  # Support up to 500k points
-    queue_size: int = Field(default=2, ge=1, le=64)  # IPC mailbox depth
+    queue_size: int = Field(default=8, ge=1, le=64)  # IPC mailbox depth
     decimation: Literal["minmax", "raw", "lttb", "average", "nth"] = "minmax"
     display_points: int = Field(default=2000, ge=100, le=10000)  # Points actually rendered
     ingest_nth: int = Field(
@@ -253,12 +258,12 @@ class NotificationEventsConfig(BaseModel):
 
 
 class SmtpNotificationConfig(BaseModel):
-    host: str | None = None
-    port: int = Field(default=587, ge=1, le=65535)
-    use_starttls: bool = True
+    host: str | None = DEFAULT_NOTIFICATION_SMTP_HOST
+    port: int = Field(default=DEFAULT_NOTIFICATION_SMTP_PORT, ge=1, le=65535)
+    use_starttls: bool = DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS
     username: str | None = None
     password_env_var: str | None = None
-    from_addr: str | None = None
+    from_addr: str | None = DEFAULT_NOTIFICATION_FROM_ADDR
     timeout_s: float = Field(default=10.0, gt=0.1, le=120.0)
 
     @field_validator("host", "username", "password_env_var", "from_addr")
@@ -334,6 +339,27 @@ class SystemConfig(BaseModel):
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     reliability: ReliabilityConfig = Field(default_factory=ReliabilityConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_service_topology(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        normalized = dict(data)
+        csv_cfg = normalized.get("csv_sink")
+        ui_cfg = normalized.get("ui")
+        stream_cfg_raw = normalized.get("stream")
+        csv_enabled = not isinstance(csv_cfg, dict) or bool(csv_cfg.get("enabled", True))
+        ui_enabled = isinstance(ui_cfg, dict) and bool(ui_cfg.get("enabled", False))
+        stream_cfg = dict(stream_cfg_raw) if isinstance(stream_cfg_raw, dict) else {}
+        if csv_enabled or ui_enabled:
+            stream_cfg["enabled"] = True
+            if not str(stream_cfg.get("endpoint") or "").strip():
+                stream_cfg["endpoint"] = "tcp://127.0.0.1:5556"
+            if not str(stream_cfg.get("topic_prefix") or "").strip():
+                stream_cfg["topic_prefix"] = "data."
+        normalized["stream"] = stream_cfg
+        return normalized
 
     @model_validator(mode="after")
     def validate_references(self) -> "SystemConfig":

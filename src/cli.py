@@ -10,14 +10,14 @@ import sys
 import time
 from pathlib import Path
 
-from src.core.acquisition.scanner import DeviceScanner
-from src.core.bench import run_bench
 from src.core.logging_config import (
     clear_runtime_log_context,
     set_runtime_log_context,
     setup_colored_logging,
 )
-from src.core.services.protocol import (
+from src.core.services.acquisition import run_bench
+from src.core.services.acquisition.runtime import DeviceScanner
+from src.core.services.common.protocol import (
     COMMAND_RESTART_UI,
     COMMAND_SHUTDOWN_SUPERVISOR,
     COMMAND_START_RUN,
@@ -28,11 +28,17 @@ from src.core.services.protocol import (
     ensure_supervisor_running,
     send_supervisor_command,
 )
-from src.core.services.supervisor import run_supervisor_server
+from src.core.services.common.status_snapshot import (
+    run_context,
+    service_ready,
+    service_reason,
+    service_state,
+)
+from src.core.services.supervisor.service import run_supervisor_server
 
 logger = logging.getLogger(__name__)
 setup_colored_logging(level=logging.INFO)
-START_RUN_TIMEOUT_S = 20.0
+START_RUN_TIMEOUT_S = 45.0
 
 
 def run_acquisition(config_path: Path) -> None:
@@ -75,9 +81,10 @@ def run_acquisition(config_path: Path) -> None:
 
         status = response.get("status", {})
         if isinstance(status, dict):
-            run_id = status.get("run_id")
-            session_id = status.get("session_id")
-            restart_attempt = status.get("restart_attempt")
+            context = run_context(status)
+            run_id = context.get("run_id")
+            session_id = context.get("session_id")
+            restart_attempt = context.get("restart_attempt")
             try:
                 restart_attempt_int = int(restart_attempt)
             except (TypeError, ValueError):
@@ -100,12 +107,13 @@ def run_acquisition(config_path: Path) -> None:
                 current = status_resp.get("status", {})
                 if not isinstance(current, dict):
                     continue
+                acq_state = service_state(current, "acquisition", default="unknown")
                 is_running = bool(
-                    current.get("acq_alive") and current.get("acq_state") == "running"
+                    service_ready(current, "acquisition") and acq_state == "running"
                 )
                 if is_running:
                     continue
-                reason = current.get("acq_failure_reason") or current.get("acq_state")
+                reason = service_reason(current, "acquisition") or acq_state
                 logger.error("Acquisition stopped unexpectedly: %s", reason)
                 sys.exit(2)
             except KeyboardInterrupt:
@@ -307,7 +315,7 @@ def main() -> None:
             sys.exit(1)
     elif args.command == "live-plot":
         try:
-            from src.core.services.live_plot_service import run_live_plot_service
+            from src.core.services.live_plot.service import run_live_plot_service
 
             run_live_plot_service(args.config, group_id=args.group)
         except ImportError as exc:
@@ -319,7 +327,7 @@ def main() -> None:
     elif args.command == "recorder":
         try:
             from src.core.runtime_context import RunContext
-            from src.core.services.recorder_service import run_recorder_service
+            from src.core.services.recorder.service import run_recorder_service
 
             run_context = RunContext.create(prefix="recorder-cli")
             stop_event = multiprocessing.Event()

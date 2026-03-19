@@ -8,8 +8,9 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Deque, Dict, List
 
-from src.core.bus.base import AbstractBus, Subscription
-from src.core.models import DataSource, SampleBatch, SampleChunk
+from src.core.services.acquisition.runtime.bus import AbstractBus, Subscription
+from src.core.contracts import DataSource, SampleBatch, SampleChunk
+from src.core.services.common.transport import build_data_topic
 from src.plugins.base import BaseSignalPlugin
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ class PluginWorker(threading.Thread):
         import time
 
         # Subscribe to all input signals
-        topics = [f"data.{sig_id}" for sig_id in self.plugin.input_signals]
+        topics = [build_data_topic(sig_id) for sig_id in self.plugin.input_signals]
         sub = self.bus.subscribe(
             topics,
             self._handle_batch,
@@ -268,7 +269,7 @@ class PluginWorker(threading.Thread):
                 kind=chunk.meta.get("kind", "time_series"),
                 data_source=data_source,
             )
-            topic = f"data.{chunk.signal_id}"
+            topic = build_data_topic(chunk.signal_id)
             try:
                 self.bus.publish(topic, batch)
                 logger.debug("%s published %s (%d samples)", self.name, topic, batch.values.size)

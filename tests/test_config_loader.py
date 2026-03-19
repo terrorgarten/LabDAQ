@@ -31,6 +31,31 @@ def test_load_system_config(tmp_path: Path) -> None:
     cfg = load_system_config(file_path)
     assert cfg.devices[0].id == "dev1"
     assert cfg.signals[0].device == "dev1"
+    assert cfg.ui.queue_size == 8
+
+
+def test_notifications_default_to_cern_anonymous_smtp(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    cfg = load_system_config(file_path)
+    assert cfg.notifications.enabled is False
+    assert cfg.notifications.recipients == []
+    assert cfg.notifications.smtp.host == "cernmx.cern.ch"
+    assert cfg.notifications.smtp.port == 25
+    assert cfg.notifications.smtp.use_starttls is False
+    assert cfg.notifications.smtp.username is None
+    assert cfg.notifications.smtp.from_addr == "yourservice-noreply@cern.ch"
 
 
 def test_signal_references_unknown_device(tmp_path: Path) -> None:

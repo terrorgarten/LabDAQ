@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from src.core.models import DataSource, SampleChunk
+from src.core.contracts import DataSource, SampleChunk
 
 logger = logging.getLogger(__name__)
 
