@@ -5,11 +5,15 @@ __pycache__/
 
 # Test/runtime caches
 .pytest_cache/
+.pytest_tmp/
 .tmp/
 .tmp_pytest/
 .tmp_pytest_local/
+.tmp_pytest_runtime/
+.tmp_test_fixtures/
 pytest_tmp_run_refactor/
 pytest-cache-files-*/
+.integration_tmp/
 data/pytest_tmp/
 data/pytest_tmp_run_supervisor/
 
