@@ -11,7 +11,13 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pyvisa
 from PyQt5 import QtCore, QtWidgets
-from src.core.models import ReadMode, ReadSettings
+from src.core.config.models import (
+    DEFAULT_NOTIFICATION_FROM_ADDR,
+    DEFAULT_NOTIFICATION_SMTP_HOST,
+    DEFAULT_NOTIFICATION_SMTP_PORT,
+    DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS,
+)
+from src.core.contracts import ReadMode, ReadSettings
 from src.drivers.registry import (
     discover_driver_cls,
     get_driver_class,
@@ -25,16 +31,21 @@ from src.ui.common_controls import (
     format_number_with_spaces,
     setup_table_shortcuts,
 )
-from src.ui.config_dialogs import (
+from .config_dialogs import (
     DeviceConfigDialog,
     PlotConfigDialog,
     PlotGroupDialog,
     PluginConfigDialog,
     SignalConfigDialog,
 )
-from src.ui.config_widgets import CsvConfigWidget, DebugUiConfigWidget, NotificationsConfigWidget
+from .config_widgets import (
+    CsvConfigWidget,
+    DebugUiConfigWidget,
+    NotificationsConfigWidget,
+)
 from src.ui.main_window_helpers import _build_default_device_id
 from src.ui.theme import configure_table_modern
+from .plot_group_dialog import _plot_signature, infer_plot_group_id
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +76,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "device_unable_to_restart": True,
             },
             "smtp": {
-                "host": None,
-                "port": 587,
-                "use_starttls": True,
+                "host": DEFAULT_NOTIFICATION_SMTP_HOST,
+                "port": DEFAULT_NOTIFICATION_SMTP_PORT,
+                "use_starttls": DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS,
                 "username": None,
-                "from_addr": None,
+                "from_addr": DEFAULT_NOTIFICATION_FROM_ADDR,
                 "timeout_s": 10.0,
             },
         }
@@ -77,13 +88,32 @@ class ConfigEditorWidget(QtWidgets.QWidget):
     @staticmethod
     def _default_stream_config() -> Dict[str, Any]:
         return {
-            "enabled": False,
+            "enabled": True,
             "endpoint": "tcp://127.0.0.1:5556",
             "topic_prefix": "data.",
             "bind": True,
             "sndhwm": 1000,
             "linger_ms": 0,
         }
+
+    @classmethod
+    def _normalize_stream_config(
+        cls,
+        stream_config: Dict[str, Any] | None,
+        *,
+        csv_enabled: bool,
+        ui_enabled: bool,
+    ) -> Dict[str, Any]:
+        normalized = cls._default_stream_config()
+        if isinstance(stream_config, dict):
+            normalized.update(copy.deepcopy(stream_config))
+        if csv_enabled or ui_enabled:
+            normalized["enabled"] = True
+            if not str(normalized.get("endpoint") or "").strip():
+                normalized["endpoint"] = "tcp://127.0.0.1:5556"
+            if not str(normalized.get("topic_prefix") or "").strip():
+                normalized["topic_prefix"] = "data."
+        return normalized
 
     def __init__(self):
         super().__init__()
@@ -296,8 +326,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plot_layout.setContentsMargins(12, 12, 12, 12)
 
         self.plot_table = QtWidgets.QTableWidget()
-        self.plot_table.setColumnCount(3)
-        self.plot_table.setHorizontalHeaderLabels(["Title", "X Label", "Y Label"])
+        self.plot_table.setColumnCount(4)
+        self.plot_table.setHorizontalHeaderLabels(["Title", "X Label", "Y Label", "Signals"])
         self.plot_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.plot_table.setEditTriggers(
             QtWidgets.QAbstractItemView.NoEditTriggers
@@ -305,9 +335,17 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.plot_table.doubleClicked.connect(self._edit_plot)
         configure_table_modern(self.plot_table)
         self.plot_table.horizontalHeader().setSectionResizeMode(
-            QtWidgets.QHeaderView.ResizeToContents
+            0, QtWidgets.QHeaderView.ResizeToContents
         )
-        self.plot_table.horizontalHeader().setStretchLastSection(True)
+        self.plot_table.horizontalHeader().setSectionResizeMode(
+            1, QtWidgets.QHeaderView.ResizeToContents
+        )
+        self.plot_table.horizontalHeader().setSectionResizeMode(
+            2, QtWidgets.QHeaderView.ResizeToContents
+        )
+        self.plot_table.horizontalHeader().setSectionResizeMode(
+            3, QtWidgets.QHeaderView.Stretch
+        )
         plot_layout.addWidget(self.plot_table)
 
         plot_btns = QtWidgets.QHBoxLayout()
@@ -400,11 +438,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         # Queue Size
         self.queue_size_spin = QtWidgets.QSpinBox()
         self.queue_size_spin.setRange(1, 64)
-        self.queue_size_spin.setValue(2)
+        self.queue_size_spin.setValue(8)
         self.queue_size_spin.setToolTip(
             "Cross-process mailbox depth for UI updates\n"
-            "2 = Light runs only\n"
-            "4-8 = Recommended for long multi-device runs\n"
+            "8 = Recommended starting point\n"
+            "12-16 = Safer for bursty multi-device runs\n"
             "Use higher values only when the debug metrics show the mailbox hitting its limit"
         )
         self.queue_size_spin.valueChanged.connect(lambda: self.config_changed.emit())
@@ -514,6 +552,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_single_group.setToolTip("Create one group with all plots (default behavior)")
         self.btn_single_group.clicked.connect(self._create_single_default_group)
         groups_btns.addWidget(self.btn_single_group)
+
+        self.btn_add_ungrouped = QtWidgets.QPushButton("Add Ungrouped Plots to New Group")
+        self.btn_add_ungrouped.setToolTip("Create a new group from plots not currently assigned to any group")
+        self.btn_add_ungrouped.clicked.connect(self._add_ungrouped_plots_to_new_group)
+        groups_btns.addWidget(self.btn_add_ungrouped)
 
         groups_layout.addLayout(groups_btns)
 
@@ -771,6 +814,22 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             for output in plugin.get("outputs", []):
                 if self._normalize_id(output.get("id", "")) == candidate:
                     return False
+        return True
+
+    def _is_group_id_available(
+        self,
+        group_id: str,
+        *,
+        ignore_group_index: int | None = None,
+    ) -> bool:
+        candidate = self._normalize_id(group_id)
+        if not candidate:
+            return False
+        for idx, group in enumerate(self.plot_groups):
+            if ignore_group_index is not None and idx == ignore_group_index:
+                continue
+            if self._normalize_id(group.get("id", "")) == candidate:
+                return False
         return True
 
     def _apply_device_id_rename(self, old_id: str, new_id: str) -> None:
@@ -1326,6 +1385,16 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self.plot_table.setItem(i, 0, QtWidgets.QTableWidgetItem(plot.get("title", "")))
             self.plot_table.setItem(i, 1, QtWidgets.QTableWidgetItem(plot.get("x_axis_label", "")))
             self.plot_table.setItem(i, 2, QtWidgets.QTableWidgetItem(plot.get("y_axis_label", "")))
+            signal_ids = [
+                self._normalize_id(curve.get("signal_id", ""))
+                for curve in plot.get("curves", [])
+                if self._normalize_id(curve.get("signal_id", ""))
+            ]
+            signals_text = ", ".join(signal_ids) if signal_ids else "-"
+            signals_item = QtWidgets.QTableWidgetItem(signals_text)
+            if signal_ids:
+                signals_item.setToolTip(f"{len(signal_ids)} signal(s): {signals_text}")
+            self.plot_table.setItem(i, 3, signals_item)
         self._refresh_summary_banner()
         self._update_action_buttons_state()
 
@@ -1908,9 +1977,18 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self,
             available_plots=self.plots,
             global_ui_defaults=self._current_global_ui_defaults(),
+            existing_groups=self.plot_groups,
         )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.plot_groups.append(dlg.get_config())
+            group_cfg = dlg.get_config()
+            if not self._is_group_id_available(group_cfg.get("id", "")):
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Validation Error",
+                    f"Plot group ID '{group_cfg.get('id', '')}' already exists. Rename the window to make the ID unique.",
+                )
+                return
+            self.plot_groups.append(group_cfg)
             self._refresh_groups_table()
             self.config_changed.emit()
 
@@ -1928,9 +2006,18 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             group,
             self.plots,
             global_ui_defaults=self._current_global_ui_defaults(),
+            existing_groups=self.plot_groups,
         )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            self.plot_groups[row] = dlg.get_config()
+            group_cfg = dlg.get_config()
+            if not self._is_group_id_available(group_cfg.get("id", ""), ignore_group_index=row):
+                QtWidgets.QMessageBox.warning(
+                    self,
+                    "Validation Error",
+                    f"Plot group ID '{group_cfg.get('id', '')}' already exists. Rename the window to make the ID unique.",
+                )
+                return
+            self.plot_groups[row] = group_cfg
             self._refresh_groups_table()
             self.config_changed.emit()
 
@@ -2079,6 +2166,72 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self, "Success", f"Created default group with {len(self.plots)} plot(s)."
         )
 
+    def _build_unique_group_name(self, base_name: str) -> str:
+        normalized_base = self._normalize_id(base_name) or "New Group"
+        existing_names = {
+            self._normalize_id(group.get("name", ""))
+            for group in self.plot_groups
+            if self._normalize_id(group.get("name", ""))
+        }
+        if normalized_base not in existing_names and self._is_group_id_available(
+            infer_plot_group_id(normalized_base)
+        ):
+            return normalized_base
+
+        suffix = 2
+        while True:
+            candidate = f"{normalized_base} {suffix}"
+            if candidate not in existing_names and self._is_group_id_available(
+                infer_plot_group_id(candidate)
+            ):
+                return candidate
+            suffix += 1
+
+    def _add_ungrouped_plots_to_new_group(self):
+        """Create a new group from plots that are not currently assigned to any group."""
+        if not self._ensure_editable():
+            return
+        if not self.plots:
+            QtWidgets.QMessageBox.warning(self, "No Plots", "Please configure plots first.")
+            return
+
+        grouped_signatures = {
+            _plot_signature(plot)
+            for group in self.plot_groups
+            for plot in group.get("plots", [])
+            if isinstance(plot, dict)
+        }
+        ungrouped_plots = [
+            copy.deepcopy(plot)
+            for plot in self.plots
+            if _plot_signature(plot) not in grouped_signatures
+        ]
+
+        if not ungrouped_plots:
+            QtWidgets.QMessageBox.information(
+                self,
+                "No Ungrouped Plots",
+                "All plots are already assigned to a group.",
+            )
+            return
+
+        group_name = self._build_unique_group_name("Ungrouped Plots")
+        self.plot_groups.append(
+            {
+                "id": infer_plot_group_id(group_name),
+                "name": group_name,
+                "plots": ungrouped_plots,
+                "enabled": True,
+            }
+        )
+        self._refresh_groups_table()
+        self.config_changed.emit()
+        QtWidgets.QMessageBox.information(
+            self,
+            "Success",
+            f"Created '{group_name}' with {len(ungrouped_plots)} ungrouped plot(s).",
+        )
+
     def _auto_create_groups_by_device(self):
         """Automatically create plot groups by device - groups plots that show signals from the same device."""
         if not self._ensure_editable():
@@ -2167,7 +2320,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "display_points": 2000,
                 "ingest_nth": 1,
                 "refresh_hz": 30,
-                "queue_size": 2,
+                "queue_size": 8,
                 "decimation": "minmax",
             },
             "medium": {
@@ -2176,7 +2329,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
                 "display_points": 2000,
                 "ingest_nth": 1,
                 "refresh_hz": 20,
-                "queue_size": 2,
+                "queue_size": 8,
                 "decimation": "lttb",
             },
             "long": {
@@ -2266,34 +2419,40 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             processed_signals.append(sig_copy)
 
         debug_ui_cfg = self.debug_ui_widget.get_config()
+        csv_cfg = self.csv_widget.get_config()
+        ui_cfg = {
+            "enabled": True,
+            "refresh_hz": self.refresh_hz_spin.value(),
+            "window_seconds": self.window_seconds_spin.value(),
+            "max_points": self.max_points_spin.value(),
+            "display_points": self.display_points_spin.value(),
+            "ingest_nth": self.ingest_nth_spin.value(),
+            "queue_size": self.queue_size_spin.value(),
+            "decimation": self.decimation_combo.currentData(),
+            "debug_monitor": debug_ui_cfg["debug_monitor"],
+            "debug_monitor_refresh_hz": debug_ui_cfg["debug_monitor_refresh_hz"],
+            "debug_lag_warn_s": debug_ui_cfg["debug_lag_warn_s"],
+            "debug_lag_critical_s": debug_ui_cfg["debug_lag_critical_s"],
+            "debug_queue_warn_percent": debug_ui_cfg["debug_queue_warn_percent"],
+            "debug_dropped_warn": debug_ui_cfg["debug_dropped_warn"],
+            "debug_stale_warn_s": debug_ui_cfg["debug_stale_warn_s"],
+            "debug_metrics_csv": debug_ui_cfg["debug_metrics_csv"],
+            "debug_metrics_filename": debug_ui_cfg["debug_metrics_filename"],
+            "debug_metrics_directory": debug_ui_cfg["debug_metrics_directory"],
+            "plots": self.plots,
+            "groups": self.plot_groups,
+        }
         return {
             "devices": output_devices,
             "signals": processed_signals,
-            "csv_sink": self.csv_widget.get_config(),
-            "stream": copy.deepcopy(self.stream_config),
+            "csv_sink": csv_cfg,
+            "stream": self._normalize_stream_config(
+                self.stream_config,
+                csv_enabled=bool(csv_cfg.get("enabled", True)),
+                ui_enabled=bool(ui_cfg.get("enabled", False)),
+            ),
             "notifications": self.notifications_widget.get_config(),
-            "ui": {
-                "enabled": True,
-                "refresh_hz": self.refresh_hz_spin.value(),
-                "window_seconds": self.window_seconds_spin.value(),
-                "max_points": self.max_points_spin.value(),
-                "display_points": self.display_points_spin.value(),
-                "ingest_nth": self.ingest_nth_spin.value(),
-                "queue_size": self.queue_size_spin.value(),
-                "decimation": self.decimation_combo.currentData(),
-                "debug_monitor": debug_ui_cfg["debug_monitor"],
-                "debug_monitor_refresh_hz": debug_ui_cfg["debug_monitor_refresh_hz"],
-                "debug_lag_warn_s": debug_ui_cfg["debug_lag_warn_s"],
-                "debug_lag_critical_s": debug_ui_cfg["debug_lag_critical_s"],
-                "debug_queue_warn_percent": debug_ui_cfg["debug_queue_warn_percent"],
-                "debug_dropped_warn": debug_ui_cfg["debug_dropped_warn"],
-                "debug_stale_warn_s": debug_ui_cfg["debug_stale_warn_s"],
-                "debug_metrics_csv": debug_ui_cfg["debug_metrics_csv"],
-                "debug_metrics_filename": debug_ui_cfg["debug_metrics_filename"],
-                "debug_metrics_directory": debug_ui_cfg["debug_metrics_directory"],
-                "plots": self.plots,
-                "groups": self.plot_groups,
-            },
+            "ui": ui_cfg,
             "plugins": {"search_path": [], "global_plugins": self.plugins},
         }
 
@@ -2323,7 +2482,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.max_points_spin.setValue(ui_config.get("max_points", 10000))
         self.display_points_spin.setValue(ui_config.get("display_points", 2000))
         self.ingest_nth_spin.setValue(ui_config.get("ingest_nth", 1))
-        self.queue_size_spin.setValue(ui_config.get("queue_size", 2))
+        self.queue_size_spin.setValue(ui_config.get("queue_size", 8))
         self.debug_ui_widget.set_config(ui_config)
 
         # Load decimation
@@ -2343,7 +2502,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             },
         )
         self.csv_widget.set_config(self.csv_config)
-        self.stream_config = copy.deepcopy(config.get("stream", self._default_stream_config()))
+        self.stream_config = self._normalize_stream_config(
+            config.get("stream"),
+            csv_enabled=bool(self.csv_config.get("enabled", True)),
+            ui_enabled=bool(ui_config.get("enabled", False)),
+        )
         self.notifications_config = copy.deepcopy(
             config.get("notifications", self._default_notifications_config())
         )

@@ -19,15 +19,17 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.device_data = device_data or {}
         self._dynamic_form = None
+        self._pending_resize = False
 
         self.setWindowTitle("Configure Device")
-        self.resize(760, 620)
+        self.setMinimumWidth(680)
 
         self._setup_ui()
         self._load_data()
 
     def _setup_ui(self) -> None:
         layout = QtWidgets.QFormLayout(self)
+        layout.setSizeConstraint(QtWidgets.QLayout.SetMinAndMaxSize)
         layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         layout.setSpacing(10)
 
@@ -57,6 +59,13 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         self.options_scroll = QtWidgets.QScrollArea()
         self.options_scroll.setWidgetResizable(True)
         self.options_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.options_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.options_scroll.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding,
+            QtWidgets.QSizePolicy.Fixed,
+        )
+        self.options_scroll.setMinimumHeight(0)
+        self.options_scroll.setMaximumHeight(0)
 
         self.options_content = QtWidgets.QWidget()
         self.options_layout = QtWidgets.QVBoxLayout(self.options_content)
@@ -75,6 +84,8 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         btn_box.rejected.connect(self.reject)
         layout.addRow(btn_box)
 
+        QtCore.QTimer.singleShot(0, self._update_dialog_size)
+
     def _clear_options_ui(self) -> None:
         if self._dynamic_form is not None:
             self._dynamic_form.deleteLater()
@@ -92,6 +103,7 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         cls = get_driver_class(driver_name)
         if cls is None:
             self.options_group.setVisible(False)
+            self._schedule_dialog_resize()
             return
 
         try:
@@ -102,10 +114,12 @@ class DeviceConfigDialog(QtWidgets.QDialog):
                 "Error loading global config definition for %s: %s", driver_name, exc, exc_info=True
             )
             self.options_group.setVisible(False)
+            self._schedule_dialog_resize()
             return
 
         if not params:
             self.options_group.setVisible(False)
+            self._schedule_dialog_resize()
             return
 
         from src.ui.dynamic_form import DynamicFormWidget
@@ -116,8 +130,10 @@ class DeviceConfigDialog(QtWidgets.QDialog):
             initial_values.update(dict(self.device_data.get("options", {}) or {}))
 
         self._dynamic_form.set_parameters(params, initial_values)
+        self._dynamic_form.valueChanged.connect(lambda *_args: self._schedule_dialog_resize())
         self.options_layout.addWidget(self._dynamic_form)
         self.options_group.setVisible(True)
+        self._schedule_dialog_resize()
 
     def _load_data(self) -> None:
         self.id_edit.setText(str(self.device_data.get("id", "")))
@@ -130,6 +146,34 @@ class DeviceConfigDialog(QtWidgets.QDialog):
         else:
             # Build options for default/first driver.
             self._on_driver_changed(self.driver_combo.currentText())
+        self._schedule_dialog_resize()
+
+    def _schedule_dialog_resize(self) -> None:
+        if self._pending_resize:
+            return
+        self._pending_resize = True
+        QtCore.QTimer.singleShot(0, self._update_dialog_size)
+
+    def _update_dialog_size(self) -> None:
+        self._pending_resize = False
+
+        content_hint = self.options_content.sizeHint().height() if self.options_group.isVisible() else 0
+        if content_hint > 0:
+            scroll_height = min(max(content_hint + 12, 120), 360)
+            self.options_scroll.setMinimumHeight(scroll_height)
+            self.options_scroll.setMaximumHeight(scroll_height)
+        else:
+            self.options_scroll.setMinimumHeight(0)
+            self.options_scroll.setMaximumHeight(0)
+
+        screen = self.screen() or QtWidgets.QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        max_width = min(available.width() - 120, 920) if available is not None else 920
+        max_height = int(available.height() * 0.85) if available is not None else 820
+
+        target_width = min(max(self.sizeHint().width(), 680), max_width)
+        target_height = min(max(self.sizeHint().height(), 220), max_height)
+        self.resize(target_width, target_height)
 
     def _get_options(self) -> Dict[str, Any]:
         if self._dynamic_form is None:

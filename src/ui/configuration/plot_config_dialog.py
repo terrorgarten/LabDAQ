@@ -14,12 +14,109 @@ from src.ui.common_controls import (
 logger = logging.getLogger(__name__)
 
 
+class SignalSelectionRow(QtWidgets.QFrame):
+    """Compact full-row signal selector for plot curve inclusion."""
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        tooltip: str,
+        parent: QtWidgets.QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("signalSelectionRow")
+        self.setCursor(QtCore.Qt.PointingHandCursor)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(8)
+
+        self.checkbox = QtWidgets.QCheckBox(self)
+        self.checkbox.setStyleSheet(
+            "QCheckBox::indicator { width: 16px; height: 16px; }"
+            "QCheckBox { background: transparent; }"
+        )
+        self.checkbox.toggled.connect(self._refresh_state)
+        layout.addWidget(self.checkbox, alignment=QtCore.Qt.AlignVCenter)
+
+        self.title_label = QtWidgets.QLabel(title, self)
+        self.title_label.setStyleSheet("font-weight: 500; color: #D7E3F1;")
+        self.title_label.setWordWrap(False)
+        layout.addWidget(self.title_label, stretch=1)
+
+        self.setToolTip(tooltip)
+        for widget in (self, self.title_label):
+            widget.installEventFilter(self)
+
+        self._refresh_state(False)
+
+    def is_checked(self) -> bool:
+        return self.checkbox.isChecked()
+
+    def set_checked(self, checked: bool) -> None:
+        self.checkbox.setChecked(checked)
+
+    def _toggle(self) -> None:
+        self.checkbox.setChecked(not self.checkbox.isChecked())
+
+    def _refresh_state(self, checked: bool) -> None:
+        if checked:
+            self.setStyleSheet(
+                """
+                QFrame#signalSelectionRow {
+                    background: #213044;
+                    border: 1px solid #7EA6D9;
+                    border-radius: 7px;
+                }
+                QFrame#signalSelectionRow:hover {
+                    background: #27405B;
+                    border-color: #92BDF3;
+                }
+                """
+            )
+        else:
+            self.setStyleSheet(
+                """
+                QFrame#signalSelectionRow {
+                    background: #171F2C;
+                    border: 1px solid #2A3548;
+                    border-radius: 7px;
+                }
+                QFrame#signalSelectionRow:hover {
+                    background: #1C2736;
+                    border-color: #465C7C;
+                }
+                """
+            )
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == QtCore.Qt.LeftButton:
+            self._toggle()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def eventFilter(self, watched: QtCore.QObject, event: QtCore.QEvent) -> bool:
+        if (
+            watched is not self.checkbox
+            and event.type() == QtCore.QEvent.MouseButtonPress
+            and getattr(event, "button", lambda: None)() == QtCore.Qt.LeftButton
+        ):
+            self._toggle()
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
+
+
 class PlotConfigDialog(QtWidgets.QDialog):
     def __init__(self, signals: List[Dict[str, Any]], parent=None, plot_data=None):
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.signals = signals
         self.plot_data = plot_data or {}
+        self._curve_row_widgets: list[tuple[QtWidgets.QListWidgetItem, SignalSelectionRow, str]] = []
         self.setWindowTitle("Configure Plot")
         self.resize(650, 750)  # Slightly taller for new layout
         self._setup_ui()
@@ -73,40 +170,40 @@ class PlotConfigDialog(QtWidgets.QDialog):
         y_max_layout.addWidget(self.y_max_spin)
         layout.addRow("Y Max:", y_max_layout)
 
-        # Curves/Signals Selection - Use table like constant lines for consistency
+        # Curves/Signals Selection
         signals_group = QtWidgets.QGroupBox("Signals to Plot")
         signals_layout = QtWidgets.QVBoxLayout()
 
-        self.curves_table = QtWidgets.QTableWidget()
-        self.curves_table.setColumnCount(2)
-        self.curves_table.setHorizontalHeaderLabels(["Signal ID", "Include"])
-        self.curves_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
-        self.curves_table.horizontalHeader().setSectionResizeMode(
-            1, QtWidgets.QHeaderView.ResizeToContents
+        signals_help = QtWidgets.QLabel(
+            "Pick the signals that become curves in this plot."
         )
-        self.curves_table.verticalHeader().setVisible(False)
-        self.curves_table.setMinimumHeight(300)  # Much taller for scrolling through many signals
-        self.curves_table.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        signals_help.setStyleSheet("color: #9D9D9D; font-style: italic; font-size: 9pt;")
+        signals_help.setWordWrap(True)
+        signals_layout.addWidget(signals_help)
 
-        # Populate with signals
-        self.curves_table.setRowCount(len(self.signals))
-        for i, sig in enumerate(self.signals):
-            # Signal ID (non-editable)
-            id_item = QtWidgets.QTableWidgetItem(sig["id"])
-            id_item.setFlags(id_item.flags() & ~QtCore.Qt.ItemIsEditable)
-            self.curves_table.setItem(i, 0, id_item)
+        self.curves_list = QtWidgets.QListWidget()
+        self.curves_list.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+        self.curves_list.setSpacing(2)
+        self.curves_list.setMinimumHeight(320)
+        self.curves_list.setStyleSheet(
+            "QListWidget { background: #101722; border: 1px solid #273247; border-radius: 10px; padding: 4px; }"
+            "QListWidget::item { padding: 0px; margin: 0px; border: none; }"
+        )
 
-            # Checkbox for inclusion
-            checkbox = QtWidgets.QCheckBox()
-            checkbox.setStyleSheet("QCheckBox { background: transparent; }")  # Fix dark background
-            checkbox_widget = QtWidgets.QWidget()
-            checkbox_layout = QtWidgets.QHBoxLayout(checkbox_widget)
-            checkbox_layout.addWidget(checkbox)
-            checkbox_layout.setAlignment(QtCore.Qt.AlignCenter)
-            checkbox_layout.setContentsMargins(0, 0, 0, 0)
-            self.curves_table.setCellWidget(i, 1, checkbox_widget)
+        for sig in self.signals:
+            signal_id = str(sig.get("id", "")).strip()
+            item = QtWidgets.QListWidgetItem()
+            self.curves_list.addItem(item)
+            row_widget = SignalSelectionRow(
+                title=signal_id or "Unnamed signal",
+                tooltip=signal_id or "Unnamed signal",
+                parent=self.curves_list,
+            )
+            item.setSizeHint(row_widget.sizeHint())
+            self.curves_list.setItemWidget(item, row_widget)
+            self._curve_row_widgets.append((item, row_widget, signal_id))
 
-        signals_layout.addWidget(self.curves_table)
+        signals_layout.addWidget(self.curves_list)
         signals_group.setLayout(signals_layout)
         layout.addRow(signals_group)
 
@@ -231,20 +328,12 @@ class PlotConfigDialog(QtWidgets.QDialog):
 
         curves = self.plot_data.get("curves", [])
         curve_ids = [c["signal_id"] for c in curves]
-        for i in range(self.curves_table.rowCount()):
-            signal_id = self.curves_table.item(i, 0).text()
+        for _item, row_widget, signal_id in self._curve_row_widgets:
             if signal_id in curve_ids:
-                checkbox_widget = self.curves_table.cellWidget(i, 1)
-                if checkbox_widget:
-                    checkbox = checkbox_widget.findChild(QtWidgets.QCheckBox)
-                    if checkbox:
-                        checkbox.setChecked(True)
+                row_widget.set_checked(True)
 
-        # Load constant lines
         const_lines = self.plot_data.get("constant_lines", [])
-        print(f"DEBUG: Loading {len(const_lines)} constant lines from plot_data")  # Debug
         for const_line in const_lines:
-            print(f"DEBUG: Loading line: {const_line}")  # Debug
             row = self.const_lines_table.rowCount()
             self.const_lines_table.insertRow(row)
 
@@ -302,15 +391,10 @@ class PlotConfigDialog(QtWidgets.QDialog):
             self.const_lines_table.setCellWidget(row, 3, style_combo)
 
     def get_config(self) -> Dict[str, Any]:
-        # Collect selected curves from table
         curves = []
-        for i in range(self.curves_table.rowCount()):
-            checkbox_widget = self.curves_table.cellWidget(i, 1)
-            if checkbox_widget:
-                checkbox = checkbox_widget.findChild(QtWidgets.QCheckBox)
-                if checkbox and checkbox.isChecked():
-                    signal_id = self.curves_table.item(i, 0).text()
-                    curves.append({"signal_id": signal_id})
+        for _item, row_widget, signal_id in self._curve_row_widgets:
+            if signal_id and row_widget.is_checked():
+                curves.append({"signal_id": signal_id})
 
         # Collect constant lines
         constant_lines = []
@@ -326,7 +410,6 @@ class PlotConfigDialog(QtWidgets.QDialog):
                 except ValueError:
                     value = 0.0
 
-                print(f"DEBUG: Saving constant line row {row}: value={value}")  # Debug
                 const_line = {
                     "value": value,
                     "color": color_combo.currentData(),
@@ -335,10 +418,6 @@ class PlotConfigDialog(QtWidgets.QDialog):
                 if label_edit and label_edit.text():
                     const_line["label"] = label_edit.text()
                 constant_lines.append(const_line)
-
-        print(f"DEBUG: Total constant lines collected: {len(constant_lines)}")  # Debug
-        if constant_lines:
-            print(f"DEBUG: Constant lines: {constant_lines}")  # Debug
 
         config = {
             "id": f"plot_{len(curves)}_{id(self)}",  # Simple ID generation

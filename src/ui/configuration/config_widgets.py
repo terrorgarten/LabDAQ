@@ -4,6 +4,12 @@ from pathlib import Path
 from typing import Any, Dict
 
 from PyQt5 import QtCore, QtWidgets
+from src.core.config.models import (
+    DEFAULT_NOTIFICATION_FROM_ADDR,
+    DEFAULT_NOTIFICATION_SMTP_HOST,
+    DEFAULT_NOTIFICATION_SMTP_PORT,
+    DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS,
+)
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     FormattedSpinBox,
@@ -154,7 +160,7 @@ class NotificationsConfigWidget(QtWidgets.QWidget):
         smtp_form = QtWidgets.QFormLayout(smtp_group)
 
         self.smtp_host_edit = QtWidgets.QLineEdit()
-        self.smtp_host_edit.setPlaceholderText("smtp-relay.cern.ch")
+        self.smtp_host_edit.setPlaceholderText(DEFAULT_NOTIFICATION_SMTP_HOST)
         self.smtp_host_edit.textChanged.connect(self._on_value_changed)
         smtp_form.addRow("Host:", self.smtp_host_edit)
 
@@ -169,7 +175,7 @@ class NotificationsConfigWidget(QtWidgets.QWidget):
         smtp_form.addRow("", self.smtp_starttls_cb)
 
         self.smtp_from_edit = QtWidgets.QLineEdit()
-        self.smtp_from_edit.setPlaceholderText("labdaq-bench@cern.ch")
+        self.smtp_from_edit.setPlaceholderText(DEFAULT_NOTIFICATION_FROM_ADDR)
         self.smtp_from_edit.textChanged.connect(self._on_value_changed)
         smtp_form.addRow("From Address:", self.smtp_from_edit)
 
@@ -179,7 +185,9 @@ class NotificationsConfigWidget(QtWidgets.QWidget):
 
         self.smtp_password_edit = QtWidgets.QLineEdit()
         self.smtp_password_edit.setEchoMode(QtWidgets.QLineEdit.Password)
-        self.smtp_password_edit.setPlaceholderText("Runtime only, not saved to config")
+        self.smtp_password_edit.setPlaceholderText(
+            "Optional; leave blank for CERN anonymous SMTP"
+        )
         self.smtp_password_edit.textChanged.connect(self._on_value_changed)
         smtp_form.addRow("Password:", self.smtp_password_edit)
 
@@ -195,7 +203,10 @@ class NotificationsConfigWidget(QtWidgets.QWidget):
         help_label = create_help_label(
             "Notifications are sent by the supervisor on fault transitions, not from the UI. "
             "Configure the operator recipient list and choose which acquisition/device issues should generate email. "
-            "Use an internal SMTP relay where possible. The SMTP password is kept only in memory for the current UI session and is not saved into the YAML config."
+            f"The default CERN anonymous SMTP setup is {DEFAULT_NOTIFICATION_SMTP_HOST}:{DEFAULT_NOTIFICATION_SMTP_PORT} "
+            f"with sender {DEFAULT_NOTIFICATION_FROM_ADDR} and no authentication. "
+            "Use cernmxqa.cern.ch instead when you need a QA relay. "
+            "The SMTP password is kept only in memory for the current UI session and is not saved into the YAML config."
         )
         layout.addWidget(help_label)
         layout.addStretch(1)
@@ -252,10 +263,18 @@ class NotificationsConfigWidget(QtWidgets.QWidget):
         self.device_unavailable_cb.setChecked(
             bool(events_config.get("device_unable_to_restart", True))
         )
-        self.smtp_host_edit.setText(str(smtp_config.get("host", "") or ""))
-        self.smtp_port_spin.setValue(int(smtp_config.get("port", 587)))
-        self.smtp_starttls_cb.setChecked(bool(smtp_config.get("use_starttls", True)))
-        self.smtp_from_edit.setText(str(smtp_config.get("from_addr", "") or ""))
+        self.smtp_host_edit.setText(
+            str(smtp_config.get("host", DEFAULT_NOTIFICATION_SMTP_HOST) or "")
+        )
+        self.smtp_port_spin.setValue(
+            int(smtp_config.get("port", DEFAULT_NOTIFICATION_SMTP_PORT))
+        )
+        self.smtp_starttls_cb.setChecked(
+            bool(smtp_config.get("use_starttls", DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS))
+        )
+        self.smtp_from_edit.setText(
+            str(smtp_config.get("from_addr", DEFAULT_NOTIFICATION_FROM_ADDR) or "")
+        )
         self.smtp_username_edit.setText(str(smtp_config.get("username", "") or ""))
         self.smtp_password_edit.clear()
         self.smtp_timeout_spin.setValue(float(smtp_config.get("timeout_s", 10.0)))

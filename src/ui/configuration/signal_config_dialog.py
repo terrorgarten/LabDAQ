@@ -6,7 +6,7 @@ import logging
 from typing import Any, Dict, List
 
 from PyQt5 import QtCore, QtWidgets
-from src.core.models import ReadMode, ReadSettings
+from src.core.contracts import ReadMode, ReadSettings
 from src.drivers.registry import get_driver_class
 from src.ui.common_controls import FormattedDoubleSpinBox, FormattedSpinBox
 

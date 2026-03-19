@@ -13,19 +13,30 @@ from typing import Optional
 
 import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
-from src.core.acquisition.scanner import DeviceScanner
+from src.core.config.models import DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS
 from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.output_paths import extract_csv_output_directory, resolve_run_configs_dir
-from src.core.services.protocol import (
+from src.core.services.acquisition.runtime import DeviceScanner
+from src.core.services.common.contracts import ServiceEvent, ServiceHeartbeat
+from src.core.services.common.protocol import (
+    COMMAND_START_RUN,
+    COMMAND_STATUS,
+    COMMAND_STOP_RUN,
+    COMMAND_UI_LEASE,
     SupervisorClientError,
     build_labdaq_command,
     ensure_supervisor_running,
     send_supervisor_command,
 )
-from src.ui.config_editor import ConfigEditorWidget
+from src.core.services.common.status_snapshot import run_context, service_ready, service_state
+from src.core.services.common.status_subscriber import ServiceStatusSubscriber
+from src.ui.configuration import ConfigEditorWidget
 from src.ui.main_window_helpers import (
+    AcquisitionStartResult,
+    AcquisitionStartThread,
     DeviceScanThread,
     LogHandler,
+    SupervisorBootstrapThread,
     StartErrorPresentation,
     map_start_error,
     map_start_error_response,
@@ -34,7 +45,7 @@ from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.9.1-beta"
+VERSION = "v0.10.0-beta"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
@@ -42,12 +53,12 @@ DESCRIPTION = "Data acquisition system for EP Magnet R&D team at CERN"
 MAX_UI_LOG_LINES = 5000
 MAX_UI_LOG_MESSAGE_CHARS = 1200
 UI_SUPERVISOR_CALL_TIMEOUT_S = 0.15
-UI_SUPERVISOR_BACKOFF_BASE_S = 2.0
-UI_SUPERVISOR_BACKOFF_MAX_S = 15.0
 UI_START_RUN_TIMEOUT_S = 45.0
 UI_START_RECONCILE_TIMEOUT_S = 75.0
 UI_START_RECONCILE_POLL_S = 0.3
 ACTIVE_ACQ_STATES = {"starting", "running", "restarting", "stopping"}
+SERVICE_STREAM_STALE_S = 5.0
+SERVICE_STATUS_FALLBACK_POLL_S = 2.0
 ANSI_ESCAPE_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 
 
@@ -72,24 +83,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self._start_phase = "idle"
         self._last_lease_warning_s = 0.0
         self._lease_degraded = False
-        self._status_probe_backoff_s = 0.0
-        self._next_status_probe_s = 0.0
-        self._status_poll_degraded = False
-        self._last_status_failure_log_s = 0.0
-        self._last_status_signature: Optional[tuple] = None
+        self._service_status_subscriber: Optional[ServiceStatusSubscriber] = None
+        self._supervisor_bootstrap_thread: Optional[SupervisorBootstrapThread] = None
+        self._start_thread: Optional[AcquisitionStartThread] = None
+        self._service_registry: dict[str, ServiceHeartbeat] = {}
+        self._last_service_signature: Optional[tuple] = None
+        self._last_service_message_s = 0.0
+        self._last_fallback_status_poll_s = 0.0
+        self._service_stream_degraded = False
         self._ui_log_handler: Optional[LogHandler] = None
         self._lease_timer = QtCore.QTimer(self)
         self._lease_timer.setInterval(1000)
         self._lease_timer.timeout.connect(self._send_ui_lease)
 
         self._status_timer = QtCore.QTimer(self)
-        self._status_timer.setInterval(1500)
-        self._status_timer.timeout.connect(self._poll_supervisor_status)
+        self._status_timer.setInterval(250)
+        self._status_timer.timeout.connect(self._process_service_status_messages)
         self._status_timer.start()
 
         self._setup_ui()
         self._setup_logging()
         self._sync_runtime_controls(active=False, state="idle")
+        self._update_service_status_panel()
+        self._start_service_status_stream()
+        QtCore.QTimer.singleShot(0, self._bootstrap_supervisor)
 
     def _setup_ui(self):
         central_widget = QtWidgets.QWidget()
@@ -146,6 +163,36 @@ class MainWindow(QtWidgets.QMainWindow):
         status_layout.addWidget(self.run_state_value)
         status_layout.addWidget(self.run_state_detail, 1)
         layout.addWidget(status_group)
+
+        services_group = QtWidgets.QGroupBox("Services")
+        services_layout = QtWidgets.QVBoxLayout(services_group)
+        services_layout.setSpacing(6)
+        services_grid = QtWidgets.QGridLayout()
+        services_grid.setHorizontalSpacing(10)
+        services_grid.setVerticalSpacing(8)
+        services_grid.setColumnStretch(0, 0)
+        services_grid.setColumnStretch(1, 1)
+        self.service_supervisor_value = self._create_status_badge("WAITING")
+        self.service_acquisition_value = self._create_status_badge("WAITING")
+        self.service_recorder_value = self._create_status_badge("WAITING")
+        self.service_live_plots_value = self._create_status_badge("WAITING")
+        service_rows = [
+            ("Supervisor", self.service_supervisor_value),
+            ("Acquisition", self.service_acquisition_value),
+            ("Recorder", self.service_recorder_value),
+            ("Live Plots", self.service_live_plots_value),
+        ]
+        for row, (label_text, value_label) in enumerate(service_rows):
+            name_label = QtWidgets.QLabel(label_text)
+            name_label.setStyleSheet("font-weight: 600; color: #C9D4E5;")
+            services_grid.addWidget(name_label, row, 0)
+            services_grid.addWidget(value_label, row, 1, alignment=QtCore.Qt.AlignLeft)
+        self.service_status_hint = QtWidgets.QLabel("Waiting for service status stream.")
+        self.service_status_hint.setWordWrap(True)
+        self.service_status_hint.setStyleSheet("color: #9AA6B8;")
+        services_layout.addLayout(services_grid)
+        services_layout.addWidget(self.service_status_hint)
+        layout.addWidget(services_group)
 
         # Control Panel
         control_group = QtWidgets.QGroupBox("Acquisition Control")
@@ -278,7 +325,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
 
         handler = LogHandler(self.log_signal)
-        handler.setLevel(logging.INFO)
+        handler.setLevel(logging.DEBUG)
         formatter = logging.Formatter(
             "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
         )
@@ -288,13 +335,15 @@ class MainWindow(QtWidgets.QMainWindow):
             logger_name = str(record.name or "")
             if logger_name.startswith("src."):
                 return record.levelno >= logging.INFO
+            if logger_name.startswith("pyvisa"):
+                return record.levelno >= logging.DEBUG
             return record.levelno >= logging.WARNING
 
         handler.addFilter(_ui_log_filter)
 
         root_logger = logging.getLogger()
-        root_logger.setLevel(logging.INFO)
-        logging.getLogger("pyvisa").setLevel(logging.INFO)
+        root_logger.setLevel(logging.DEBUG)
+        logging.getLogger("pyvisa").setLevel(logging.DEBUG)
 
         root_logger.addHandler(handler)
         self._ui_log_handler = handler
@@ -348,6 +397,29 @@ class MainWindow(QtWidgets.QMainWindow):
             f"<span style='color:#d7e3f1;'>{msg_html}</span>"
         )
 
+    @staticmethod
+    def _badge_style(tone: str) -> str:
+        normalized = str(tone or "idle").strip().lower()
+        styles = {
+            "idle": "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2D3648; color: #C9D4E5;",
+            "progress": "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2F3A4F; color: #8FD3FF;",
+            "active": "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #1E4A37; color: #7AE8B6;",
+            "warn": "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #4B3A21; color: #FFD166;",
+            "error": "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #4A2330; color: #FF9AAE;",
+        }
+        return styles.get(normalized, styles["idle"])
+
+    def _create_status_badge(self, text: str) -> QtWidgets.QLabel:
+        label = QtWidgets.QLabel(str(text))
+        label.setMinimumWidth(110)
+        label.setAlignment(QtCore.Qt.AlignCenter)
+        label.setStyleSheet(self._badge_style("idle"))
+        return label
+
+    def _set_status_badge(self, label: QtWidgets.QLabel, text: str, tone: str) -> None:
+        label.setText(str(text))
+        label.setStyleSheet(self._badge_style(tone))
+
     def _update_runtime_badge(self) -> None:
         state = (self._acquisition_state or "idle").upper()
         if self._start_request_in_flight:
@@ -360,15 +432,14 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 state = "STARTING"
                 detail = "Starting acquisition..."
-            style = "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2F3A4F; color: #8FD3FF;"
+            tone = "progress"
         elif self._acquisition_active:
             detail = "Acquisition running. Configuration controls are locked."
-            style = "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #1E4A37; color: #7AE8B6;"
+            tone = "active"
         else:
             detail = "Acquisition not active."
-            style = "font-weight: 700; border-radius: 10px; padding: 4px 10px; background: #2D3648; color: #C9D4E5;"
-        self.run_state_value.setText(state)
-        self.run_state_value.setStyleSheet(style)
+            tone = "idle"
+        self._set_status_badge(self.run_state_value, state, tone)
         self.run_state_detail.setText(detail)
 
     def _set_start_phase(self, phase: str) -> None:
@@ -377,18 +448,20 @@ class MainWindow(QtWidgets.QMainWindow):
 
     @staticmethod
     def _status_state(status: dict | None) -> str:
-        if not isinstance(status, dict):
-            return "unknown"
-        return str(status.get("acq_state", "unknown")).strip().lower() or "unknown"
+        return service_state(status, "acquisition", default="unknown")
 
     def _status_indicates_active(self, status: dict | None) -> bool:
         state = self._status_state(status)
-        alive = bool(status.get("acq_alive")) if isinstance(status, dict) else False
+        alive = service_ready(status, "acquisition")
         if state in ACTIVE_ACQ_STATES:
             return True
         if alive and state not in {"idle", "stopped", "failed"}:
             return True
         return False
+
+    def _status_indicates_ready(self, status: dict | None) -> bool:
+        state = self._status_state(status)
+        return bool(service_ready(status, "acquisition") and state == "running")
 
     def _show_start_error_modal(self, presentation: StartErrorPresentation) -> None:
         box = QtWidgets.QMessageBox(self)
@@ -445,6 +518,287 @@ class MainWindow(QtWidgets.QMainWindow):
             logger.error("Failed to ensure supervisor: %s", exc)
             return False
 
+    def _bootstrap_supervisor(self) -> None:
+        thread = self._supervisor_bootstrap_thread
+        if thread is not None and thread.isRunning():
+            return
+        thread = SupervisorBootstrapThread(self)
+        thread.finished_signal.connect(self._on_supervisor_bootstrap_finished)
+        thread.finished.connect(thread.deleteLater)
+        self._supervisor_bootstrap_thread = thread
+        self.status_bar.showMessage("Connecting to supervisor...")
+        thread.start()
+
+    def _on_supervisor_bootstrap_finished(self, ok: bool, error_text: str) -> None:
+        self._supervisor_bootstrap_thread = None
+        if ok:
+            self.status_bar.showMessage("Supervisor connected", 3000)
+            return
+        logger.warning("Supervisor bootstrap failed: %s", error_text)
+        self.status_bar.showMessage("Supervisor unavailable", 5000)
+
+    def _start_service_status_stream(self) -> None:
+        if self._service_status_subscriber is not None:
+            return
+        try:
+            subscriber = ServiceStatusSubscriber()
+            subscriber.start()
+        except Exception as exc:
+            logger.warning("Failed to start service status stream subscriber: %s", exc)
+            self.service_status_hint.setText(
+                "Service status stream unavailable. Falling back to supervisor polling."
+            )
+            return
+        self._service_status_subscriber = subscriber
+
+    def _process_service_status_messages(self) -> None:
+        subscriber = self._service_status_subscriber
+        processed = False
+        if subscriber is not None:
+            while True:
+                try:
+                    message = subscriber.message_queue.get_nowait()
+                except Exception:
+                    break
+                processed = True
+                self._last_service_message_s = time.time()
+                if message.kind == "heartbeat" and isinstance(message.payload, ServiceHeartbeat):
+                    self._service_registry[message.payload.identity.topic_key()] = message.payload
+                elif message.kind == "event" and isinstance(message.payload, ServiceEvent):
+                    self._handle_service_event(message.payload)
+        if processed:
+            if self._service_stream_degraded:
+                logger.info("Service status stream recovered")
+                self._service_stream_degraded = False
+            self._apply_service_registry()
+            return
+        pruned = self._prune_stale_service_registry()
+        now_s = time.time()
+        stream_stale = (
+            subscriber is None
+            or (
+                self._last_service_message_s > 0
+                and (now_s - self._last_service_message_s) > SERVICE_STREAM_STALE_S
+            )
+        )
+        if stream_stale and not self._service_stream_degraded:
+            logger.warning("Service status stream is stale")
+            self._service_stream_degraded = True
+            self.service_status_hint.setText(
+                "Service status stream stale. Falling back to supervisor polling."
+            )
+        if stream_stale and self._refresh_service_registry_from_status_fallback(now_s=now_s):
+            self._apply_service_registry()
+            return
+        if pruned:
+            self._apply_service_registry()
+            return
+
+    def _handle_service_event(self, event: ServiceEvent) -> None:
+        if event.severity.lower() not in {"warning", "error", "critical"}:
+            return
+        kind = event.identity.kind.value
+        display_name = event.identity.display_name or event.identity.instance_id
+        logger.warning(
+            "Service event [%s/%s] %s %s",
+            kind,
+            display_name,
+            event.event,
+            event.payload,
+        )
+
+    def _apply_service_registry(self) -> None:
+        acquisition = next(
+            (hb for hb in self._service_registry.values() if hb.identity.kind.value == "acquisition"),
+            None,
+        )
+        recorder = next(
+            (hb for hb in self._service_registry.values() if hb.identity.kind.value == "recorder"),
+            None,
+        )
+        supervisor = next(
+            (hb for hb in self._service_registry.values() if hb.identity.kind.value == "supervisor"),
+            None,
+        )
+        live_plots = sorted(
+            [hb for hb in self._service_registry.values() if hb.identity.kind.value == "live_plot"],
+            key=lambda hb: hb.identity.group_id or hb.identity.instance_id,
+        )
+
+        acq_state = acquisition.state.value if acquisition is not None else "idle"
+        acq_running = acq_state in ACTIVE_ACQ_STATES and bool(acquisition.ready if acquisition else False)
+        self._sync_runtime_controls(active=acq_running, state=acq_state)
+
+        if acquisition is not None and acq_running:
+            self._apply_runtime_context_from_heartbeat(acquisition)
+            if not self._lease_timer.isActive():
+                self._lease_timer.start()
+        else:
+            if self._lease_timer.isActive():
+                self._lease_timer.stop()
+            if self._active_run_context is not None:
+                clear_runtime_log_context()
+                self._active_run_context = None
+
+        status_signature = (
+            supervisor.state.value if supervisor else "missing",
+            acq_state,
+            recorder.state.value if recorder else "missing",
+            tuple((hb.identity.group_id or "default", hb.state.value) for hb in live_plots),
+        )
+        if status_signature != self._last_service_signature:
+            logger.info(
+                "Service status: supervisor=%s acquisition=%s recorder=%s live_plots=%s",
+                status_signature[0],
+                status_signature[1],
+                status_signature[2],
+                ",".join(f"{gid}:{state}" for gid, state in status_signature[3]) or "-",
+            )
+            self._last_service_signature = status_signature
+        self._update_service_status_panel()
+
+    def _apply_runtime_context_from_heartbeat(self, heartbeat: ServiceHeartbeat) -> None:
+        if not heartbeat.run_id or not heartbeat.session_id or heartbeat.restart_attempt is None:
+            return
+        set_runtime_log_context(
+            run_id=str(heartbeat.run_id),
+            session_id=str(heartbeat.session_id),
+            restart_attempt=int(heartbeat.restart_attempt),
+        )
+        self._active_run_context = {
+            "run_id": str(heartbeat.run_id),
+            "session_id": str(heartbeat.session_id),
+            "restart_attempt": int(heartbeat.restart_attempt),
+        }
+
+    def _prune_stale_service_registry(self) -> bool:
+        now_s = time.time()
+        removed_keys: list[str] = []
+        for key, heartbeat in list(self._service_registry.items()):
+            try:
+                age_s = max(0.0, now_s - float(heartbeat.timestamp_s))
+            except (TypeError, ValueError):
+                continue
+            if age_s <= SERVICE_STREAM_STALE_S:
+                continue
+            if heartbeat.identity.kind.value == "live_plot" or heartbeat.state.value in {
+                "stopped",
+                "failed",
+            }:
+                removed_keys.append(key)
+        for key in removed_keys:
+            self._service_registry.pop(key, None)
+        return bool(removed_keys)
+
+    def _refresh_service_registry_from_status_fallback(self, *, now_s: float) -> bool:
+        if (now_s - self._last_fallback_status_poll_s) < SERVICE_STATUS_FALLBACK_POLL_S:
+            return False
+        self._last_fallback_status_poll_s = now_s
+        response = self._supervisor_command(
+            COMMAND_STATUS,
+            timeout_s=max(0.5, UI_SUPERVISOR_CALL_TIMEOUT_S),
+            ensure_running=False,
+            quiet=True,
+        )
+        if not response or not response.get("ok"):
+            return False
+        status = response.get("status", {})
+        services = status.get("services") if isinstance(status, dict) else None
+        if not isinstance(services, list):
+            return False
+        registry: dict[str, ServiceHeartbeat] = {}
+        for raw in services:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                heartbeat = ServiceHeartbeat.from_payload(raw)
+            except Exception:
+                continue
+            registry[heartbeat.identity.topic_key()] = heartbeat
+        if not registry:
+            return False
+        self._service_registry = registry
+        self._last_service_message_s = now_s
+        return True
+
+    def _update_service_status_panel(self) -> None:
+        if not self._service_registry:
+            for badge in (
+                self.service_supervisor_value,
+                self.service_acquisition_value,
+                self.service_recorder_value,
+                self.service_live_plots_value,
+            ):
+                self._set_status_badge(badge, "WAITING", "idle")
+            self.service_status_hint.setText("Supervisor-owned services will appear here when heartbeats arrive.")
+            return
+        supervisor = next(
+            (hb for hb in self._service_registry.values() if hb.identity.kind.value == "supervisor"),
+            None,
+        )
+        acquisition = next(
+            (hb for hb in self._service_registry.values() if hb.identity.kind.value == "acquisition"),
+            None,
+        )
+        recorder = next(
+            (hb for hb in self._service_registry.values() if hb.identity.kind.value == "recorder"),
+            None,
+        )
+        live_plots = sorted(
+            [hb for hb in self._service_registry.values() if hb.identity.kind.value == "live_plot"],
+            key=lambda hb: hb.identity.group_id or hb.identity.instance_id,
+        )
+        running_plots = sum(1 for hb in live_plots if hb.state.value == "running")
+        supervisor_state = supervisor.state.value.upper() if supervisor else "MISSING"
+        acquisition_state = acquisition.state.value.upper() if acquisition else "IDLE"
+        recorder_state = recorder.state.value.upper() if recorder else "DISABLED"
+        live_plot_text = f"{running_plots}/{len(live_plots)} RUNNING" if live_plots else "NONE"
+
+        supervisor_tone = "active" if supervisor and supervisor.ready else "error"
+        if supervisor and supervisor.state.value in {"starting", "stopping"}:
+            supervisor_tone = "progress"
+        acquisition_tone = "idle"
+        if acquisition is not None:
+            if acquisition.state.value == "running" and acquisition.ready:
+                acquisition_tone = "active"
+            elif acquisition.state.value in {"starting", "restarting", "stopping"}:
+                acquisition_tone = "progress"
+            elif acquisition.state.value == "failed":
+                acquisition_tone = "error"
+        recorder_tone = "idle"
+        if recorder is not None:
+            if recorder.state.value == "running" and recorder.ready:
+                recorder_tone = "active"
+            elif recorder.state.value in {"starting", "stopping"}:
+                recorder_tone = "progress"
+            elif recorder.state.value == "failed":
+                recorder_tone = "error"
+        if not live_plots:
+            live_plot_tone = "idle"
+        elif running_plots == len(live_plots):
+            live_plot_tone = "active"
+        elif running_plots > 0:
+            live_plot_tone = "progress"
+        else:
+            live_plot_tone = "warn"
+
+        self._set_status_badge(self.service_supervisor_value, supervisor_state, supervisor_tone)
+        self._set_status_badge(self.service_acquisition_value, acquisition_state, acquisition_tone)
+        self._set_status_badge(self.service_recorder_value, recorder_state, recorder_tone)
+        self._set_status_badge(self.service_live_plots_value, live_plot_text, live_plot_tone)
+
+        hint_parts: list[str] = []
+        if live_plots:
+            hint_parts.append(
+                "Groups: "
+                + ", ".join(
+                    f"{hb.identity.group_id or 'default'}={hb.state.value.upper()}" for hb in live_plots
+                )
+            )
+        if self._service_stream_degraded:
+            hint_parts.append("Status stream stale")
+        self.service_status_hint.setText(" | ".join(hint_parts) if hint_parts else "Services healthy.")
+
     def _supervisor_command(
         self,
         command: str,
@@ -494,14 +848,14 @@ class MainWindow(QtWidgets.QMainWindow):
         deadline = started + timeout_value
         while time.time() < deadline:
             response = self._supervisor_command(
-                "status",
+                COMMAND_STATUS,
                 timeout_s=max(0.5, UI_SUPERVISOR_CALL_TIMEOUT_S),
                 ensure_running=False,
                 quiet=True,
             )
             if response and response.get("ok"):
                 status = response.get("status", {})
-                if self._status_indicates_active(status):
+                if self._status_indicates_ready(status):
                     return status
             if status_prefix and timeout_value > 0:
                 elapsed_s = min(timeout_value, max(0.0, time.time() - started))
@@ -514,7 +868,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _is_acquisition_running(self) -> bool:
         response = self._supervisor_command(
-            "status",
+            COMMAND_STATUS,
             timeout_s=0.25,
             ensure_running=False,
             quiet=True,
@@ -530,7 +884,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self._acquisition_active:
             return
         response = self._supervisor_command(
-            "ui_lease",
+            COMMAND_UI_LEASE,
             payload={"ui_pid": os.getpid()},
             timeout_s=UI_SUPERVISOR_CALL_TIMEOUT_S,
             ensure_running=False,
@@ -549,9 +903,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._last_lease_warning_s = now_s
 
     def _apply_runtime_context_from_status(self, status: dict) -> None:
-        run_id = status.get("run_id")
-        session_id = status.get("session_id")
-        restart_attempt_raw = status.get("restart_attempt")
+        context = run_context(status)
+        run_id = context.get("run_id")
+        session_id = context.get("session_id")
+        restart_attempt_raw = context.get("restart_attempt")
         try:
             restart_attempt = int(restart_attempt_raw)
         except (TypeError, ValueError):
@@ -572,84 +927,6 @@ class MainWindow(QtWidgets.QMainWindow):
             "session_id": str(session_id),
             "restart_attempt": restart_attempt,
         }
-
-    def _poll_supervisor_status(self) -> None:
-        now_s = time.time()
-        if (not self._acquisition_active) and now_s < self._next_status_probe_s:
-            return
-
-        response = self._supervisor_command(
-            "status",
-            timeout_s=UI_SUPERVISOR_CALL_TIMEOUT_S,
-            ensure_running=False,
-            quiet=True,
-        )
-        if not response or not response.get("ok"):
-            if self._acquisition_active:
-                if not self._status_poll_degraded:
-                    logger.warning(
-                        "Supervisor status polling unavailable during active acquisition; using last known state"
-                    )
-                    self._status_poll_degraded = True
-                    self._last_status_failure_log_s = now_s
-                elif now_s - self._last_status_failure_log_s >= 10.0:
-                    logger.warning("Supervisor status polling still unavailable")
-                    self._last_status_failure_log_s = now_s
-            if not self._acquisition_active:
-                if self._status_probe_backoff_s <= 0.0:
-                    self._status_probe_backoff_s = UI_SUPERVISOR_BACKOFF_BASE_S
-                else:
-                    self._status_probe_backoff_s = min(
-                        UI_SUPERVISOR_BACKOFF_MAX_S,
-                        self._status_probe_backoff_s * 2.0,
-                    )
-                self._next_status_probe_s = now_s + self._status_probe_backoff_s
-            return
-
-        if self._status_poll_degraded:
-            logger.info("Supervisor status polling recovered")
-            self._status_poll_degraded = False
-        self._status_probe_backoff_s = 0.0
-        self._next_status_probe_s = 0.0
-        status = response.get("status", {})
-        acq_state = self._status_state(status)
-        acq_running = self._status_indicates_active(status)
-        status_signature = (
-            acq_state,
-            bool(status.get("acq_alive")),
-            str(status.get("ui_state") or "-"),
-            str(status.get("restart_attempt") or "0"),
-            str(status.get("acq_devices_healthy") or "0"),
-            str(status.get("acq_devices_degraded") or "0"),
-            str(status.get("acq_devices_restarting") or "0"),
-            str(status.get("acq_devices_unavailable") or "0"),
-        )
-        if status_signature != self._last_status_signature:
-            logger.info(
-                "Supervisor status: acq_state=%s alive=%s ui_state=%s restart=%s devices(H/D/R/U)=%s/%s/%s/%s",
-                status_signature[0],
-                status_signature[1],
-                status_signature[2],
-                status_signature[3],
-                status_signature[4],
-                status_signature[5],
-                status_signature[6],
-                status_signature[7],
-            )
-            self._last_status_signature = status_signature
-        self._sync_runtime_controls(active=acq_running, state=acq_state)
-
-        if acq_running:
-            if self._active_run_context is None:
-                self._apply_runtime_context_from_status(status)
-            if not self._lease_timer.isActive():
-                self._lease_timer.start()
-        else:
-            if self._lease_timer.isActive():
-                self._lease_timer.stop()
-            if self._active_run_context is not None:
-                clear_runtime_log_context()
-                self._active_run_context = None
 
     def _write_run_snapshot(self, config_dict: dict) -> Path:
         run_dir = resolve_run_configs_dir(extract_csv_output_directory(config_dict))
@@ -768,6 +1045,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
                 event.ignore()
                 return
+        subscriber = self._service_status_subscriber
+        if subscriber is not None:
+            subscriber.stop()
+            self._service_status_subscriber = None
         event.accept()
 
     def _save_on_exit(self) -> bool:
@@ -909,7 +1190,7 @@ class MainWindow(QtWidgets.QMainWindow):
             recipients_text,
             smtp.get("host") or "-",
             smtp.get("port") or "-",
-            bool(smtp.get("use_starttls", True)),
+            bool(smtp.get("use_starttls", DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS)),
             smtp.get("from_addr") or "-",
         )
 
@@ -972,79 +1253,72 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._sync_runtime_controls(active=False, state="idle")
                 return
 
-            if not self._ensure_supervisor():
-                logger.warning("Acquisition start aborted: supervisor unavailable")
-                self._sync_runtime_controls(active=False, state="idle")
-                return
-
             self._set_start_phase("awaiting_ack")
             self.status_bar.showMessage(
                 "Preflight passed. Sending start request (slow GPIB devices may take up to ~1 minute)..."
             )
             logger.info("Preflight passed; sending start request to supervisor")
             QtWidgets.QApplication.processEvents(QtCore.QEventLoop.AllEvents, 50)
-            response = self._supervisor_command(
-                "start_run",
+            thread = AcquisitionStartThread(
                 payload={
                     "config_path": str(snapshot_path),
                     "ui_pid": os.getpid(),
                     "ui_command": build_labdaq_command("gui"),
                     "notification_secrets": notification_runtime_secrets,
                 },
-                timeout_s=UI_START_RUN_TIMEOUT_S,
-                ensure_running=False,
+                start_timeout_s=UI_START_RUN_TIMEOUT_S,
+                reconcile_timeout_s=UI_START_RECONCILE_TIMEOUT_S,
+                poll_interval_s=UI_START_RECONCILE_POLL_S,
+                parent=self,
             )
-            if response is None:
-                logger.warning(
-                    "start_run did not return within %.1fs; attempting status reconciliation for up to %.1fs",
-                    UI_START_RUN_TIMEOUT_S,
-                    UI_START_RECONCILE_TIMEOUT_S,
+            thread.progress_signal.connect(self._on_start_progress)
+            thread.finished_signal.connect(self._on_start_acquisition_finished)
+            thread.finished.connect(thread.deleteLater)
+            self._start_thread = thread
+            thread.start()
+            return
+        finally:
+            if self._start_thread is None:
+                self._start_request_in_flight = False
+                self._set_start_phase("idle")
+                self._sync_runtime_controls(
+                    active=self._acquisition_active, state=self._acquisition_state
                 )
-                self._set_start_phase("awaiting_ack")
-                status = self._wait_for_running_status(
-                    UI_START_RECONCILE_TIMEOUT_S,
-                    status_prefix="Waiting for acquisition startup confirmation",
-                )
-                if self._status_indicates_active(status):
+
+    def _on_start_progress(self, label: str, elapsed_s: float, total_s: float) -> None:
+        if not self._start_request_in_flight:
+            return
+        self.status_bar.showMessage(f"{label} ({elapsed_s:.0f}/{total_s:.0f}s)...")
+
+    def _on_start_acquisition_finished(self, result: AcquisitionStartResult) -> None:
+        self._start_thread = None
+        try:
+            if result.outcome == "started":
+                if result.delayed_ack:
                     logger.warning(
                         "start_run acknowledgement missing, but acquisition is running; reconciling UI state"
                     )
+                else:
+                    logger.info("Supervisor acknowledged acquisition start")
+                status = result.status if isinstance(result.status, dict) else {}
+                if status:
                     self._apply_runtime_context_from_status(status)
-                    self._sync_runtime_controls(active=True, state=self._status_state(status))
-                    self.status_bar.showMessage(
-                        "Acquisition running (startup acknowledgement was delayed)."
-                    )
-                    if not self._lease_timer.isActive():
-                        self._lease_timer.start()
-                    return
-
-                self._show_start_error_modal(map_start_error("start_ack_timeout"))
-                clear_runtime_log_context()
-                self._active_run_context = None
-                self._sync_runtime_controls(active=False, state="idle")
-                self.status_bar.showMessage("Acquisition start timed out")
+                resolved_state = self._status_state(status)
+                self._sync_runtime_controls(
+                    active=True,
+                    state=resolved_state if resolved_state != "unknown" else "running",
+                )
+                self.status_bar.showMessage(result.status_message or "Acquisition running...")
+                if not self._lease_timer.isActive():
+                    self._lease_timer.start()
                 return
 
-            if not response.get("ok"):
-                self._show_start_error_modal(map_start_error_response(response))
-                clear_runtime_log_context()
-                self._active_run_context = None
-                self._sync_runtime_controls(active=False, state="idle")
-                self.status_bar.showMessage("Failed to start acquisition")
-                return
-
-            logger.info("Supervisor acknowledged acquisition start")
-            status = response.get("status", {})
-            if isinstance(status, dict):
-                self._apply_runtime_context_from_status(status)
-            resolved_state = self._status_state(status)
-            self._sync_runtime_controls(
-                active=True,
-                state=resolved_state if resolved_state != "unknown" else "running",
-            )
-            self.status_bar.showMessage("Acquisition running...")
-            if not self._lease_timer.isActive():
-                self._lease_timer.start()
+            presentation = result.presentation or map_start_error(None)
+            self._show_start_error_modal(presentation)
+            clear_runtime_log_context()
+            self._active_run_context = None
+            self._sync_runtime_controls(active=False, state="idle")
+            self.status_bar.showMessage(result.status_message or "Failed to start acquisition")
         finally:
             self._start_request_in_flight = False
             self._set_start_phase("idle")
@@ -1054,7 +1328,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def stop_acquisition(self, *, reason: str = "ui_stop") -> None:
         response = self._supervisor_command(
-            "stop_run",
+            COMMAND_STOP_RUN,
             payload={"reason": reason},
             timeout_s=5.0,
         )
@@ -1131,6 +1405,7 @@ def main():
         level=logging.DEBUG,
         enable_file_logging=is_deployed,  # Always log to file in deployed builds
     )
+    logger.debug("Console debug logging enabled for UI startup")
 
     multiprocessing.freeze_support()
     app = QtWidgets.QApplication(sys.argv)

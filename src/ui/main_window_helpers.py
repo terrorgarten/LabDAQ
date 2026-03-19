@@ -2,10 +2,19 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 from PyQt5 import QtCore
+from src.core.services.common.protocol import (
+    COMMAND_START_RUN,
+    COMMAND_STATUS,
+    SupervisorClientError,
+    ensure_supervisor_running,
+    send_supervisor_command,
+)
+from src.core.services.common.status_snapshot import service_ready, service_state
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +24,15 @@ class StartErrorPresentation:
     title: str
     message: str
     details: str | None = None
+
+
+@dataclass(frozen=True)
+class AcquisitionStartResult:
+    outcome: str
+    status: dict[str, Any] | None = None
+    presentation: StartErrorPresentation | None = None
+    delayed_ack: bool = False
+    status_message: str | None = None
 
 
 def _sanitize_resource_id_label(resource: str) -> str:
@@ -239,6 +257,144 @@ def map_start_error(error: str | None) -> StartErrorPresentation:
     )
 
 
+def _status_indicates_active(status: dict[str, Any] | None) -> bool:
+    state = service_state(status, "acquisition", default="unknown")
+    alive = service_ready(status, "acquisition")
+    if state in {"starting", "running"}:
+        return True
+    if alive and state not in {"idle", "stopped", "failed"}:
+        return True
+    return False
+
+
+def _status_indicates_ready(status: dict[str, Any] | None) -> bool:
+    state = service_state(status, "acquisition", default="unknown")
+    ready = service_ready(status, "acquisition")
+    return bool(ready and state == "running")
+
+
+class SupervisorBootstrapThread(QtCore.QThread):
+    finished_signal = QtCore.pyqtSignal(bool, str)
+
+    def run(self) -> None:
+        try:
+            ensure_supervisor_running()
+        except SupervisorClientError as exc:
+            self.finished_signal.emit(False, str(exc))
+            return
+        self.finished_signal.emit(True, "")
+
+
+class AcquisitionStartThread(QtCore.QThread):
+    progress_signal = QtCore.pyqtSignal(str, float, float)
+    finished_signal = QtCore.pyqtSignal(object)
+
+    def __init__(
+        self,
+        *,
+        payload: dict[str, Any],
+        start_timeout_s: float,
+        reconcile_timeout_s: float,
+        poll_interval_s: float,
+        parent: QtCore.QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._payload = dict(payload)
+        self._start_timeout_s = float(start_timeout_s)
+        self._reconcile_timeout_s = float(reconcile_timeout_s)
+        self._poll_interval_s = max(0.05, float(poll_interval_s))
+
+    def run(self) -> None:
+        try:
+            ensure_supervisor_running()
+        except SupervisorClientError:
+            self.finished_signal.emit(
+                AcquisitionStartResult(
+                    outcome="error",
+                    presentation=map_start_error("supervisor_unreachable"),
+                    status_message="Supervisor unavailable",
+                )
+            )
+            return
+
+        try:
+            response = send_supervisor_command(
+                COMMAND_START_RUN,
+                payload=self._payload,
+                timeout_s=self._start_timeout_s,
+            )
+        except SupervisorClientError:
+            response = None
+
+        if response is None:
+            status = self._wait_for_running_status()
+            if _status_indicates_ready(status):
+                self.finished_signal.emit(
+                    AcquisitionStartResult(
+                        outcome="started",
+                        status=status,
+                        delayed_ack=True,
+                        status_message="Acquisition running (startup acknowledgement was delayed).",
+                    )
+                )
+                return
+            self.finished_signal.emit(
+                AcquisitionStartResult(
+                    outcome="error",
+                    presentation=map_start_error("start_ack_timeout"),
+                    status_message="Acquisition start timed out",
+                )
+            )
+            return
+
+        if not response.get("ok"):
+            self.finished_signal.emit(
+                AcquisitionStartResult(
+                    outcome="error",
+                    presentation=map_start_error_response(response),
+                    status_message="Failed to start acquisition",
+                )
+            )
+            return
+
+        status = response.get("status", {})
+        self.finished_signal.emit(
+            AcquisitionStartResult(
+                outcome="started",
+                status=status if isinstance(status, dict) else {},
+                status_message="Acquisition running...",
+            )
+        )
+
+    def _wait_for_running_status(self) -> dict[str, Any] | None:
+        timeout_value = max(0.0, self._reconcile_timeout_s)
+        started = time.time()
+        deadline = started + timeout_value
+        while time.time() < deadline:
+            try:
+                response = send_supervisor_command(
+                    COMMAND_STATUS,
+                    timeout_s=max(0.5, min(1.0, self._poll_interval_s * 4.0)),
+                )
+            except SupervisorClientError:
+                response = None
+            if response and response.get("ok"):
+                status = response.get("status", {})
+                if _status_indicates_ready(status):
+                    return status if isinstance(status, dict) else None
+            if timeout_value > 0:
+                elapsed_s = min(timeout_value, max(0.0, time.time() - started))
+                self.progress_signal.emit(
+                    "Waiting for acquisition startup confirmation",
+                    elapsed_s,
+                    timeout_value,
+                )
+            if self.isInterruptionRequested():
+                break
+            time.sleep(self._poll_interval_s)
+        return None
+
+
 class LogHandler(logging.Handler):
     """Custom logging handler sending logs to a signal."""
 
@@ -261,9 +417,12 @@ class DeviceScanThread(QtCore.QThread):
 
     def run(self):
         try:
-            scanned_devices = self.scanner.scan()
-            resources = self.scanner.list_resources() if not scanned_devices else ()
-            devices = _build_scanned_device_entries(scanned_devices, resources=resources)
+            scanned_devices, resources = self.scanner.scan_snapshot()
+            fallback_resources = resources if not scanned_devices else ()
+            devices = _build_scanned_device_entries(
+                scanned_devices,
+                resources=fallback_resources,
+            )
             self.finished_signal.emit(devices)
         except Exception as exc:
             self.error_signal.emit(str(exc))
