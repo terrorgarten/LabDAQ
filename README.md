@@ -6,7 +6,7 @@ Data acquisition system for laboratory instrumentation with high-speed buffered 
 
 ## Architecture (Pub/Sub Data Flow)
 
-The system is organized as a pub/sub pipeline where signals are the “wires” connecting devices, plugins, and sinks. Devices publish data as signals, plugins subscribe/publish derived signals, and sinks consume signals for storage or live UI. Each block is extensible and can be instantiated multiple times.
+The system is organized as a pub/sub pipeline where signals are the "wires" connecting devices, plugins, and services. Devices publish data as signals, plugins subscribe/publish derived signals, and isolated services consume streams for recording, visualization, and later control workloads. Each block is extensible and can be instantiated multiple times.
 
 ```mermaid
 flowchart LR
@@ -287,16 +287,18 @@ py-spy top --pid <PID>
 LabDAQ uses a supervisor-owned acquisition lifecycle. The Main UI is a control client and does not own device workers directly.
 
 ```
-Main UI / CLI -> Supervisor -> Acquisition Service -> Local Bus -> Plugins/Sinks (CSV/UI)
+Main UI / CLI -> Supervisor (REQ/RESP control) -> Services
+Acquisition Service -> Local Bus -> Plugins -> ZMQ data/status topics
+Recorder / Live Plot / future PSU -> ZMQ subscribers
 ```
 
 ### Core Components
 
 - **Supervisor Service**: Single authority for start/stop/state of acquisition runtime.
-- **Acquisition Service**: Owns `LocalBus`, `AcquisitionOrchestrator`, workers, and sinks.
+- **Acquisition Service**: Owns `LocalBus`, `AcquisitionOrchestrator`, workers, and process-boundary publishers.
 - **Main UI**: Edits config, starts/stops runs via supervisor commands, sends UI lease heartbeats.
-- **CsvSink**: Persists data to disk and remains the durable data path.
-- **Live Plot UI**: Consumes UI stream and applies local decimation for rendering.
+- **Recorder Service**: Persists subscribed data streams to CSV and remains the durable data path.
+- **Live Plot Services**: One process per plot group, each subscribing only to its configured signals.
 
 ### Runtime Model
 

@@ -328,7 +328,7 @@ assert df['ui_lag_s'].max() < 1.0, 'UI lag exceeded threshold'
 ### Embed Monitor in Your Code
 
 ```python
-from src.core.monitor import PerformanceMonitor
+from src.core.services.acquisition.performance_monitor import PerformanceMonitor
 
 monitor = PerformanceMonitor(
     output_dir=Path("data/my-experiment"),

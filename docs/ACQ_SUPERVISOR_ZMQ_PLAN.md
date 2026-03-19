@@ -1,7 +1,7 @@
 ﻿# Acquisition Reliability Migration Plan (Supervisor + Watchdog + ZMQ)
 
 ## Status
-Draft v7. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3 service separation in progress.
+Draft v9. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3 data-plane/service separation implemented, with observability hardening in progress.
 
 ## Current Implementation Snapshot (2026-02-24)
 
@@ -63,6 +63,17 @@ Draft v7. Phase 0 + Phase 1 + Phase 2 implemented. Phase 3 service separation in
 - Supervisor now owns recorder startup and grouped live-plot consumer startup; Main UI no longer launches plot child processes directly.
 - Acquisition no longer owns plot windows or the authoritative CSV writer in the main runtime path.
 - ZMQ publisher binding now happens before device/plugin workers start so external consumers can attach before first samples are emitted.
+- Acquisition and recorder now emit the shared `ServiceHeartbeat` schema through a common managed-service runtime helper.
+- Supervisor now owns a dedicated observability PUB endpoint for `status.service.*` and `event.service.*` topics.
+- Main UI now consumes service heartbeats/events from the supervisor-owned ZMQ observability stream instead of periodic supervisor status polling.
+- The old acquisition-owned UI sink/process path has been removed; supervisor -> standalone live-plot service is now the only plotting architecture.
+- Supervisor-published acquisition heartbeats now carry device health details, restart cooldown state, bus subscriber detail, publisher stats, and plugin worker stats for downstream observers.
+- Live-plot debug monitor now consumes the same supervisor observability stream and shows:
+  - acquisition device health rows
+  - service registry and recent service events
+  - acquisition bus subscriber queue pressure
+  - recent `data.*` traffic and per-topic message/sequence statistics
+- Notification service now exposes queue/sent/failure counters through supervisor observability metrics for runtime transparency.
 
 ## Scope (Phase Order)
 1. Decouple acquisition lifecycle from Main UI ownership (critical first).
@@ -201,11 +212,9 @@ Acquisition execution must be process-isolated from UI for stability. Intentiona
 - That lets supervisor decide whether PSU may start before or only after acquisition publishes required feedback signals.
 
 ### Current Discrepancies To Resolve Next
-- Supervisor status now exposes a managed-service registry, but acquisition and recorder still emit ad hoc heartbeat dicts instead of one shared service-heartbeat schema.
-- Live-plot services are supervisor-managed processes, but they do not yet publish first-class heartbeats/status/events.
-- UI still gets service state by polling supervisor TCP status instead of consuming `status.service.*` over ZMQ.
 - Supervisor status still carries legacy flattened acquisition fields for compatibility alongside the new service-registry view.
-- Service-to-supervisor control channels are still process-specific internals rather than one formal managed-service base.
+- Recorder/service metrics naming still reflects old `csv_sink` terminology in some internal snapshots and should be normalized to service-oriented names.
+- Stream observability is now available for debug/testing, but there is still no persistent raw message capture/replay facility; if needed later, add it as a separate observability service rather than coupling it into acquisition.
 
 ## Phase Plan
 
@@ -230,9 +239,9 @@ Acquisition execution must be process-isolated from UI for stability. Intentiona
 
 ### Implementation tasks
 1. Create service modules:
-   - `src/core/services/acquisition_service.py`
-   - `src/core/services/supervisor.py`
-   - `src/core/services/protocol.py` (typed control/heartbeat messages)
+   - `src/core/services/acquisition/service.py`
+   - `src/core/services/supervisor/service.py`
+   - `src/core/services/common/protocol.py` (typed control/heartbeat messages)
 2. Move current run-start ownership:
    - from `src/ui/main_window.py` (`AcquisitionThread`) to supervisor command client.
 3. Add run config snapshot mechanism:
@@ -338,8 +347,8 @@ Per data message:
 - Do not block acquisition on slow subscribers.
 
 ### Implementation tasks
-1. Add sink: `src/core/sinks/zmq_publisher_sink.py`.
-2. Add live plot client transport: `src/ui/.../zmq_subscriber.py`.
+1. Add acquisition stream publisher: `src/core/services/acquisition/stream_publisher.py`.
+2. Add live plot client transport: `src/core/services/live_plot/subscriber.py`.
 3. Add recorder service subscribed to `data.*` and remove acquisition-owned CSV writing.
 4. Run live plot windows as standalone per-group consumer services under supervisor ownership.
 5. Keep local decimation in live plot UI as requested.

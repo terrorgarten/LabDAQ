@@ -5,7 +5,7 @@
 Modular data acquisition framework with:
 - Pydantic config -> orchestrator -> device workers -> drivers -> VISA hardware
 - Local bus for distributing `SampleChunk`s
-- Passive sinks (CSV, logging, future UI) reacting to bus topics
+- Isolated recorder/live-plot/control services consuming process-boundary streams
 
 ## Visuals
 
