@@ -4,13 +4,23 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="chore: remove unnecessary test suite test_analysis_notebooks_utils.py">
-      <change beforePath="$PROJECT_DIR$/docs/ACQ_SUPERVISOR_ZMQ_PLAN.md" beforeDir="false" afterPath="$PROJECT_DIR$/docs/ACQ_SUPERVISOR_ZMQ_PLAN.md" afterDir="false" />
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen.">
+      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/cli.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/cli.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/acquisition/orchestrator.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/supervisor.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/supervisor.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/acquisition/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/acquisition/service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/common/contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/contracts.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/common/protocol.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/protocol.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/common/runtime.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/runtime.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/common/status_publisher.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/status_publisher.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/common/status_subscriber.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/status_subscriber.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/live_plot/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/live_plot/service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/recorder/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/recorder/service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/supervisor/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/supervisor/service.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/ui/main_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/main_window.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/core/test_supervisor_budget.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/core/test_supervisor_budget.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/integration/support.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/integration/support.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/integration/test_supervised_chaos.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/integration/test_supervised_chaos.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/core/test_managed_service_runtime.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/core/test_managed_service_runtime.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/core/test_supervisor_budget.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/core/test_supervisor_budget.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -77,34 +87,35 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent">{
-  &quot;keyToString&quot;: {
-    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
-    &quot;Python tests.Python tests for tests.drivers.test_drivers_mock_dmm6500.test_mock_driver_is_registered.executor&quot;: &quot;Run&quot;,
-    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
-    &quot;SHARE_PROJECT_CONFIGURATION_FILES&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;feat/zmq&quot;,
-    &quot;last_opened_file_path&quot;: &quot;C:/Users/mkonopik/PycharmProjects/labdaq/data/poc_ic_test&quot;,
-    &quot;node.js.detected.package.eslint&quot;: &quot;true&quot;,
-    &quot;node.js.detected.package.tslint&quot;: &quot;true&quot;,
-    &quot;node.js.selected.package.eslint&quot;: &quot;(autodetect)&quot;,
-    &quot;node.js.selected.package.tslint&quot;: &quot;(autodetect)&quot;,
-    &quot;nodejs_package_manager_path&quot;: &quot;npm&quot;,
-    &quot;settings.editor.selected.configurable&quot;: &quot;com.github.copilot.settings.chat.ChatConfigurable&quot;,
-    &quot;vue.rearranger.settings.migration&quot;: &quot;true&quot;
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "Python tests.Python tests for tests.drivers.test_drivers_mock_dmm6500.test_mock_driver_is_registered.executor": "Run",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "SHARE_PROJECT_CONFIGURATION_FILES": "true",
+    "git-widget-placeholder": "feat/zmq",
+    "last_opened_file_path": "C:/Users/mkonopik/PycharmProjects/labdaq/data/debug",
+    "node.js.detected.package.eslint": "true",
+    "node.js.detected.package.tslint": "true",
+    "node.js.selected.package.eslint": "(autodetect)",
+    "node.js.selected.package.tslint": "(autodetect)",
+    "nodejs_package_manager_path": "npm",
+    "settings.editor.selected.configurable": "com.github.copilot.settings.chat.ChatConfigurable",
+    "vue.rearranger.settings.migration": "true"
   }
-}</component>
+}]]></component>
   <component name="RecentsManager">
     <key name="CopyFile.RECENT_KEYS">
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\debug" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\poc_ic_test" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\dist\labdaq\configs" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\configs" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\validation" />
-      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq" />
     </key>
     <key name="MoveFile.RECENT_KEYS">
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\debug" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\validation" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\docs" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\configs" />
@@ -478,7 +489,15 @@
       <option name="project" value="LOCAL" />
       <updated>1773154136185</updated>
     </task>
-    <option name="localTasksCounter" value="40" />
+    <task id="LOCAL-00040" summary="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen.">
+      <option name="closed" value="true" />
+      <created>1774004656833</created>
+      <option name="number" value="00040" />
+      <option name="presentableId" value="LOCAL-00040" />
+      <option name="project" value="LOCAL" />
+      <updated>1774004656833</updated>
+    </task>
+    <option name="localTasksCounter" value="41" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -496,7 +515,6 @@
     </option>
   </component>
   <component name="VcsManagerConfiguration">
-    <MESSAGE value="feat: Live plots implementation" />
     <MESSAGE value="feat: add config examples" />
     <MESSAGE value="feat: improve ux of the plots" />
     <MESSAGE value="feat: plotting improvements and testing" />
@@ -521,7 +539,8 @@
     <MESSAGE value="chore: remove legacy configuration-related files" />
     <MESSAGE value="chore: remove legacy analyze_benchmark.py file" />
     <MESSAGE value="chore: remove unnecessary test suite test_analysis_notebooks_utils.py" />
-    <option name="LAST_COMMIT_MESSAGE" value="chore: remove unnecessary test suite test_analysis_notebooks_utils.py" />
+    <MESSAGE value="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen." />
+    <option name="LAST_COMMIT_MESSAGE" value="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen." />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />
