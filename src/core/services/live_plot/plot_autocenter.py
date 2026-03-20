@@ -22,11 +22,13 @@ class PlotAutoCenterController(QtCore.QObject):
         theme: dict[str, str],
         parent: QtCore.QObject | None = None,
         hook_scene_right_click: bool = True,
+        show_button: bool = True,
     ) -> None:
         super().__init__(parent)
         self._widget = widget
         self._auto_center_callback = auto_center_callback
         self._click_proxy: pg.SignalProxy | None = None
+        self._show_button = bool(show_button)
 
         plot_item = self._widget.getPlotItem()
         auto_btn = getattr(plot_item, "autoBtn", None)
@@ -66,7 +68,8 @@ class PlotAutoCenterController(QtCore.QObject):
             self.button.raise_()
 
         view_box = plot_item.getViewBox()
-        view_box.sigStateChanged.connect(self.update_button_visibility)
+        if self._show_button:
+            view_box.sigStateChanged.connect(self.update_button_visibility)
 
         if hook_scene_right_click:
             self._click_proxy = pg.SignalProxy(
@@ -77,7 +80,8 @@ class PlotAutoCenterController(QtCore.QObject):
 
     def auto_center(self) -> None:
         self._auto_center_callback()
-        self.update_button_visibility()
+        if self._show_button:
+            self.update_button_visibility()
 
     def handle_mouse_event(self, mouse_evt: Any) -> bool:
         button = getattr(mouse_evt, "button", None)
@@ -90,7 +94,10 @@ class PlotAutoCenterController(QtCore.QObject):
         return False
 
     def update_button_visibility(self, *_args: Any) -> None:
-        self.button.setVisible(not self._is_auto_centered())
+        if not self._show_button:
+            self.button.setVisible(False)
+            return
+        self.button.setVisible(self._show_button and not self._is_auto_centered())
 
     def _is_auto_centered(self) -> bool:
         auto_state = self._widget.getPlotItem().getViewBox().state.get("autoRange")

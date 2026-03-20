@@ -108,6 +108,10 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._history_ui_mem: deque[float] = deque(maxlen=self._history_len)
         self._prev_updates_dropped = 0
         self._prev_ts = 0.0
+        self._prev_tick_monotonic = 0.0
+        self._ui_tick_delay_ms = 0.0
+        self._last_plot_refresh_monotonic = 0.0
+        self._last_detail_refresh_monotonic = 0.0
         thresholds = thresholds or {}
         self._thresholds = {
             "lag_warn_s": float(thresholds.get("lag_warn_s", 1.0)),
@@ -239,6 +243,7 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             ("Update Rate (Hz)", "update_rate"),
             ("Inc/Full", "ratio"),
             ("IPC (KB/s)", "ipc_kb_s"),
+            ("UI Tick Delay (ms)", "ui_tick_delay_ms"),
             ("Backend CPU (%)", "backend_cpu"),
             ("Backend Mem (MB)", "backend_mem"),
             ("UI CPU (%)", "ui_cpu"),
@@ -543,6 +548,15 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
             QtWidgets.QApplication.instance().quit()
             return
 
+        now_mono = time.monotonic()
+        if self._prev_tick_monotonic > 0:
+            expected_s = self._refresh_ms / 1000.0
+            actual_s = now_mono - self._prev_tick_monotonic
+            self._ui_tick_delay_ms = max(0.0, (actual_s - expected_s) * 1000.0)
+        else:
+            self._ui_tick_delay_ms = 0.0
+        self._prev_tick_monotonic = now_mono
+
         try:
             payload = self._drain_metrics_queue()
             if payload is not None:
@@ -583,6 +597,7 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
 
     def _update_labels(self, metrics: dict[str, Any]) -> None:
         now = time.time()
+        now_mono = time.monotonic()
         last_ts = float(metrics.get("timestamp", now))
         age = max(0.0, now - last_ts)
 
@@ -644,6 +659,7 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._metric_labels["update_rate"].setText(f"{update_rate:.2f}")
         self._metric_labels["ratio"].setText(ratio)
         self._metric_labels["ipc_kb_s"].setText(f"{ipc_kb_s:.2f}")
+        self._metric_labels["ui_tick_delay_ms"].setText(f"{self._ui_tick_delay_ms:.1f}")
         self._metric_labels["backend_cpu"].setText(
             "--" if backend_cpu is None else f"{float(backend_cpu):.1f}"
         )
@@ -664,12 +680,23 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         self._history_ui_cpu.append(float(ui_cpu) if ui_cpu is not None else 0.0)
         self._history_backend_mem.append(float(backend_mem) if backend_mem is not None else 0.0)
         self._history_ui_mem.append(float(ui_mem) if ui_mem is not None else 0.0)
-        self._update_plots()
-        self._update_device_panel(metrics)
-        self._update_service_panel(metrics)
-        self._update_stream_panel(metrics)
-        self._update_bus_panel(metrics)
-        self._update_event_panel(metrics)
+
+        should_refresh_plots = (
+            self.isVisible() and (now_mono - self._last_plot_refresh_monotonic) >= 1.0
+        )
+        should_refresh_details = (
+            self.isVisible() and (now_mono - self._last_detail_refresh_monotonic) >= 2.0
+        )
+        if should_refresh_plots:
+            self._update_plots()
+            self._last_plot_refresh_monotonic = now_mono
+        if should_refresh_details:
+            self._update_device_panel(metrics)
+            self._update_service_panel(metrics)
+            self._update_stream_panel(metrics)
+            self._update_bus_panel(metrics)
+            self._update_event_panel(metrics)
+            self._last_detail_refresh_monotonic = now_mono
 
         warn_reasons: list[str] = []
         crit_reasons: list[str] = []
@@ -679,9 +706,15 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         lag_critical_s = self._thresholds["lag_critical_s"]
         queue_warn_percent = self._thresholds["queue_warn_percent"]
         dropped_warn = self._thresholds["dropped_warn"]
+        tick_delay_warn_ms = max(float(self._refresh_ms) * 2.0, 150.0)
+        tick_delay_critical_ms = max(float(self._refresh_ms) * 5.0, 500.0)
 
         if age >= stale_warn_s:
             crit_reasons.append(f"metrics stale ({age:.1f}s)")
+        if self._ui_tick_delay_ms >= tick_delay_critical_ms:
+            crit_reasons.append(f"ui loop delayed {self._ui_tick_delay_ms:.0f} ms")
+        elif self._ui_tick_delay_ms >= tick_delay_warn_ms:
+            warn_reasons.append(f"ui loop delayed {self._ui_tick_delay_ms:.0f} ms")
         if input_idle >= lag_critical_s:
             crit_reasons.append(f"input idle {input_idle:.2f}s")
         elif input_idle >= lag_warn_s:
@@ -744,6 +777,12 @@ class DebugMonitorWindow(QtWidgets.QMainWindow):
         else:
             dropped_sev = "warn" if dropped >= dropped_warn else "ok"
         self._set_metric_severity("dropped", dropped_sev)
+        self._set_metric_severity(
+            "ui_tick_delay_ms",
+            "critical"
+            if self._ui_tick_delay_ms >= tick_delay_critical_ms
+            else ("warn" if self._ui_tick_delay_ms >= tick_delay_warn_ms else "ok"),
+        )
 
         self._lag_warn_line.setPos(lag_warn_s)
         self._lag_critical_line.setPos(lag_critical_s)

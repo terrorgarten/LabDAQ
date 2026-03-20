@@ -3,18 +3,23 @@ from __future__ import annotations
 import pyqtgraph as pg
 
 PLOT_THEME = {
-    "window_bg": "#1E1E1E",
-    "surface_bg": "#252526",
-    "plot_bg": "#1E1E1E",
-    "text": "#CCCCCC",
-    "muted_text": "#9D9D9D",
-    "axis": "#6E6E6E",
-    "grid": "#3E3E42",
+    "window_bg": "#101722",
+    "surface_bg": "#182131",
+    "plot_bg": "#0D141F",
+    "card_bg": "#131C2A",
+    "card_header_bg": "#1A2536",
+    "text": "#E6EDF7",
+    "muted_text": "#93A1B6",
+    "axis": "#5A6982",
+    "grid": "#2B3B55",
     "ok": "#06D6A0",
     "warn": "#FFD166",
     "critical": "#EF476F",
-    "toolbar_text": "#CCCCCC",
-    "border": "#3E3E42",
+    "toolbar_text": "#E6EDF7",
+    "border": "#2B3950",
+    "accent": "#66D9EF",
+    "accent_soft": "#244D64",
+    "value_label_bg": "rgba(10, 16, 26, 228)",
 }
 
 LIVE_CURVE_PALETTE = [
@@ -61,11 +66,22 @@ def style_plot_widget(
 ) -> None:
     widget.setBackground(PLOT_THEME["plot_bg"])
     widget.setMinimumHeight(min_height)
-    widget.showGrid(x=True, y=True, alpha=0.28)
+    widget.showGrid(x=True, y=True, alpha=0.22)
     plot_item = widget.getPlotItem()
-    plot_item.setTitle(title, color=PLOT_THEME["text"], size="11pt")
+    if title:
+        plot_item.setTitle(title, color=PLOT_THEME["text"], size="10pt")
+        if hasattr(plot_item, "titleLabel"):
+            plot_item.titleLabel.show()
+    else:
+        plot_item.setTitle("")
+        if hasattr(plot_item, "titleLabel"):
+            plot_item.titleLabel.hide()
     plot_item.setLabel("left", y_label, color=PLOT_THEME["muted_text"])
     plot_item.setLabel("bottom", x_label, color=PLOT_THEME["muted_text"])
+    view_box = plot_item.getViewBox()
+    view_box.setDefaultPadding(0.03)
+    if hasattr(view_box, "setBorder"):
+        view_box.setBorder(pg.mkPen(PLOT_THEME["border"], width=1))
 
     left_axis = plot_item.getAxis("left")
     bottom_axis = plot_item.getAxis("bottom")

@@ -24,7 +24,8 @@ from src.core.services.live_plot.plot_style import (
 
 try:
     import pyqtgraph as pg
-    from PyQt5 import QtCore, QtWidgets
+    from pyqtgraph.exporters import ImageExporter
+    from PyQt5 import QtCore, QtGui, QtWidgets
 except ImportError as exc:  # pragma: no cover - optional dependency
     raise RuntimeError(
         "PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui])."
@@ -62,6 +63,23 @@ class PlotDescriptor:
     x_axis_label: str | None = None
     y_axis_label: str | None = None
     constant_lines: list[ConstantLine] | None = None  # NEW: Support constant threshold lines
+
+
+@dataclass(frozen=True)
+class SnapshotJob:
+    plot_id: str
+    widget: pg.PlotWidget
+    path: Path
+    high_resolution: bool = False
+
+
+@dataclass
+class SeriesRenderCache:
+    timestamps: np.ndarray
+    values: np.ndarray
+    x_data: np.ndarray
+    version: int
+    is_scatter: bool
 
 
 class TimeAxisItem(pg.AxisItem):
@@ -104,14 +122,30 @@ class TimeAxisItem(pg.AxisItem):
 class HoverablePlotWidget(pg.PlotWidget):
     """PlotWidget that signals when the mouse leaves the widget area."""
 
-    def __init__(self, plot_id: str, on_leave_callback: Any, *args, **kwargs):
+    def __init__(
+        self,
+        plot_id: str,
+        on_leave_callback: Any,
+        on_context_menu_callback: Any | None = None,
+        *args,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.plot_id = plot_id
         self.on_leave_callback = on_leave_callback
+        self.on_context_menu_callback = on_context_menu_callback
 
     def leaveEvent(self, event):
         self.on_leave_callback(self.plot_id)
         super().leaveEvent(event)
+
+    def contextMenuEvent(self, event):
+        callback = self.on_context_menu_callback
+        if callable(callback):
+            callback(self.plot_id, event.globalPos())
+            event.accept()
+            return
+        super().contextMenuEvent(event)
 
 
 class LivePlotWindow(QtWidgets.QMainWindow):
@@ -130,10 +164,14 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.setWindowTitle("LabDAQ Live Plots")
         self._plots_config = list(plots)
+        self._plot_configs_by_id: Dict[str, PlotDescriptor] = {
+            plot.id: plot for plot in self._plots_config
+        }
         self._refresh_ms = refresh_ms
         self._display_points = max(100, int(display_points)) if display_points else 2000
         self._curves: Dict[str, list[pg.PlotDataItem]] = {}  # signal_id -> list of curves
         self._widgets: Dict[str, pg.PlotWidget] = {}
+        self._plot_snapshot_buttons: Dict[str, QtWidgets.QToolButton] = {}
         self._value_labels: Dict[str, pg.LabelItem] = {}
         self._time_axes: Dict[str, TimeAxisItem] = {}  # Store time axis refs
         self._crosshairs: Dict[
@@ -154,9 +192,17 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._t0: float | None = None  # Reference time for relative timestamps
         self._hovering_plot_id: str | None = None
         self._signal_to_plot_id: Dict[str, str] = {}  # Map signal_id to plot_id for fast lookup
+        self._plot_signal_ids: Dict[str, list[str]] = {}
+        self._series_render_cache: Dict[str, SeriesRenderCache] = {}
+        self._value_label_html: Dict[str, str] = {}
+        self._plot_follow_enabled: Dict[str, bool] = {}
+        self._plot_fixed_y_range: Dict[str, bool] = {}
+        self._plot_initialized: Dict[str, bool] = {}
+        self._last_view_update_at: Dict[str, float] = {}
+        self._last_tick_warning_at = 0.0
         self._palette = LIVE_CURVE_PALETTE
         self._snapshot_directory = Path(snapshot_directory or "data")
-        self._snapshot_jobs: list[tuple[pg.PlotWidget, Path]] = []
+        self._snapshot_jobs: list[SnapshotJob] = []
         self._snapshot_saved_paths: list[Path] = []
         self._snapshot_errors: list[tuple[Path, str]] = []
         self._snapshot_in_progress = False
@@ -165,8 +211,9 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self.setStyleSheet(
             f"QMainWindow {{ background-color: {PLOT_THEME['window_bg']}; color: {PLOT_THEME['text']}; }}"
             f"QToolBar {{ background-color: {PLOT_THEME['surface_bg']}; border: 1px solid {PLOT_THEME['border']}; padding: 4px; spacing: 8px; }}"
-            f"QToolButton {{ padding: 6px 10px; color: {PLOT_THEME['toolbar_text']}; }}"
-            f"QToolButton:hover {{ background-color: {PLOT_THEME['plot_bg']}; }}"
+            f"QToolButton {{ padding: 6px 10px; color: {PLOT_THEME['toolbar_text']}; border: 1px solid transparent; border-radius: 6px; }}"
+            f"QToolButton:hover {{ background-color: {PLOT_THEME['plot_bg']}; border-color: {PLOT_THEME['border']}; }}"
+            f"QStatusBar {{ background-color: {PLOT_THEME['surface_bg']}; color: {PLOT_THEME['muted_text']}; border-top: 1px solid {PLOT_THEME['border']}; }}"
         )
         self._setup_ui()
         self._timer = QtCore.QTimer()
@@ -189,6 +236,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
         # UX: Add toolbar for controls
         self._setup_toolbar()
+        self._sync_fullscreen_action()
         try:
             self._snapshot_directory.mkdir(parents=True, exist_ok=True)
         except Exception as exc:
@@ -205,8 +253,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         toolbar.setToolButtonStyle(QtCore.Qt.ToolButtonTextOnly)
         toolbar.setStyleSheet(
             f"QToolBar {{ background-color: {PLOT_THEME['surface_bg']}; border: 1px solid {PLOT_THEME['border']}; }}"
-            f"QToolButton {{ color: {PLOT_THEME['toolbar_text']}; padding: 6px 10px; }}"
-            f"QToolButton:hover {{ background-color: {PLOT_THEME['plot_bg']}; }}"
+            f"QToolButton {{ color: {PLOT_THEME['toolbar_text']}; padding: 5px 9px; border: 1px solid transparent; border-radius: 5px; }}"
+            f"QToolButton:hover {{ background-color: {PLOT_THEME['plot_bg']}; border-color: {PLOT_THEME['border']}; }}"
         )
         self.addToolBar(toolbar)
 
@@ -214,6 +262,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._pause_action = QtWidgets.QAction("Pause Updates", self)
         self._pause_action.setCheckable(True)
         self._pause_action.setStatusTip("Pause live plotting to inspect data")
+        self._pause_action.toggled.connect(self._on_pause_toggled)
         toolbar.addAction(self._pause_action)
 
         fit_action = QtWidgets.QAction("Fit All", self)
@@ -221,10 +270,19 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         fit_action.triggered.connect(self._on_fit_all)
         toolbar.addAction(fit_action)
 
-        self._save_snapshot_action = QtWidgets.QAction("Save Snapshot", self)
-        self._save_snapshot_action.setStatusTip("Save all visible plots as PNG files")
+        self._save_snapshot_action = QtWidgets.QAction("Save All Snapshots (PNG)", self)
+        self._save_snapshot_action.setStatusTip("Save every visible plot in this window as PNG snapshots")
         self._save_snapshot_action.triggered.connect(self._on_save_snapshot)
         toolbar.addAction(self._save_snapshot_action)
+
+        self._fullscreen_action = QtWidgets.QAction("Enter Fullscreen", self)
+        self._fullscreen_action.setCheckable(True)
+        self._fullscreen_action.setShortcut(QtGui.QKeySequence.FullScreen)
+        self._fullscreen_action.setShortcutContext(QtCore.Qt.ApplicationShortcut)
+        self._fullscreen_action.setStatusTip("Toggle fullscreen view for the live plot window")
+        self._fullscreen_action.toggled.connect(self._set_fullscreen)
+        self.addAction(self._fullscreen_action)
+        toolbar.addAction(self._fullscreen_action)
 
     @staticmethod
     def _sanitize_filename_component(value: str) -> str:
@@ -232,41 +290,161 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         cleaned = cleaned.strip("._-")
         return cleaned or "plot"
 
-    def _on_save_snapshot(self) -> None:
-        if self._snapshot_in_progress:
-            self.statusBar().showMessage("Snapshot rendering already in progress", 3000)
+    def _plot_action_button_stylesheet(self) -> str:
+        return (
+            f"QToolButton {{ background-color: {PLOT_THEME['surface_bg']}; color: {PLOT_THEME['text']}; "
+            f"border: 1px solid {PLOT_THEME['border']}; border-radius: 4px; font-weight: 600; padding: 2px 6px; }}"
+            f"QToolButton:hover {{ background-color: {PLOT_THEME['accent_soft']}; border-color: {PLOT_THEME['accent']}; }}"
+            f"QToolButton:disabled {{ color: {PLOT_THEME['muted_text']}; background-color: {PLOT_THEME['card_header_bg']}; border-color: {PLOT_THEME['border']}; }}"
+        )
+
+    def _set_fullscreen(self, enabled: bool) -> None:
+        if enabled:
+            if not self.isFullScreen():
+                self.showFullScreen()
+        elif self.isFullScreen():
+            self.showNormal()
+        self._sync_fullscreen_action()
+
+    def _sync_fullscreen_action(self) -> None:
+        is_fullscreen = self.isFullScreen()
+        self._fullscreen_action.blockSignals(True)
+        self._fullscreen_action.setChecked(is_fullscreen)
+        self._fullscreen_action.setText("Exit Fullscreen" if is_fullscreen else "Enter Fullscreen")
+        self._fullscreen_action.blockSignals(False)
+
+    def changeEvent(self, event: Any) -> None:
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.WindowStateChange and hasattr(self, "_fullscreen_action"):
+            self._sync_fullscreen_action()
+
+    def _set_snapshot_controls_enabled(self, enabled: bool) -> None:
+        self._save_snapshot_action.setEnabled(enabled)
+
+    def _show_plot_context_menu(self, plot_id: str, global_pos: QtCore.QPoint) -> None:
+        plot_cfg = self._plot_configs_by_id.get(plot_id)
+        if plot_cfg is None:
             return
 
+        menu = QtWidgets.QMenu(self)
+        menu.setStyleSheet(
+            f"QMenu {{ background-color: {PLOT_THEME['surface_bg']}; color: {PLOT_THEME['text']}; "
+            f"border: 1px solid {PLOT_THEME['border']}; }}"
+            f"QMenu::item {{ padding: 6px 18px; }}"
+            f"QMenu::item:selected {{ background-color: {PLOT_THEME['accent_soft']}; }}"
+        )
+        save_png_action = menu.addAction("Save as PNG file")
+        save_png_action.setEnabled(not self._snapshot_in_progress)
+        auto_center_action = menu.addAction("Auto-center plot")
+
+        selected_action = menu.exec_(global_pos)
+        if selected_action is save_png_action:
+            self._on_save_plot_snapshot(plot_id)
+        elif selected_action is auto_center_action:
+            self._auto_center_plot(plot_id)
+
+    def _build_snapshot_jobs(
+        self,
+        plot_ids: set[str] | None = None,
+        *,
+        high_resolution: bool = False,
+    ) -> list[SnapshotJob]:
         timestamp = time.strftime("%Y%m%d_%H%M%S")
-        jobs: list[tuple[pg.PlotWidget, Path]] = []
+        jobs: list[SnapshotJob] = []
         for idx, plot_cfg in enumerate(self._plots_config, start=1):
+            if plot_ids is not None and plot_cfg.id not in plot_ids:
+                continue
             widget = self._widgets.get(plot_cfg.id)
             if widget is None:
                 continue
             plot_title = plot_cfg.title or plot_cfg.id or f"plot_{idx}"
             slug = self._sanitize_filename_component(plot_title)
             filename = f"plot_snapshot_{timestamp}_{idx:02d}_{slug}.png"
-            jobs.append((widget, self._snapshot_directory / filename))
+            jobs.append(
+                SnapshotJob(
+                    plot_id=plot_cfg.id,
+                    widget=widget,
+                    path=self._snapshot_directory / filename,
+                    high_resolution=high_resolution,
+                )
+            )
+        return jobs
 
+    @staticmethod
+    def _single_plot_export_width(widget: pg.PlotWidget) -> int:
+        current_width = max(1, int(widget.plotItem.boundingRect().width()) or int(widget.width()))
+        scaled_width = int(current_width * 2.5)
+        return max(2200, min(4200, scaled_width))
+
+    def _save_snapshot_job(self, job: SnapshotJob) -> None:
+        job.path.parent.mkdir(parents=True, exist_ok=True)
+        if job.high_resolution:
+            exporter = ImageExporter(job.widget.plotItem)
+            exporter.parameters().param("width").setValue(self._single_plot_export_width(job.widget))
+            if not exporter.export(str(job.path)):
+                raise RuntimeError("ImageExporter export failed")
+            return
+
+        pixmap = job.widget.grab()
+        if pixmap.isNull() or not pixmap.save(str(job.path), "PNG"):
+            raise RuntimeError("QPixmap save failed")
+
+    def _start_snapshot_export(
+        self,
+        jobs: list[SnapshotJob],
+        *,
+        status_message: str,
+    ) -> None:
         if not jobs:
             self.statusBar().showMessage("No plots available for snapshot export", 4000)
             return
-
         self._snapshot_jobs = jobs
         self._snapshot_saved_paths = []
         self._snapshot_errors = []
         self._snapshot_in_progress = True
-        self._save_snapshot_action.setEnabled(False)
-        self.statusBar().showMessage(f"Saving {len(jobs)} plot snapshot(s)...")
+        self._set_snapshot_controls_enabled(False)
+        self.statusBar().showMessage(status_message)
         QtCore.QTimer.singleShot(0, self._process_next_snapshot_job)
+
+    def _on_save_snapshot(self) -> None:
+        if self._snapshot_in_progress:
+            self.statusBar().showMessage("Snapshot rendering already in progress", 3000)
+            return
+        jobs = self._build_snapshot_jobs()
+        self._start_snapshot_export(jobs, status_message=f"Saving {len(jobs)} plot snapshot(s)...")
+
+    def _on_pause_toggled(self, paused: bool) -> None:
+        if paused:
+            self._timer.stop()
+            self.statusBar().showMessage("Live plotting paused", 2000)
+            return
+        self._timer.start(self._refresh_ms)
+        self.statusBar().showMessage("Live plotting resumed", 2000)
+
+    def _on_save_plot_snapshot(self, plot_id: str) -> None:
+        if self._snapshot_in_progress:
+            self.statusBar().showMessage("Snapshot rendering already in progress", 3000)
+            return
+        plot_cfg = next((plot for plot in self._plots_config if plot.id == plot_id), None)
+        if plot_cfg is None:
+            self.statusBar().showMessage("Plot is no longer available for snapshot export", 4000)
+            return
+        jobs = self._build_snapshot_jobs({plot_id}, high_resolution=True)
+        plot_title = plot_cfg.title or plot_cfg.id or "plot"
+        self._start_snapshot_export(jobs, status_message=f"Rendering high-resolution snapshot for {plot_title}...")
 
     def _process_next_snapshot_job(self) -> None:
         if not self._snapshot_jobs:
             self._snapshot_in_progress = False
-            self._save_snapshot_action.setEnabled(True)
+            self._set_snapshot_controls_enabled(True)
             saved = len(self._snapshot_saved_paths)
             failed = len(self._snapshot_errors)
-            if failed == 0 and saved > 0:
+            if failed == 0 and saved == 1 and self._snapshot_saved_paths:
+                self.statusBar().showMessage(
+                    f"Saved snapshot to {self._snapshot_saved_paths[0]}",
+                    6000,
+                )
+            elif failed == 0 and saved > 0:
                 self.statusBar().showMessage(
                     f"Saved {saved} snapshot file(s) to {self._snapshot_directory}",
                     6000,
@@ -280,16 +458,13 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 self.statusBar().showMessage("Snapshot export failed", 6000)
             return
 
-        widget, path = self._snapshot_jobs.pop(0)
+        job = self._snapshot_jobs.pop(0)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            pixmap = widget.grab()
-            if pixmap.isNull() or not pixmap.save(str(path), "PNG"):
-                raise RuntimeError("QPixmap save failed")
-            self._snapshot_saved_paths.append(path)
+            self._save_snapshot_job(job)
+            self._snapshot_saved_paths.append(job.path)
         except Exception as exc:
-            logger.warning("Failed to save snapshot '%s': %s", path, exc)
-            self._snapshot_errors.append((path, str(exc)))
+            logger.warning("Failed to save snapshot '%s': %s", job.path, exc)
+            self._snapshot_errors.append((job.path, str(exc)))
 
         QtCore.QTimer.singleShot(0, self._process_next_snapshot_job)
 
@@ -302,23 +477,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         widget = self._widgets.get(plot_id)
         if widget is None:
             return
-        widget.enableAutoRange()
-
-        const_lines = self._constant_line_items.get(plot_id, [])
-        if not const_lines or not self._latest_payload:
-            return
-
-        view_box = widget.getPlotItem().getViewBox()
-        [[_x_min, _x_max], [y_min, y_max]] = view_box.viewRange()
-        for const_line_item in const_lines:
-            const_y = const_line_item.value()
-            y_min = min(y_min, const_y)
-            y_max = max(y_max, const_y)
-
-        y_range = y_max - y_min
-        if y_range > 0:
-            padding = y_range * 0.05
-            widget.setYRange(y_min - padding, y_max + padding, padding=0)
+        self._plot_follow_enabled[plot_id] = True
+        self._fit_plot_ranges(plot_id, force_y=True)
         controller = self._plot_auto_center_controls.get(plot_id)
         if controller is not None:
             controller.update_button_visibility()
@@ -336,11 +496,17 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         # PyQtGraph legend toggles curve visibility automatically
         # We just need to track the state for our hover logic
         # Small delay to let PyQtGraph update first
-        QtCore.QTimer.singleShot(50, lambda: self._update_visibility_tracking(plot_id))
+        def refresh_after_toggle() -> None:
+            self._update_visibility_tracking(plot_id)
+            if self._plot_follow_enabled.get(plot_id, False):
+                self._fit_plot_ranges(plot_id, force_y=True)
+            self._update_plot_label(plot_id, hover_x=None)
+
+        QtCore.QTimer.singleShot(50, refresh_after_toggle)
 
     def _update_visibility_tracking(self, plot_id: str) -> None:
         """Update internal visibility tracking based on actual curve visibility."""
-        plot_cfg = next((p for p in self._plots_config if p.id == plot_id), None)
+        plot_cfg = self._plot_configs_by_id.get(plot_id)
         if not plot_cfg:
             return
 
@@ -350,6 +516,77 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 # Check if the curve is visible (PyQtGraph sets this when legend is clicked)
                 is_visible = curves[0].isVisible()
                 self._curve_visibility[curve_desc.signal_id] = is_visible
+
+    def _on_plot_range_changed_manually(self, plot_id: str, *_args: Any) -> None:
+        self._plot_follow_enabled[plot_id] = False
+
+    def _collect_plot_y_extents(self, plot_id: str) -> tuple[float, float] | None:
+        y_min: float | None = None
+        y_max: float | None = None
+        for signal_id in self._plot_signal_ids.get(plot_id, []):
+            if not self._curve_visibility.get(signal_id, True):
+                continue
+            cache = self._series_render_cache.get(signal_id)
+            if cache is None or cache.values.size == 0 or cache.is_scatter:
+                continue
+            series_min = float(np.min(cache.values))
+            series_max = float(np.max(cache.values))
+            y_min = series_min if y_min is None else min(y_min, series_min)
+            y_max = series_max if y_max is None else max(y_max, series_max)
+
+        for const_line_item in self._constant_line_items.get(plot_id, []):
+            const_y = float(const_line_item.value())
+            y_min = const_y if y_min is None else min(y_min, const_y)
+            y_max = const_y if y_max is None else max(y_max, const_y)
+
+        if y_min is None or y_max is None:
+            return None
+        return y_min, y_max
+
+    def _fit_plot_ranges(self, plot_id: str, *, force_y: bool = False) -> None:
+        widget = self._widgets.get(plot_id)
+        plot_cfg = self._plot_configs_by_id.get(plot_id)
+        if widget is None or plot_cfg is None:
+            return
+
+        x_min: float | None = None
+        x_max: float | None = None
+        for signal_id in self._plot_signal_ids.get(plot_id, []):
+            if not self._curve_visibility.get(signal_id, True):
+                continue
+            cache = self._series_render_cache.get(signal_id)
+            if cache is None or cache.x_data.size == 0:
+                continue
+            series_x_min = float(cache.x_data[0])
+            series_x_max = float(cache.x_data[-1])
+            x_min = series_x_min if x_min is None else min(x_min, series_x_min)
+            x_max = series_x_max if x_max is None else max(x_max, series_x_max)
+
+        if x_min is not None and x_max is not None:
+            if x_min == x_max:
+                x_min -= 0.5
+                x_max += 0.5
+            widget.setXRange(x_min, x_max, padding=0.01)
+
+        if self._plot_fixed_y_range.get(plot_id, False):
+            return
+
+        now = time.monotonic()
+        last_update = self._last_view_update_at.get(plot_id, 0.0)
+        if not force_y and (now - last_update) < 0.25:
+            return
+
+        extents = self._collect_plot_y_extents(plot_id)
+        if extents is None:
+            return
+
+        y_min, y_max = extents
+        if y_min == y_max:
+            padding = max(0.5, abs(y_min) * 0.05 or 0.5)
+        else:
+            padding = max((y_max - y_min) * 0.06, 1e-9)
+        widget.setYRange(y_min - padding, y_max + padding, padding=0)
+        self._last_view_update_at[plot_id] = now
 
     def _format_number(self, value: float) -> str:
         """Format float with space separators and fixed decimals."""
@@ -362,10 +599,10 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self._clear_crosshair(plot_id)
 
     def _on_mouse_click(self, plot_id: str, evt: tuple) -> None:
-        """Handle mouse click (clear crosshair on left, auto-center on right)."""
+        """Handle mouse click gestures inside the plot."""
         mouse_evt = evt[0] if isinstance(evt, tuple) and evt else evt
-        controller = self._plot_auto_center_controls.get(plot_id)
-        if controller is not None and controller.handle_mouse_event(mouse_evt):
+        button = getattr(mouse_evt, "button", None)
+        if callable(button) and button() == QtCore.Qt.RightButton:
             return
         self._clear_crosshair(plot_id)
 
@@ -414,46 +651,31 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             best_x = x_val
             min_dist = float("inf")
 
-            plot_cfg = next((p for p in self._plots_config if p.id == plot_id), None)
-            if plot_cfg and self._latest_payload:
+            plot_cfg = self._plot_configs_by_id.get(plot_id)
+            if plot_cfg:
                 # First pass: find best X (snap to closest point) - only consider VISIBLE curves
                 for curve_desc in plot_cfg.curves:
                     # Skip if curve is hidden
                     if not self._curve_visibility.get(curve_desc.signal_id, True):
                         continue
 
-                    data = self._latest_payload.get(curve_desc.signal_id)
-                    if not data:
+                    cache = self._series_render_cache.get(curve_desc.signal_id)
+                    if cache is None or cache.x_data.size == 0 or cache.is_scatter:
                         continue
-                    timestamps, values = self._extract_signal_data(data)
-                    ts_array = np.asarray(timestamps, dtype=float)
-                    val_array = np.asarray(values, dtype=float)
-                    if ts_array.size == 0:
-                        continue
-
-                    # Skip scatter plots for snapping logic
-                    if val_array.ndim == 2 and val_array.shape[1] >= 3:
-                        continue
-
-                    # Calculate relative time
-                    if self._t0 is not None:
-                        relative_time = ts_array - self._t0
-                    else:
-                        relative_time = ts_array
 
                     # Find nearest index
-                    idx = np.searchsorted(relative_time, x_val)
+                    idx = np.searchsorted(cache.x_data, x_val)
                     if idx > 0 and (
-                        idx == len(relative_time)
-                        or abs(x_val - relative_time[idx - 1]) < abs(x_val - relative_time[idx])
+                        idx == len(cache.x_data)
+                        or abs(x_val - cache.x_data[idx - 1]) < abs(x_val - cache.x_data[idx])
                     ):
                         idx -= 1
 
-                    if idx < len(relative_time):
-                        dist = abs(x_val - relative_time[idx])
+                    if idx < len(cache.x_data):
+                        dist = abs(x_val - cache.x_data[idx])
                         if dist < min_dist:
                             min_dist = dist
-                            best_x = relative_time[idx]
+                            best_x = float(cache.x_data[idx])
 
                 # Second pass: update markers and horizontal lines - only for VISIBLE curves
                 markers = self._markers.get(plot_id, {})
@@ -474,40 +696,30 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     if not marker:
                         continue
 
-                    data = self._latest_payload.get(curve_desc.signal_id)
-                    if not data:
+                    cache = self._series_render_cache.get(curve_desc.signal_id)
+                    if cache is None or cache.x_data.size == 0:
                         marker.setVisible(False)
                         if h_line:
                             h_line.setVisible(False)
                         continue
 
-                    timestamps, values = self._extract_signal_data(data)
-                    ts_array = np.asarray(timestamps, dtype=float)
-                    val_array = np.asarray(values, dtype=float)
-
-                    # Skip scatter plots
-                    if val_array.ndim == 2 and val_array.shape[1] >= 3:
+                    if cache.is_scatter:
                         marker.setVisible(False)
                         if h_line:
                             h_line.setVisible(False)
                         continue
-
-                    if self._t0 is not None:
-                        relative_time = ts_array - self._t0
-                    else:
-                        relative_time = ts_array
 
                     # Find value at best_x
-                    idx = np.searchsorted(relative_time, best_x)
+                    idx = np.searchsorted(cache.x_data, best_x)
                     if idx > 0 and (
-                        idx == len(relative_time)
-                        or abs(best_x - relative_time[idx - 1]) < abs(best_x - relative_time[idx])
+                        idx == len(cache.x_data)
+                        or abs(best_x - cache.x_data[idx - 1]) < abs(best_x - cache.x_data[idx])
                     ):
                         idx -= 1
 
-                    if idx < len(relative_time):
-                        this_x = relative_time[idx]
-                        this_y = val_array[idx]
+                    if idx < len(cache.x_data):
+                        this_x = float(cache.x_data[idx])
+                        this_y = float(cache.values[idx])
 
                         marker.setData([this_x], [this_y])
                         marker.setVisible(True)
@@ -537,16 +749,12 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         """Update the value label for a specific plot, optionally for a specific X coordinate."""
         import time as time_module
 
-        plot_cfg = next((p for p in self._plots_config if p.id == plot_id), None)
+        plot_cfg = self._plot_configs_by_id.get(plot_id)
         if not plot_cfg:
             return
 
         value_label = self._value_labels.get(plot_id)
         if not value_label:
-            return
-
-        # If we don't have data yet, do nothing
-        if self._latest_payload is None:
             return
 
         label_lines = []
@@ -560,60 +768,46 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             if not self._curve_visibility.get(curve_desc.signal_id, True):
                 continue
 
-            data = self._latest_payload.get(curve_desc.signal_id)
-            if not data:
-                continue
-            timestamps, values = self._extract_signal_data(data)
-            ts_array = np.asarray(timestamps, dtype=float)
-            val_array = np.asarray(values, dtype=float)
-
-            if val_array.size == 0:
+            cache = self._series_render_cache.get(curve_desc.signal_id)
+            if cache is None or cache.values.size == 0:
                 continue
 
-            is_scatter = val_array.ndim == 2 and val_array.shape[1] >= 3
             name = curve_desc.label or curve_desc.signal_id
 
-            if is_scatter:
+            if cache.is_scatter:
                 # Scatter plots: X is value, not time. Hover logic is different (nearest neighbor in 2D)
                 # For now, just show latest for scatter to keep it simple, or implement 2D search later
-                last_x = val_array[-1, 1]
-                last_y = val_array[-1, 2]
+                last_x = float(cache.values[-1, 1])
+                last_y = float(cache.values[-1, 2])
                 x_str = self._format_number(last_x)
                 y_str = self._format_number(last_y)
                 label_lines.append(f"{name}: X={x_str}, Y={y_str}")
-                display_ts = max(display_ts, ts_array[-1])
+                display_ts = max(display_ts, float(cache.timestamps[-1]))
             else:
-                # Time series
-                # Calculate relative time for X axis
-                if self._t0 is not None:
-                    relative_time = ts_array - self._t0
-                else:
-                    relative_time = ts_array
-
                 if hover_x is not None:
                     # Find nearest point to hover_x
                     # Use searchsorted for O(log N) lookup
-                    idx = np.searchsorted(relative_time, hover_x)
+                    idx = np.searchsorted(cache.x_data, hover_x)
 
                     # Check if prev or next is closer
                     if idx > 0 and (
-                        idx == len(relative_time)
-                        or abs(hover_x - relative_time[idx - 1]) < abs(hover_x - relative_time[idx])
+                        idx == len(cache.x_data)
+                        or abs(hover_x - cache.x_data[idx - 1]) < abs(hover_x - cache.x_data[idx])
                     ):
                         idx -= 1
 
-                    if idx < len(val_array):
-                        val = val_array[idx]
+                    if idx < len(cache.values):
+                        val = float(cache.values[idx])
                         val_str = self._format_number(val)
                         label_lines.append(f"{name}: {val_str}")
                         # Use the timestamp of the found point
-                        display_ts = ts_array[idx]
+                        display_ts = float(cache.timestamps[idx])
                 else:
                     # Show latest
-                    last_val = val_array[-1]
+                    last_val = float(cache.values[-1])
                     val_str = self._format_number(last_val)
                     label_lines.append(f"{name}: {val_str}")
-                    display_ts = max(display_ts, ts_array[-1])
+                    display_ts = max(display_ts, float(cache.timestamps[-1]))
 
         if label_lines:
             # Add timestamp at the bottom
@@ -628,22 +822,31 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 )
 
             full_text = "<br/>".join(label_lines)
-            value_label.setText(
-                "<span style='color: {fg}; background-color: rgba(30, 30, 30, 215); "
+            html = (
+                "<span style='color: {fg}; background-color: {bg}; "
                 "padding: 5px; border-radius: 4px; font-family: Consolas, monospace;'>{text}</span>".format(
                     fg=PLOT_THEME["text"],
+                    bg=PLOT_THEME["value_label_bg"],
                     text=full_text,
                 )
             )
+            if self._value_label_html.get(plot_id) != html:
+                value_label.setText(html)
+                self._value_label_html[plot_id] = html
+        elif self._value_label_html.get(plot_id):
+            value_label.setText("")
+            self._value_label_html[plot_id] = ""
 
     def _setup_ui(self) -> None:
         central = QtWidgets.QWidget()
         grid = QtWidgets.QGridLayout()
-        grid.setContentsMargins(16, 16, 16, 16)
-        grid.setSpacing(12)
-        cols = max(1, int(len(self._plots_config) ** 0.5) or 1)
+        grid.setContentsMargins(8, 8, 8, 8)
+        grid.setSpacing(8)
+        cols = max(1, int(np.ceil(np.sqrt(len(self._plots_config)))))
         row = col = 0
         for idx, plot in enumerate(self._plots_config):
+            plot_title = plot.title or f"Plot {idx + 1}"
+
             # Create plot with time axis by default
             time_axis = TimeAxisItem(orientation="bottom")
 
@@ -651,23 +854,28 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             widget = HoverablePlotWidget(
                 plot_id=plot.id,
                 on_leave_callback=self._on_mouse_leave,
-                title=plot.title or f"Plot {idx + 1}",
+                on_context_menu_callback=self._show_plot_context_menu,
+                title=plot_title,
                 axisItems={"bottom": time_axis},
             )
             widget.setMenuEnabled(False)
             style_plot_widget(
                 widget,
-                title=plot.title or f"Plot {idx + 1}",
+                title=plot_title,
                 x_label=plot.x_axis_label or "Time (s)",
                 y_label=plot.y_axis_label or "Value",
                 min_height=240,
             )
 
-            # PERFORMANCE CRITICAL: Disable auto-ranging (from old DAQ)
-            # widget.enableAutoRange(False, False)
-            # User requested auto-range by default
-            widget.enableAutoRange(True, True)
+            # Keep the steady-state path manual; continuous auto-range becomes
+            # very expensive on long-running live traces.
+            widget.enableAutoRange(False, False)
             widget.setMouseEnabled(x=True, y=True)  # Allow manual zoom/pan only
+            self._plot_signal_ids[plot.id] = [curve.signal_id for curve in plot.curves]
+            self._plot_follow_enabled[plot.id] = True
+            self._plot_fixed_y_range[plot.id] = plot.y_min is not None or plot.y_max is not None
+            self._plot_initialized[plot.id] = False
+            self._last_view_update_at[plot.id] = 0.0
 
             if plot.y_min is not None or plot.y_max is not None:
                 widget.setYRange(
@@ -679,8 +887,8 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             legend = None
             if len(plot.curves) > 1:
                 legend = widget.addLegend(offset=(10, 10))
-                legend.setBrush(pg.mkBrush(14, 23, 39, 220))
-                legend.setPen(pg.mkPen(PLOT_THEME["axis"], width=1))
+                legend.setBrush(pg.mkBrush(10, 16, 26, 232))
+                legend.setPen(pg.mkPen(PLOT_THEME["border"], width=1))
 
             # Add constant lines BEFORE curves so they appear behind data
             self._constant_line_items[plot.id] = []
@@ -739,13 +947,18 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 theme=PLOT_THEME,
                 parent=self,
                 hook_scene_right_click=False,
+                show_button=False,
+            )
+            vb = widget.getPlotItem().getViewBox()
+            vb.sigRangeChangedManually.connect(
+                lambda *_args, pid=plot.id: self._on_plot_range_changed_manually(pid)
             )
 
             # Add Crosshairs (InfiniteLine)
             v_line = pg.InfiniteLine(
                 angle=90,
                 movable=False,
-                pen=pg.mkPen(PLOT_THEME["text"], width=1, style=QtCore.Qt.DashLine),
+                pen=pg.mkPen(PLOT_THEME["accent"], width=1, style=QtCore.Qt.DashLine),
             )
             v_line.setVisible(False)
             widget.addItem(v_line)
@@ -841,6 +1054,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
 
     def _on_tick(self) -> None:
+        tick_started_at = time.monotonic()
         if self._stop_event and self._stop_event.is_set():
             QtWidgets.QApplication.instance().quit()
             return
@@ -898,6 +1112,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
             return
 
         # 1. Update all curves with new data
+        updated_plot_ids: set[str] = set()
         for signal_id, curves in self._curves.items():
             data = self._latest_payload.get(signal_id)
             if not data:
@@ -917,6 +1132,7 @@ class LivePlotWindow(QtWidgets.QMainWindow):
 
             # Handle scatter vs time-series
             is_scatter = val_array.ndim == 2 and val_array.shape[1] >= 3
+            plot_id = self._signal_to_plot_id.get(signal_id)
 
             if is_scatter:
                 # Scatter plot: columns are [timestamp, x_value, y_value]
@@ -930,15 +1146,21 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                     x_data = x_data[::step]
                     y_data = y_data[::step]
 
+                self._series_render_cache[signal_id] = SeriesRenderCache(
+                    timestamps=ts_array,
+                    values=val_array,
+                    x_data=np.asarray(x_data, dtype=float),
+                    version=version if isinstance(data, dict) else -1,
+                    is_scatter=True,
+                )
                 for curve in curves:
                     curve.setData(x_data, y_data)
 
                     # Disable time formatting for scatter plots
-                    for plot_id, widget in self._widgets.items():
-                        if curve in widget.getPlotItem().listDataItems():
-                            time_axis = self._time_axes.get(plot_id)
-                            if time_axis:
-                                time_axis._t0 = None
+                    if plot_id:
+                        time_axis = self._time_axes.get(plot_id)
+                        if time_axis:
+                            time_axis._t0 = None
 
             else:
                 # Time series: timestamps vs values
@@ -955,40 +1177,50 @@ class LivePlotWindow(QtWidgets.QMainWindow):
                 else:
                     relative_time = ts_array
 
-                # PERFORMANCE CRITICAL: Limit rendered points
-                # PyQtGraph can handle more, but for 24h@1Hz we need aggressive decimation
-                max_render_points = self._display_points
-
-                if len(relative_time) > max_render_points:
-                    # Use PyQtGraph's built-in downsampling
-                    step = max(1, int(len(relative_time) / max_render_points))
-                    downsample_args = {
-                        "downsample": step,
-                        "downsampleMethod": "peak",  # Preserves envelope
-                    }
-                else:
-                    downsample_args = {}
+                self._series_render_cache[signal_id] = SeriesRenderCache(
+                    timestamps=ts_array,
+                    values=val_array,
+                    x_data=relative_time,
+                    version=version if isinstance(data, dict) else -1,
+                    is_scatter=False,
+                )
 
                 for curve in curves:
-                    curve.setData(relative_time, val_array, **downsample_args)
+                    curve.setData(relative_time, val_array)
+
+            if plot_id:
+                updated_plot_ids.add(plot_id)
 
         # 2. Update value labels per plot (only if not hovering)
         # If hovering, the mouse move handler takes care of updates
-        for plot in self._plots_config:
-            # Check if crosshair is visible (implies hovering)
-            is_hovering = False
-            lines = self._crosshairs.get(plot.id)
-            if isinstance(lines, dict):
-                if lines.get("v") and lines["v"].isVisible():
-                    is_hovering = True
-            elif lines and hasattr(lines, "isVisible") and lines.isVisible():
-                # Backward compatibility or if lines is just the object
-                is_hovering = True
+        for plot_id in updated_plot_ids:
+            if self._plot_follow_enabled.get(plot_id, False) or not self._plot_initialized.get(
+                plot_id, False
+            ):
+                self._fit_plot_ranges(plot_id, force_y=not self._plot_initialized.get(plot_id, False))
+                self._plot_initialized[plot_id] = True
 
+            lines = self._crosshairs.get(plot_id)
+            is_hovering = bool(
+                isinstance(lines, dict) and lines.get("v") and lines["v"].isVisible()
+            )
             if is_hovering:
                 continue
 
-            self._update_plot_label(plot.id, hover_x=None)
+            self._update_plot_label(plot_id, hover_x=None)
+
+        elapsed_ms = (time.monotonic() - tick_started_at) * 1000.0
+        warn_threshold_ms = max(float(self._refresh_ms) * 2.0, 50.0)
+        now = time.monotonic()
+        if elapsed_ms >= warn_threshold_ms and (now - self._last_tick_warning_at) >= 5.0:
+            logger.warning(
+                "Live plot tick is slow: %.1f ms for %d updated plot(s), queue_items=%d, display_points=%d",
+                elapsed_ms,
+                len(updated_plot_ids),
+                len(queue_items),
+                self._display_points,
+            )
+            self._last_tick_warning_at = now
 
     def _normalize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Strip meta keys and return only signal data."""

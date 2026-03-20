@@ -121,7 +121,11 @@ class ZmqLiveDataSubscriber:
         self.metrics_queue: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=2)
         self._pending_batch_limit = max(64, self.snapshot_queue.maxsize * 16)
         self._debug_monitor = bool(debug_monitor)
-        self._metrics_interval_s = 1.0 / max(0.1, float(debug_monitor_refresh_hz))
+        self._metrics_enabled = self._debug_monitor or bool(debug_metrics_csv)
+        requested_metrics_interval_s = 1.0 / max(0.1, float(debug_monitor_refresh_hz))
+        self._metrics_interval_s = (
+            requested_metrics_interval_s if self._debug_monitor else max(2.0, requested_metrics_interval_s)
+        )
         self._debug_metrics_csv_enabled = bool(debug_metrics_csv)
         self._debug_metrics_directory = debug_metrics_directory
         self._debug_metrics_filename = debug_metrics_filename
@@ -152,6 +156,7 @@ class ZmqLiveDataSubscriber:
         self._proc = None
         self._debug_metrics_fh: Any | None = None
         self._debug_metrics_writer: csv.DictWriter | None = None
+        self._last_debug_metrics_flush_monotonic = 0.0
         if psutil is not None:
             try:
                 self._proc = psutil.Process(os.getpid())
@@ -179,7 +184,6 @@ class ZmqLiveDataSubscriber:
                 endpoint=self._service_observability_endpoint
             )
             self._service_status_subscriber.start()
-        self._open_debug_metrics_csv()
         self._stop_event.clear()
         self._receive_thread = threading.Thread(
             target=self._receive_loop,
@@ -187,12 +191,14 @@ class ZmqLiveDataSubscriber:
             name=f"ui-zmq-subscriber-{self._group_id}",
         )
         self._receive_thread.start()
-        self._metrics_thread = threading.Thread(
-            target=self._metrics_loop,
-            daemon=True,
-            name=f"ui-zmq-metrics-{self._group_id}",
-        )
-        self._metrics_thread.start()
+        if self._metrics_enabled:
+            self._open_debug_metrics_csv()
+            self._metrics_thread = threading.Thread(
+                target=self._metrics_loop,
+                daemon=True,
+                name=f"ui-zmq-metrics-{self._group_id}",
+            )
+            self._metrics_thread.start()
         logger.info(
             "Live plot subscriber connected endpoint=%s topics=%s group=%s",
             self.endpoint,
@@ -332,7 +338,10 @@ class ZmqLiveDataSubscriber:
 
     def _metrics_loop(self) -> None:
         while not self._stop_event.is_set():
-            payload = self._build_metrics_payload(time.time())
+            payload = self._build_metrics_payload(
+                time.time(),
+                include_detail=self._debug_monitor,
+            )
             if self._debug_monitor:
                 try:
                     if self.metrics_queue.full():
@@ -346,8 +355,9 @@ class ZmqLiveDataSubscriber:
             self._write_debug_metrics_row(payload)
             self._stop_event.wait(timeout=self._metrics_interval_s)
 
-    def _build_metrics_payload(self, now: float) -> dict[str, Any]:
-        self._drain_service_observability()
+    def _build_metrics_payload(self, now: float, *, include_detail: bool) -> dict[str, Any]:
+        if include_detail:
+            self._drain_service_observability()
         queue_size = 0
         pending_batches = 0
         try:
@@ -377,13 +387,21 @@ class ZmqLiveDataSubscriber:
             last_ts = float(self._stats_last_data_timestamp)
             last_input_arrival_ts = float(self._stats_last_input_arrival_ts)
             last_transport_enqueue_ts = float(self._stats_last_transport_enqueue_ts)
-        acq_heartbeat = self._service_observability.first_heartbeat(ServiceKind.ACQUISITION)
         device_health_summary = {}
         device_health_rows: list[dict[str, Any]] = []
         acq_bus_subscribers_detail: list[dict[str, Any]] = []
         acq_publishers: list[dict[str, Any]] = []
         acq_plugin_workers: list[dict[str, Any]] = []
-        if acq_heartbeat is not None:
+        service_rows: list[dict[str, Any]] = []
+        service_event_rows: list[dict[str, Any]] = []
+        stream_topic_rows: list[dict[str, Any]] = []
+        stream_recent_messages: list[dict[str, Any]] = []
+        service_events_seen = 0
+        if include_detail:
+            acq_heartbeat = self._service_observability.first_heartbeat(ServiceKind.ACQUISITION)
+        else:
+            acq_heartbeat = None
+        if include_detail and acq_heartbeat is not None:
             device_health_summary = dict(acq_heartbeat.status.get("device_health_summary") or {})
             device_health_raw = acq_heartbeat.status.get("device_health")
             if isinstance(device_health_raw, dict):
@@ -397,6 +415,11 @@ class ZmqLiveDataSubscriber:
             )
             acq_publishers = list(acq_heartbeat.metrics.get("publishers") or [])
             acq_plugin_workers = list(acq_heartbeat.metrics.get("plugin_workers") or [])
+            service_rows = self._service_observability.service_rows(now_s=now)
+            service_event_rows = self._service_observability.event_rows()
+            stream_topic_rows = self._build_stream_topic_rows(now)
+            stream_recent_messages = list(self._recent_messages)
+            service_events_seen = len(self._service_observability.recent_events())
         source_age = now - last_ts if last_ts > 0 else 0.0
         input_idle = now - last_input_arrival_ts if last_input_arrival_ts > 0 else 0.0
         transport_idle = (
@@ -423,7 +446,7 @@ class ZmqLiveDataSubscriber:
             "stream_samples_received": samples_received,
             "stream_decode_errors": decode_errors,
             "stream_receive_errors": receive_errors,
-            "service_events_seen": len(self._service_observability.recent_events()),
+            "service_events_seen": service_events_seen,
             "lag_s": float(source_age),
             "sample_age_s": float(source_age),
             "source_age_s": float(source_age),
@@ -438,10 +461,10 @@ class ZmqLiveDataSubscriber:
             "devices_degraded": int(device_health_summary.get("devices_degraded", 0) or 0),
             "devices_restarting": int(device_health_summary.get("devices_restarting", 0) or 0),
             "devices_unavailable": int(device_health_summary.get("devices_unavailable", 0) or 0),
-            "service_rows": self._service_observability.service_rows(now_s=now),
-            "service_event_rows": self._service_observability.event_rows(),
-            "stream_topic_rows": self._build_stream_topic_rows(now),
-            "stream_recent_messages": list(self._recent_messages),
+            "service_rows": service_rows,
+            "service_event_rows": service_event_rows,
+            "stream_topic_rows": stream_topic_rows,
+            "stream_recent_messages": stream_recent_messages,
             "acq_bus_subscribers_detail": [
                 dict(item) for item in acq_bus_subscribers_detail if isinstance(item, dict)
             ],
@@ -471,6 +494,7 @@ class ZmqLiveDataSubscriber:
             if self._debug_metrics_fh.tell() == 0:
                 self._debug_metrics_writer.writeheader()
             self._debug_metrics_fh.flush()
+            self._last_debug_metrics_flush_monotonic = time.monotonic()
         except Exception as exc:
             logger.warning("Failed to initialize live plot metrics CSV: %s", exc)
             self._debug_metrics_fh = None
@@ -485,7 +509,10 @@ class ZmqLiveDataSubscriber:
                 for key in (self._debug_metrics_writer.fieldnames or UI_DEBUG_METRICS_FIELDNAMES)
             }
             self._debug_metrics_writer.writerow(row)
-            self._debug_metrics_fh.flush()
+            now_mono = time.monotonic()
+            if (now_mono - self._last_debug_metrics_flush_monotonic) >= 5.0:
+                self._debug_metrics_fh.flush()
+                self._last_debug_metrics_flush_monotonic = now_mono
         except Exception:
             pass
 

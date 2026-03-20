@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,8 @@ def run_live_plot_service(
         heartbeat_interval_s=heartbeat_interval_s,
     )
     subscriber: ZmqLiveDataSubscriber | None = None
+    heartbeat_thread_stop = threading.Event()
+    heartbeat_thread: threading.Thread | None = None
     try:
         system_config = SystemConfigFile.load(config_path)
         ui_cfg, signal_ids, window_title = build_live_plot_runtime(system_config, group_id=group_id)
@@ -165,9 +168,6 @@ def run_live_plot_service(
             },
         )
 
-        heartbeat_timer = QtCore.QTimer()
-        heartbeat_timer.setInterval(max(200, int(max(0.2, heartbeat_interval_s) * 1000.0)))
-
         def emit_running_heartbeat() -> None:
             queue_size = 0
             queue_max = 0
@@ -194,9 +194,22 @@ def run_live_plot_service(
                     "queue_max": queue_max,
                 },
             )
+        heartbeat_thread_stop.clear()
 
-        heartbeat_timer.timeout.connect(emit_running_heartbeat)
-        heartbeat_timer.start()
+        def heartbeat_worker() -> None:
+            interval_s = max(0.2, float(heartbeat_interval_s))
+            while not heartbeat_thread_stop.wait(interval_s):
+                try:
+                    emit_running_heartbeat()
+                except Exception:
+                    logger.debug("Failed emitting live plot heartbeat", exc_info=True)
+
+        heartbeat_thread = threading.Thread(
+            target=heartbeat_worker,
+            daemon=True,
+            name=f"live-plot-heartbeat-{group_id or 'default'}",
+        )
+        heartbeat_thread.start()
 
         if stop_event is not None:
             stop_timer = QtCore.QTimer()
@@ -223,6 +236,9 @@ def run_live_plot_service(
         )
         raise
     finally:
+        heartbeat_thread_stop.set()
+        if heartbeat_thread is not None and heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=1.0)
         if subscriber is not None:
             try:
                 subscriber.stop()
