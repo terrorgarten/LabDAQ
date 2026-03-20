@@ -32,12 +32,18 @@ class ServiceStatusSubscriber:
         *,
         endpoint: str = SERVICE_OBSERVABILITY_ENDPOINT,
         queue_size: int = 256,
+        subscribe_status: bool = True,
+        subscribe_events: bool = True,
+        latest_only: bool = True,
         zmq_module: Any | None = None,
     ) -> None:
         self.endpoint = str(endpoint).strip()
         self.message_queue: queue.Queue[ServiceObservabilityMessage] = queue.Queue(
             maxsize=max(8, int(queue_size))
         )
+        self._subscribe_status = bool(subscribe_status)
+        self._subscribe_events = bool(subscribe_events)
+        self._latest_only = bool(latest_only)
         self._zmq_module = zmq_module
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -58,8 +64,10 @@ class ServiceStatusSubscriber:
             self._socket.setsockopt(zmq.LINGER, 0)
         if hasattr(zmq, "RCVTIMEO"):
             self._socket.setsockopt(zmq.RCVTIMEO, 250)
-        self._socket.setsockopt(zmq.SUBSCRIBE, SERVICE_STATUS_TOPIC_PREFIX.encode("utf-8"))
-        self._socket.setsockopt(zmq.SUBSCRIBE, SERVICE_EVENT_TOPIC_PREFIX.encode("utf-8"))
+        if self._subscribe_status:
+            self._socket.setsockopt(zmq.SUBSCRIBE, SERVICE_STATUS_TOPIC_PREFIX.encode("utf-8"))
+        if self._subscribe_events:
+            self._socket.setsockopt(zmq.SUBSCRIBE, SERVICE_EVENT_TOPIC_PREFIX.encode("utf-8"))
         self._socket.connect(self.endpoint)
         self._stop_event.clear()
         self._thread = threading.Thread(
@@ -108,7 +116,13 @@ class ServiceStatusSubscriber:
             except Exception as exc:
                 logger.warning("Failed decoding service observability payload: %s", exc)
                 continue
-            emit_latest_only(self.message_queue, message)
+            if self._latest_only:
+                emit_latest_only(self.message_queue, message)
+            else:
+                try:
+                    self.message_queue.put_nowait(message)
+                except queue.Full:
+                    logger.debug("Dropping service observability message because queue is full")
 
     def _decode_frames(
         self,

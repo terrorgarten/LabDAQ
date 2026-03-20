@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import socket
 import sys
 import time
 from typing import Any
@@ -10,6 +9,7 @@ from src.core.services.common.process_launch import spawn_detached_command
 
 CONTROL_HOST = "127.0.0.1"
 CONTROL_PORT = 5555
+CONTROL_ENDPOINT = f"tcp://{CONTROL_HOST}:{CONTROL_PORT}"
 PROTOCOL_VERSION = 1
 DEFAULT_TIMEOUT_S = 3.0
 COMMAND_PING = "ping"
@@ -32,44 +32,52 @@ def build_labdaq_command(subcommand: str) -> list[str]:
     return [sys.executable, "-m", "src.cli", subcommand]
 
 
-def _recv_line(sock: socket.socket, timeout_s: float) -> str:
-    sock.settimeout(timeout_s)
-    chunks: list[bytes] = []
-    while True:
-        data = sock.recv(4096)
-        if not data:
-            break
-        chunks.append(data)
-        if b"\n" in data:
-            break
-    raw = b"".join(chunks)
-    if not raw:
-        raise SupervisorClientError("No response from supervisor")
-    line = raw.split(b"\n", 1)[0]
-    return line.decode("utf-8", errors="replace")
-
-
 def send_supervisor_command(
     command: str,
     *,
     payload: dict[str, Any] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
-    host: str = CONTROL_HOST,
-    port: int = CONTROL_PORT,
+    endpoint: str = CONTROL_ENDPOINT,
 ) -> dict[str, Any]:
     request = {
         "v": PROTOCOL_VERSION,
         "command": command,
         "payload": payload or {},
     }
-    data = (json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8")
-
+    data = json.dumps(request, separators=(",", ":")).encode("utf-8")
     try:
-        with socket.create_connection((host, port), timeout=timeout_s) as sock:
-            sock.sendall(data)
-            response_raw = _recv_line(sock, timeout_s=timeout_s)
-    except OSError as exc:
-        raise SupervisorClientError(f"Failed to reach supervisor at {host}:{port}: {exc}") from exc
+        import zmq  # type: ignore
+    except Exception as exc:  # pragma: no cover
+        raise SupervisorClientError("pyzmq is required for supervisor control") from exc
+
+    context = None
+    sock = None
+    try:
+        context = zmq.Context()
+        sock = context.socket(zmq.REQ)
+        if hasattr(zmq, "LINGER"):
+            sock.setsockopt(zmq.LINGER, 0)
+        timeout_ms = int(max(1.0, float(timeout_s) * 1000.0))
+        if hasattr(zmq, "RCVTIMEO"):
+            sock.setsockopt(zmq.RCVTIMEO, timeout_ms)
+        if hasattr(zmq, "SNDTIMEO"):
+            sock.setsockopt(zmq.SNDTIMEO, timeout_ms)
+        sock.connect(str(endpoint))
+        sock.send(data)
+        response_raw = sock.recv().decode("utf-8", errors="replace")
+    except Exception as exc:
+        raise SupervisorClientError(f"Failed to reach supervisor at {endpoint}: {exc}") from exc
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        if context is not None:
+            try:
+                context.term()
+            except Exception:
+                pass
 
     try:
         response = json.loads(response_raw)

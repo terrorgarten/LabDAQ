@@ -270,8 +270,8 @@ def run_recorder_service(
     config_path: str,
     stop_event: Any,
     run_context_fields: dict[str, Any],
-    heartbeat_queue: Any | None = None,
-    event_queue: Any | None = None,
+    watchdog_endpoint: str | None = None,
+    observability_endpoint: str | None = None,
     heartbeat_interval_s: float = 1.0,
 ) -> None:
     set_runtime_log_context(**run_context_fields)
@@ -288,8 +288,8 @@ def run_recorder_service(
             display_name="Recorder",
         ),
         run_context=ServiceRunContext.from_log_fields(run_context_fields),
-        heartbeat_queue=heartbeat_queue,
-        event_queue=event_queue,
+        watchdog_endpoint=watchdog_endpoint,
+        observability_endpoint=observability_endpoint,
         heartbeat_interval_s=heartbeat_interval_s,
     )
 
@@ -416,6 +416,7 @@ def run_recorder_service(
             },
             metrics={"writer": writer.stats().as_dict() if writer is not None else {}},
         )
+        runtime.close()
         try:
             if context is not None:
                 context.term()

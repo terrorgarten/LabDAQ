@@ -131,8 +131,8 @@ def run_acquisition_service(
     config_path: str,
     stop_event: Any,
     run_context_fields: dict[str, Any],
-    heartbeat_queue: Any | None = None,
-    event_queue: Any | None = None,
+    watchdog_endpoint: str | None = None,
+    observability_endpoint: str | None = None,
     heartbeat_interval_s: float = 1.0,
 ) -> None:
     """Process entrypoint for acquisition owned by supervisor."""
@@ -149,8 +149,8 @@ def run_acquisition_service(
             display_name="Acquisition",
         ),
         run_context=ServiceRunContext.from_log_fields(run_context_fields),
-        heartbeat_queue=heartbeat_queue,
-        event_queue=event_queue,
+        watchdog_endpoint=watchdog_endpoint,
+        observability_endpoint=observability_endpoint,
         heartbeat_interval_s=heartbeat_interval_s,
     )
     try:
@@ -232,5 +232,6 @@ def run_acquisition_service(
             status={"config_path": str(config_path)},
             metrics={},
         )
+        runtime.close()
         clear_runtime_log_context()
         logger.info("Acquisition service stopped")

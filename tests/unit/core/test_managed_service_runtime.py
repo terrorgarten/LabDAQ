@@ -1,15 +1,33 @@
 from __future__ import annotations
 
-import queue
-
 from src.core.services.common.contracts import ServiceIdentity, ServiceKind, ServiceState
 from src.core.services.common.runtime import ManagedServiceRuntime, ServiceRunContext
 from src.core.services.common.status_snapshot import run_context, service_payloads_by_kind
 from src.core.services.supervisor.service import SupervisorRuntime
 
 
-def test_managed_service_runtime_emits_service_heartbeat_payload_with_run_context() -> None:
-    heartbeat_queue: queue.Queue[dict] = queue.Queue(maxsize=2)
+def test_managed_service_runtime_emits_service_heartbeat_payload_with_run_context(
+    monkeypatch,
+) -> None:
+    published: dict[str, object] = {}
+
+    def publish_watchdog(heartbeat):
+        published["watchdog"] = heartbeat.to_payload()
+        return True
+
+    def publish_observability(heartbeat):
+        published["observability"] = heartbeat.to_payload()
+        return True
+
+    monkeypatch.setattr(
+        "src.core.services.common.runtime.WatchdogHeartbeatPublisher.publish_heartbeat",
+        lambda self, heartbeat: publish_watchdog(heartbeat),
+    )
+    monkeypatch.setattr(
+        "src.core.services.common.runtime.ServiceObservabilityPublisher.publish_heartbeat",
+        lambda self, heartbeat: publish_observability(heartbeat),
+    )
+
     runtime = ManagedServiceRuntime(
         identity=ServiceIdentity(
             kind=ServiceKind.ACQUISITION,
@@ -21,7 +39,6 @@ def test_managed_service_runtime_emits_service_heartbeat_payload_with_run_contex
             session_id="session-1",
             restart_attempt=2,
         ),
-        heartbeat_queue=heartbeat_queue,
         heartbeat_interval_s=1.0,
     )
 
@@ -31,16 +48,18 @@ def test_managed_service_runtime_emits_service_heartbeat_payload_with_run_contex
         status={"config_path": "run_snapshot.yaml"},
         metrics={"bus_published": 12},
     )
-    payload = heartbeat_queue.get_nowait()
 
+    watchdog_payload = published["watchdog"]
+    observability_payload = published["observability"]
     assert heartbeat.identity.kind is ServiceKind.ACQUISITION
-    assert payload["identity"]["kind"] == "acquisition"
-    assert payload["run_id"] == "run-1"
-    assert payload["session_id"] == "session-1"
-    assert payload["restart_attempt"] == 2
-    assert payload["status"] == {"config_path": "run_snapshot.yaml"}
-    assert payload["metrics"] == {"bus_published": 12}
-    assert payload["ready"] is True
+    assert watchdog_payload["identity"]["kind"] == "acquisition"
+    assert watchdog_payload["run_id"] == "run-1"
+    assert watchdog_payload["session_id"] == "session-1"
+    assert watchdog_payload["restart_attempt"] == 2
+    assert watchdog_payload["status"] == {"config_path": "run_snapshot.yaml"}
+    assert watchdog_payload["metrics"] == {"bus_published": 12}
+    assert watchdog_payload["ready"] is True
+    assert observability_payload == watchdog_payload
 
 
 def test_supervisor_status_snapshot_exposes_service_observability_endpoint() -> None:
@@ -50,6 +69,9 @@ def test_supervisor_status_snapshot_exposes_service_observability_endpoint() -> 
 
     assert status["schema_version"] == 1
     assert status["observability"]["endpoint"] == "tcp://127.0.0.1:5557"
+    assert status["observability"]["ingest_endpoint"] == "tcp://127.0.0.1:5559"
+    assert status["observability"]["watchdog_endpoint"] == "tcp://127.0.0.1:5558"
+    assert status["observability"]["control_endpoint"] == "tcp://127.0.0.1:5555"
     assert status["run"]["active"] is False
     grouped = service_payloads_by_kind(status)
     assert "supervisor" in grouped

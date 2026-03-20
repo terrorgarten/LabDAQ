@@ -66,8 +66,8 @@ def run_live_plot_service(
     group_id: str | None = None,
     stop_event: Any | None = None,
     run_context_fields: dict[str, Any] | None = None,
-    heartbeat_queue: Any | None = None,
-    event_queue: Any | None = None,
+    watchdog_endpoint: str | None = None,
+    observability_endpoint: str | None = None,
     heartbeat_interval_s: float = 1.0,
 ) -> None:
     if run_context_fields:
@@ -80,8 +80,8 @@ def run_live_plot_service(
             group_id=group_id or "default",
         ),
         run_context=ServiceRunContext.from_log_fields(run_context_fields),
-        heartbeat_queue=heartbeat_queue,
-        event_queue=event_queue,
+        watchdog_endpoint=watchdog_endpoint,
+        observability_endpoint=observability_endpoint,
         heartbeat_interval_s=heartbeat_interval_s,
     )
     subscriber: ZmqLiveDataSubscriber | None = None
@@ -250,6 +250,7 @@ def run_live_plot_service(
             status={"config_path": str(config_path), "group_id": group_id or "default"},
             metrics={},
         )
+        runtime.close()
         clear_runtime_log_context()
 
 

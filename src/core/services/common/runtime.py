@@ -7,10 +7,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.core.services.common.contracts import (
+    SERVICE_OBSERVABILITY_INGEST_ENDPOINT,
+    SERVICE_WATCHDOG_ENDPOINT,
     ServiceEvent,
     ServiceHeartbeat,
     ServiceIdentity,
     ServiceState,
+)
+from src.core.services.common.status_publisher import (
+    ServiceObservabilityPublisher,
+    WatchdogHeartbeatPublisher,
 )
 
 
@@ -76,19 +82,35 @@ class ManagedServiceRuntime:
         *,
         identity: ServiceIdentity,
         run_context: ServiceRunContext | None = None,
-        heartbeat_queue: Any | None = None,
-        event_queue: Any | None = None,
+        watchdog_endpoint: str | None = SERVICE_WATCHDOG_ENDPOINT,
+        observability_endpoint: str | None = SERVICE_OBSERVABILITY_INGEST_ENDPOINT,
         heartbeat_interval_s: float = 1.0,
+        watchdog_enabled: bool = True,
+        observability_enabled: bool = True,
     ) -> None:
         self.identity = identity
         self.run_context = run_context or ServiceRunContext()
-        self.heartbeat_queue = heartbeat_queue
-        self.event_queue = event_queue
+        self.watchdog_endpoint = str(watchdog_endpoint).strip() if watchdog_endpoint else None
+        self.observability_endpoint = (
+            str(observability_endpoint).strip() if observability_endpoint else None
+        )
         self.heartbeat_interval_s = max(0.2, float(heartbeat_interval_s))
+        self.watchdog_enabled = bool(watchdog_enabled and self.watchdog_endpoint)
+        self.observability_enabled = bool(observability_enabled and self.observability_endpoint)
         self._started_monotonic = time.monotonic()
         self._last_heartbeat_monotonic = 0.0
         self._heartbeat_drop_count = 0
         self._event_drop_count = 0
+        self._watchdog_publisher = (
+            WatchdogHeartbeatPublisher(endpoint=self.watchdog_endpoint)
+            if self.watchdog_enabled and self.watchdog_endpoint
+            else None
+        )
+        self._observability_publisher = (
+            ServiceObservabilityPublisher(endpoint=self.observability_endpoint)
+            if self.observability_enabled and self.observability_endpoint
+            else None
+        )
 
     @property
     def heartbeat_drop_count(self) -> int:
@@ -133,10 +155,12 @@ class ManagedServiceRuntime:
             metrics=dict(metrics or {}),
             reason=reason,
         )
-        self._heartbeat_drop_count += emit_latest_only(
-            self.heartbeat_queue,
-            heartbeat.to_payload(),
-        )
+        if self._watchdog_publisher is not None and not self._watchdog_publisher.publish_heartbeat(
+            heartbeat
+        ):
+            self._heartbeat_drop_count += 1
+        if self._observability_publisher is not None:
+            self._observability_publisher.publish_heartbeat(heartbeat)
         self._last_heartbeat_monotonic = current_monotonic
         return heartbeat
 
@@ -158,7 +182,16 @@ class ManagedServiceRuntime:
             restart_attempt=self.run_context.restart_attempt,
             payload=dict(payload or {}),
         )
-        delivered = emit_blocking(self.event_queue, service_event.to_payload())
+        if self._observability_publisher is not None:
+            delivered = self._observability_publisher.publish_event(service_event)
+        else:
+            delivered = True
         if not delivered:
             self._event_drop_count += 1
         return service_event
+
+    def close(self) -> None:
+        if self._watchdog_publisher is not None:
+            self._watchdog_publisher.close()
+        if self._observability_publisher is not None:
+            self._observability_publisher.close()

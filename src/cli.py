@@ -335,7 +335,8 @@ def main() -> None:
                 config_path=str(args.config),
                 stop_event=stop_event,
                 run_context_fields=run_context.as_log_fields(),
-                heartbeat_queue=None,
+                watchdog_endpoint=None,
+                observability_endpoint=None,
                 heartbeat_interval_s=1.0,
             )
         except ImportError as exc:
