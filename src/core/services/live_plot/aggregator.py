@@ -41,41 +41,41 @@ class MinMaxDecimator:
         if target_points <= 0 or timestamps.size <= target_points:
             return timestamps, values
 
-        # OPTIMIZED: Use numpy operations instead of Python loops
         n_samples = timestamps.size
-        bin_size = max(1, n_samples // target_points)
-        n_bins = n_samples // bin_size
+        bucket_count = max(1, int(np.ceil(target_points / 2.0)))
+        edges = np.linspace(0, n_samples, num=bucket_count + 1, dtype=np.int64)
+        selected_indices: list[int] = []
 
-        # Truncate to fit evenly into bins
-        truncate = n_bins * bin_size
-        ts_binned = timestamps[:truncate].reshape(n_bins, bin_size)
-        val_binned = values[:truncate].reshape(n_bins, bin_size)
+        for start, end in zip(edges[:-1], edges[1:], strict=False):
+            if end <= start:
+                continue
+            bucket_values = values[start:end]
+            local_min = int(np.argmin(bucket_values))
+            local_max = int(np.argmax(bucket_values))
+            first = start + min(local_min, local_max)
+            second = start + max(local_min, local_max)
+            selected_indices.append(first)
+            if second != first:
+                selected_indices.append(second)
 
-        # Find min/max indices within each bin
-        min_indices = np.argmin(val_binned, axis=1)
-        max_indices = np.argmax(val_binned, axis=1)
+        if not selected_indices:
+            return timestamps[[0, -1]], values[[0, -1]]
 
-        # Extract min/max values and timestamps
-        bin_range = np.arange(n_bins)
-        min_times = ts_binned[bin_range, min_indices]
-        min_values = val_binned[bin_range, min_indices]
-        max_times = ts_binned[bin_range, max_indices]
-        max_values = val_binned[bin_range, max_indices]
+        chosen = np.asarray(selected_indices, dtype=np.int64)
+        chosen = np.unique(chosen)
 
-        # Interleave min and max (preserves envelope)
-        out_times = np.empty(n_bins * 2, dtype=np.float64)
-        out_values = np.empty(n_bins * 2, dtype=np.float64)
-        out_times[0::2] = min_times
-        out_times[1::2] = max_times
-        out_values[0::2] = min_values
-        out_values[1::2] = max_values
+        if chosen[0] != 0:
+            chosen = np.insert(chosen, 0, 0)
+        if chosen[-1] != (n_samples - 1):
+            chosen = np.append(chosen, n_samples - 1)
 
-        # Limit to target_points
-        if out_times.size > target_points:
-            out_times = out_times[:target_points]
-            out_values = out_values[:target_points]
+        if chosen.size > target_points:
+            keep = np.linspace(0, chosen.size - 1, target_points, dtype=np.int64)
+            chosen = chosen[keep]
+            chosen[0] = 0
+            chosen[-1] = n_samples - 1
 
-        return out_times, out_values
+        return timestamps[chosen], values[chosen]
 
 
 class RasterDecimator:
@@ -101,8 +101,8 @@ class NthPointDecimator:
     ) -> tuple[np.ndarray, np.ndarray]:
         if target_points <= 0 or timestamps.size <= target_points:
             return timestamps, values
-        step = max(1, timestamps.size // target_points)
-        return timestamps[::step], values[::step]
+        keep = np.linspace(0, timestamps.size - 1, target_points, dtype=np.int64)
+        return timestamps[keep], values[keep]
 
 
 class AverageDecimator:
@@ -117,17 +117,21 @@ class AverageDecimator:
         if target_points <= 0 or timestamps.size <= target_points:
             return timestamps, values
 
-        n_samples = timestamps.size
-        bin_size = max(1, n_samples // target_points)
-        n_bins = n_samples // bin_size
-        truncate = n_bins * bin_size
+        out_times = np.empty(target_points, dtype=np.float64)
+        out_values = np.empty(target_points, dtype=np.float64)
+        edges = np.linspace(0, timestamps.size, num=target_points + 1, dtype=np.int64)
 
-        ts_binned = timestamps[:truncate].reshape(n_bins, bin_size)
-        val_binned = values[:truncate].reshape(n_bins, bin_size)
+        for i, (start, end) in enumerate(zip(edges[:-1], edges[1:], strict=False)):
+            if end <= start:
+                idx = min(start, timestamps.size - 1)
+                out_times[i] = timestamps[idx]
+                out_values[i] = values[idx]
+                continue
+            out_times[i] = float(np.mean(timestamps[start:end]))
+            out_values[i] = float(np.mean(values[start:end]))
 
-        out_times = ts_binned.mean(axis=1)
-        out_values = val_binned.mean(axis=1)
-
+        out_times[-1] = timestamps[-1]
+        out_values[-1] = values[-1]
         return out_times, out_values
 
 
@@ -145,8 +149,12 @@ class LTTBDecimator:
         values: np.ndarray,
         target_points: int,
     ) -> tuple[np.ndarray, np.ndarray]:
-        if target_points <= 2 or timestamps.size <= target_points:
+        if target_points <= 0 or timestamps.size <= target_points:
             return timestamps, values
+        if target_points == 1:
+            return timestamps[[-1]], values[[-1]]
+        if target_points == 2:
+            return timestamps[[0, -1]], values[[0, -1]]
 
         n = timestamps.size
         if n > target_points * 10:
@@ -321,25 +329,56 @@ class SignalSeries:
 
         self._mark_dirty()
 
-    def _sample_ring_indices(self, limit: int | None = None) -> np.ndarray:
+    def _ring_start_index(self) -> int:
+        if self._size < self._max_points:
+            return 0
+        return self._write_idx % self._max_points
+
+    def _window_start_offset(self) -> int:
+        size = self._size
+        if size <= 0 or self._window_seconds <= 0:
+            return 0
+
+        latest_idx = (self._write_idx - 1) % self._max_points
+        latest_ts = float(self._timestamps[latest_idx])
+        cutoff = latest_ts - float(self._window_seconds)
+        start = self._ring_start_index()
+
+        if size < self._max_points:
+            return int(np.searchsorted(self._timestamps[:size], cutoff, side="left"))
+
+        head = self._timestamps[start:]
+        tail = self._timestamps[:start]
+
+        if head.size == 0:
+            return int(np.searchsorted(tail, cutoff, side="left"))
+
+        if cutoff <= float(head[-1]):
+            return int(np.searchsorted(head, cutoff, side="left"))
+
+        return int(head.size + np.searchsorted(tail, cutoff, side="left"))
+
+    def _sample_ring_indices(self, limit: int | None = None, *, start_offset: int = 0) -> np.ndarray:
         """Return chronological ring indices, optionally downsampled to `limit`."""
         size = self._size
         if size <= 0:
             return np.array([], dtype=np.int64)
 
-        if self._size < self._max_points:
-            start = 0
-        else:
-            start = self._write_idx % self._max_points
+        start = self._ring_start_index()
+        start_offset = min(max(0, int(start_offset)), size)
+        available = size - start_offset
+        if available <= 0:
+            return np.array([], dtype=np.int64)
 
-        if limit is None or limit <= 0 or size <= limit:
-            offsets = np.arange(size, dtype=np.int64)
+        if limit is None or limit <= 0 or available <= limit:
+            offsets = np.arange(start_offset, size, dtype=np.int64)
         else:
-            step = max(1, size // limit)
-            offsets = np.arange(0, size, step, dtype=np.int64)
-            # Preserve tail fidelity for window cutoff and trend continuity.
-            if offsets.size == 0 or offsets[-1] != size - 1:
-                offsets = np.append(offsets, size - 1)
+            offsets = np.linspace(start_offset, size - 1, num=limit, dtype=np.int64)
+            offsets = np.unique(offsets)
+            if offsets[0] != start_offset:
+                offsets[0] = start_offset
+            if offsets[-1] != size - 1:
+                offsets[-1] = size - 1
 
         return (start + offsets) % self._max_points
 
@@ -350,32 +389,28 @@ class SignalSeries:
         if not self._dirty and self._last_snapshot is not None:
             return self._last_snapshot
 
+        window_start_offset = self._window_start_offset()
+        window_size = max(0, self._size - window_start_offset)
+
         # Bound per-refresh extraction cost for very large rings in display-decimated mode.
-        # We keep a coarse chronological sample, then run the configured decimator as final pass.
+        # We sample only inside the active window, then run the configured decimator as the final pass.
         should_pre_sample = (
             not self._is_scatter
             and self._display_points > 0
-            and self._size > (self._display_points * 6)
+            and window_size > (self._display_points * 6)
         )
 
         if should_pre_sample:
             pre_limit = max(self._display_points * 4, self._display_points + 2)
-            ring_indices = self._sample_ring_indices(limit=pre_limit)
+            ring_indices = self._sample_ring_indices(limit=pre_limit, start_offset=window_start_offset)
         else:
-            ring_indices = self._sample_ring_indices(limit=None)
+            ring_indices = self._sample_ring_indices(limit=None, start_offset=window_start_offset)
 
         timestamps_view = self._timestamps[ring_indices].copy()
         if self._is_scatter and self._scatter_values is not None:
             values_view: np.ndarray = self._scatter_values[ring_indices, :].copy()
         else:
             values_view = self._values[ring_indices].copy()
-
-        # Window trimming (use last sample as reference for deterministic behavior)
-        if timestamps_view.size and self._window_seconds > 0:
-            cutoff = float(timestamps_view[-1]) - float(self._window_seconds)
-            keep = timestamps_view >= cutoff
-            timestamps_view = timestamps_view[keep]
-            values_view = values_view[keep]
 
         # Apply decimation for display if we have more points than display_points
         # Only decimate non-scatter 1D data

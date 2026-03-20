@@ -47,6 +47,20 @@ def test_decimator_minmax_preserves_extrema() -> None:
     assert np.isclose(decimated_v.min(), -1.0, atol=0.2)
 
 
+def test_decimator_minmax_preserves_order_and_latest_sample() -> None:
+    decimator = MinMaxDecimator()
+    times = np.arange(3500, dtype=float)
+    values = np.sin(times / 11.0) + np.cos(times / 7.0)
+
+    decimated_t, decimated_v = decimator.apply(times, values, target_points=2000)
+
+    assert decimated_t.size <= 2000
+    assert decimated_v.size == decimated_t.size
+    assert decimated_t[0] == times[0]
+    assert decimated_t[-1] == times[-1]
+    assert np.all(np.diff(decimated_t) >= 0.0)
+
+
 def test_aggregator_caps_points() -> None:
     now = time.time()
     agg = DataAggregator(["sig"], window_seconds=100.0, max_points=10)
@@ -99,8 +113,9 @@ def test_average_decimator() -> None:
     out_t, out_v = dec.apply(times, values, target_points=10)
     assert out_t.size == 10
     assert out_v.size == 10
-    # First bucket average should be around 4.5 (avg of 0-9)
     assert np.isclose(out_v[0], 4.5, atol=0.5)
+    assert out_t[-1] == times[-1]
+    assert out_v[-1] == values[-1]
 
 
 def test_nth_point_decimator() -> None:
@@ -111,8 +126,47 @@ def test_nth_point_decimator() -> None:
     out_t, out_v = dec.apply(times, values, target_points=10)
     assert out_t.size == 10
     assert out_v.size == 10
-    # Should be evenly spaced (every 10th point)
-    assert out_t[1] - out_t[0] == 10.0
+    assert out_t[0] == times[0]
+    assert out_t[-1] == times[-1]
+    assert np.all(np.diff(out_t) >= 0.0)
+
+
+def test_average_decimator_preserves_latest_and_target_count() -> None:
+    dec = AverageDecimator()
+    times = np.arange(3501, dtype=float)
+    values = np.sin(times / 9.0)
+
+    out_t, out_v = dec.apply(times, values, target_points=1000)
+
+    assert out_t.size == 1000
+    assert out_v.size == 1000
+    assert out_t[-1] == times[-1]
+    assert np.all(np.diff(out_t) >= 0.0)
+
+
+def test_nth_point_decimator_preserves_latest_and_target_count() -> None:
+    dec = NthPointDecimator()
+    times = np.arange(3501, dtype=float)
+    values = np.sin(times / 13.0)
+
+    out_t, out_v = dec.apply(times, values, target_points=1000)
+
+    assert out_t.size == 1000
+    assert out_v.size == 1000
+    assert out_t[0] == times[0]
+    assert out_t[-1] == times[-1]
+    assert np.all(np.diff(out_t) >= 0.0)
+
+
+def test_lttb_decimator_honors_small_target_counts() -> None:
+    dec = LTTBDecimator()
+    times = np.arange(100, dtype=float)
+    values = np.sin(times / 5.0)
+
+    out_t, out_v = dec.apply(times, values, target_points=2)
+
+    assert np.array_equal(out_t, np.array([times[0], times[-1]]))
+    assert np.array_equal(out_v, np.array([values[0], values[-1]]))
 
 
 def test_aggregator_ingest_nth_subsampling() -> None:
@@ -145,6 +199,56 @@ def test_aggregator_display_points_decimation() -> None:
     snapshot = agg.snapshot()["sig"]
     # Should be decimated to ~50 points for display
     assert snapshot.timestamps.size <= 50
+
+
+def test_aggregator_display_points_keeps_latest_timestamp() -> None:
+    now = time.time()
+    agg = DataAggregator(
+        ["sig"],
+        window_seconds=1000.0,
+        max_points=5000,
+        display_points=2000,
+    )
+    agg.ingest(_batch("sig", list(range(3500)), t0=now, dt=1.0))
+
+    snapshot = agg.snapshot()["sig"]
+
+    assert snapshot.timestamps.size <= 2000
+    assert snapshot.timestamps[-1] == now + 3499.0
+
+
+def test_aggregator_window_trim_is_exact_even_with_large_history() -> None:
+    now = time.time()
+    agg = DataAggregator(
+        ["sig"],
+        window_seconds=1000.0,
+        max_points=200000,
+        display_points=2000,
+    )
+    agg.ingest(_batch("sig", list(range(100000)), t0=now, dt=1.0))
+
+    snapshot = agg.snapshot()["sig"]
+
+    assert snapshot.timestamps.size == 1001
+    assert snapshot.timestamps[0] == now + 99999.0 - 1000.0
+    assert snapshot.timestamps[-1] == now + 99999.0
+
+
+def test_aggregator_window_trim_stays_exact_after_ring_wrap() -> None:
+    now = time.time()
+    agg = DataAggregator(
+        ["sig"],
+        window_seconds=1000.0,
+        max_points=5000,
+        display_points=2000,
+    )
+    agg.ingest(_batch("sig", list(range(15000)), t0=now, dt=1.0))
+
+    snapshot = agg.snapshot()["sig"]
+
+    assert snapshot.timestamps.size == 1001
+    assert snapshot.timestamps[0] == now + 14999.0 - 1000.0
+    assert snapshot.timestamps[-1] == now + 14999.0
 
 
 def test_aggregator_long_run_simulation() -> None:

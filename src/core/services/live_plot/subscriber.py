@@ -355,7 +355,7 @@ class ZmqLiveDataSubscriber:
             self._write_debug_metrics_row(payload)
             self._stop_event.wait(timeout=self._metrics_interval_s)
 
-    def _build_metrics_payload(self, now: float, *, include_detail: bool) -> dict[str, Any]:
+    def _build_metrics_payload(self, now: float, *, include_detail: bool = True) -> dict[str, Any]:
         if include_detail:
             self._drain_service_observability()
         queue_size = 0
