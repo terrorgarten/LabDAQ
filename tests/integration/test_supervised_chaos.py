@@ -41,6 +41,14 @@ def test_recorder_process_exit_fails_the_run(
     assert service_state(status, "recorder") == "failed"
     assert service_state(status, "acquisition") == "failed"
     assert "recorder_process_exit:" in str(service_reason(status, "recorder"))
+    supervisor_harness.wait_for(
+        lambda: (
+            service_state(supervisor_harness.runtime.status_snapshot(), "recorder") == "failed"
+            and service_state(supervisor_harness.runtime.status_snapshot(), "acquisition") == "failed"
+        ),
+        timeout_s=2.0,
+        interval_s=0.1,
+    )
 
     event_names = {event.get("event") for event in supervisor_harness.supervisor_events()}
     assert "recorder_process_exit" in event_names

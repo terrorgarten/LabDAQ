@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import queue
+import socket
 import time
 from pathlib import Path
 
@@ -24,6 +24,7 @@ from src.core.services.common.status_snapshot import (
     service_reason,
     service_state,
 )
+from src.core.services.common.status_publisher import publish_watchdog_heartbeat_once
 from src.core.services.supervisor.service import (
     ACQ_RESTART_DELAY_SCHEDULE,
     ACQ_STARTUP_HEARTBEAT_GRACE_S,
@@ -92,8 +93,8 @@ class _FakeProcess:
         process_kwargs = self._kwargs.get("kwargs")
         if not isinstance(process_kwargs, dict):
             return
-        heartbeat_queue = process_kwargs.get("heartbeat_queue")
-        if heartbeat_queue is None:
+        watchdog_endpoint = process_kwargs.get("watchdog_endpoint")
+        if not watchdog_endpoint:
             return
         run_context_fields = process_kwargs.get("run_context_fields")
         run_id = None
@@ -128,21 +129,24 @@ class _FakeProcess:
             )
             status["group_id"] = group_id
             metrics = {"signal_topic_count": 0}
-        heartbeat_queue.put_nowait(
-            ServiceHeartbeat(
-                identity=identity,
-                state=ServiceState.RUNNING,
-                timestamp_s=time.time(),
-                uptime_s=0.1,
-                run_id=str(run_id) if run_id else None,
-                session_id=str(session_id) if session_id else None,
-                restart_attempt=int(restart_attempt) if restart_attempt is not None else None,
-                pid=self.pid,
-                ready=True,
-                status=status,
-                metrics=metrics,
-            ).to_payload()
-        )
+        for _ in range(3):
+            publish_watchdog_heartbeat_once(
+                str(watchdog_endpoint),
+                ServiceHeartbeat(
+                    identity=identity,
+                    state=ServiceState.RUNNING,
+                    timestamp_s=time.time(),
+                    uptime_s=0.1,
+                    run_id=str(run_id) if run_id else None,
+                    session_id=str(session_id) if session_id else None,
+                    restart_attempt=int(restart_attempt) if restart_attempt is not None else None,
+                    pid=self.pid,
+                    ready=True,
+                    status=status,
+                    metrics=metrics,
+                ),
+            )
+            time.sleep(0.01)
 
 
 class _FailingStartProcess(_FakeProcess):
@@ -170,6 +174,60 @@ class _FakeNotificationManager:
         self.closed = True
 
 
+def _reserve_tcp_endpoint() -> str:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        host, port = sock.getsockname()
+    return f"tcp://{host}:{port}"
+
+
+def _make_runtime() -> SupervisorRuntime:
+    return SupervisorRuntime(
+        control_endpoint=_reserve_tcp_endpoint(),
+        observability_endpoint=_reserve_tcp_endpoint(),
+        observability_ingest_endpoint=_reserve_tcp_endpoint(),
+        watchdog_endpoint=_reserve_tcp_endpoint(),
+    )
+
+
+def _mark_acquisition_ready(self: SupervisorRuntime, timeout_s: float) -> None:
+    _ = timeout_s
+    process = self._acq_process  # type: ignore[attr-defined]
+    now_s = time.time()
+    self._acq_state = ServiceState.RUNNING.value  # type: ignore[attr-defined]
+    self._acq_watchdog_armed = True  # type: ignore[attr-defined]
+    self._acq_launch_started_s = None  # type: ignore[attr-defined]
+    self._acq_last_heartbeat_s = now_s  # type: ignore[attr-defined]
+    self._acq_last_progress_s = now_s  # type: ignore[attr-defined]
+    self._acq_last_progress_value = 1  # type: ignore[attr-defined]
+    self._acq_last_heartbeat = {  # type: ignore[attr-defined]
+        "timestamp_s": now_s,
+        "uptime_s": 0.1,
+        "ready": True,
+        "heartbeat_drop_count": 0,
+        "progress_counter": 1,
+        "identity": {
+            "kind": ServiceKind.ACQUISITION.value,
+            "instance_id": "acquisition-main",
+            "display_name": "Acquisition",
+        },
+        "state": ServiceState.RUNNING.value,
+        "status": {"config_path": str(self._config_path or "")},  # type: ignore[attr-defined]
+        "metrics": {"progress_counter": 1},
+        "reason": None,
+        "pid": getattr(process, "pid", None),
+    }
+
+
+@pytest.fixture(autouse=True)
+def patch_acquisition_ready_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        SupervisorRuntime,
+        "_wait_for_acquisition_ready_locked",
+        _mark_acquisition_ready,
+    )
+
+
 @pytest.fixture()
 def supervisor_runtime(
     monkeypatch: pytest.MonkeyPatch,
@@ -192,14 +250,14 @@ def supervisor_runtime(
         lambda _config_path: StartupPreflightResult.pass_result(),
     )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Event", _FakeEvent)
-    monkeypatch.setattr(
-        "src.core.services.supervisor.service.mp.Queue",
-        lambda maxsize=0: queue.Queue(maxsize=maxsize),
-    )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Process", _FakeProcess)
 
-    runtime = SupervisorRuntime()
-    return runtime, config_path
+    runtime = _make_runtime()
+    runtime.start()
+    try:
+        yield runtime, config_path
+    finally:
+        runtime.shutdown()
 
 
 def test_start_run_without_ui_lease_marks_detached(
@@ -276,10 +334,6 @@ def test_start_run_writes_metrics_into_configured_output_directory(
         lambda _config_path: StartupPreflightResult.pass_result(),
     )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Event", _FakeEvent)
-    monkeypatch.setattr(
-        "src.core.services.supervisor.service.mp.Queue",
-        lambda maxsize=0: queue.Queue(maxsize=maxsize),
-    )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Process", _FakeProcess)
     monkeypatch.setattr(
         SupervisorRuntime,
@@ -290,18 +344,21 @@ def test_start_run_writes_metrics_into_configured_output_directory(
         ),
     )
 
-    runtime = SupervisorRuntime()
-    response = runtime.handle_command(
-        "start_run",
-        {"config_path": str(config_path), "ui_pid": None},
-    )
-    assert response["ok"] is True
-    status = response["status"]
-    assert status["observability"]["metrics_csv_path"] is not None
-    assert status["observability"]["events_jsonl_path"] is not None
-    assert Path(status["observability"]["metrics_csv_path"]).parent == out_dir / "metrics"
-    assert Path(status["observability"]["events_jsonl_path"]).parent == out_dir / "metrics"
-    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+    runtime = _make_runtime()
+    try:
+        response = runtime.handle_command(
+            "start_run",
+            {"config_path": str(config_path), "ui_pid": None},
+        )
+        assert response["ok"] is True
+        status = response["status"]
+        assert status["observability"]["metrics_csv_path"] is not None
+        assert status["observability"]["events_jsonl_path"] is not None
+        assert Path(status["observability"]["metrics_csv_path"]).parent == out_dir / "metrics"
+        assert Path(status["observability"]["events_jsonl_path"]).parent == out_dir / "metrics"
+        runtime.handle_command("stop_run", {"reason": "test_teardown"})
+    finally:
+        runtime.shutdown()
 
 
 def test_restart_when_acquisition_process_exits(
@@ -330,6 +387,7 @@ def test_restart_when_acquisition_process_exits(
         runtime._monitor_acquisition_locked(
             now_s=now_s + float(ACQ_RESTART_DELAY_SCHEDULE[0]) + 0.1
         )
+        _mark_acquisition_ready(runtime, 0.0)
 
     assert runtime._acq_state == "running"  # type: ignore[attr-defined]
     assert runtime._run_context is not None  # type: ignore[attr-defined]
@@ -361,6 +419,7 @@ def test_restart_on_watchdog_heartbeat_timeout(
         runtime._monitor_acquisition_locked(
             now_s=now_s + float(ACQ_RESTART_DELAY_SCHEDULE[0]) + 0.1
         )
+        _mark_acquisition_ready(runtime, 0.0)
 
     assert runtime._run_context is not None  # type: ignore[attr-defined]
     assert runtime._run_context.restart_attempt == 1  # type: ignore[attr-defined]
@@ -388,23 +447,22 @@ def test_start_run_failure_rolls_back_state(
         lambda _config_path: StartupPreflightResult.pass_result(),
     )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Event", _FakeEvent)
-    monkeypatch.setattr(
-        "src.core.services.supervisor.service.mp.Queue",
-        lambda maxsize=0: queue.Queue(maxsize=maxsize),
-    )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Process", _FailingStartProcess)
 
-    runtime = SupervisorRuntime()
-    response = runtime.handle_command(
-        "start_run",
-        {"config_path": str(config_path), "ui_pid": None},
-    )
-    assert response["ok"] is False
-    status = runtime.status_snapshot()
-    assert service_state(status, "acquisition") == "idle"
-    assert service_ready(status, "acquisition") is False
-    assert run_context(status)["run_id"] is None
-    assert status["observability"]["metrics_csv_path"] is None
+    runtime = _make_runtime()
+    try:
+        response = runtime.handle_command(
+            "start_run",
+            {"config_path": str(config_path), "ui_pid": None},
+        )
+        assert response["ok"] is False
+        status = runtime.status_snapshot()
+        assert service_state(status, "acquisition") == "idle"
+        assert service_ready(status, "acquisition") is False
+        assert run_context(status)["run_id"] is None
+        assert status["observability"]["metrics_csv_path"] is None
+    finally:
+        runtime.shutdown()
 
 
 def test_start_run_preflight_failure_returns_structured_error(
@@ -435,20 +493,23 @@ def test_start_run_preflight_failure_returns_structured_error(
             ]
         ),
     )
-    runtime = SupervisorRuntime()
-    response = runtime.handle_command(
-        "start_run",
-        {"config_path": str(config_path), "ui_pid": None},
-    )
-    assert response["ok"] is False
-    assert response["error"] == "preflight_failed"
-    assert response["preflight"]["passed"] is False
-    issues = response["preflight"]["issues"]
-    assert isinstance(issues, list) and issues
-    assert issues[0]["code"] == "device_read_empty"
-    status = runtime.status_snapshot()
-    assert service_state(status, "acquisition") == "idle"
-    assert service_ready(status, "acquisition") is False
+    runtime = _make_runtime()
+    try:
+        response = runtime.handle_command(
+            "start_run",
+            {"config_path": str(config_path), "ui_pid": None},
+        )
+        assert response["ok"] is False
+        assert response["error"] == "preflight_failed"
+        assert response["preflight"]["passed"] is False
+        issues = response["preflight"]["issues"]
+        assert isinstance(issues, list) and issues
+        assert issues[0]["code"] == "device_read_empty"
+        status = runtime.status_snapshot()
+        assert service_state(status, "acquisition") == "idle"
+        assert service_ready(status, "acquisition") is False
+    finally:
+        runtime.shutdown()
 
 
 def test_restart_budgets_reset_for_each_new_run(
@@ -547,6 +608,7 @@ def test_watchdog_restarts_after_startup_grace_expires(
         runtime._monitor_acquisition_locked(
             now_s=now_s + float(ACQ_RESTART_DELAY_SCHEDULE[0]) + 0.1
         )
+        _mark_acquisition_ready(runtime, 0.0)
 
     status = runtime.status_snapshot()
     assert service_state(status, "acquisition") == "running"
@@ -588,10 +650,6 @@ def test_start_run_launches_recorder_and_grouped_live_plot_services(
         lambda _config_path: StartupPreflightResult.pass_result(),
     )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Event", _FakeEvent)
-    monkeypatch.setattr(
-        "src.core.services.supervisor.service.mp.Queue",
-        lambda maxsize=0: queue.Queue(maxsize=maxsize),
-    )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Process", _FakeProcess)
     monkeypatch.setattr(
         SupervisorRuntime,
@@ -602,56 +660,39 @@ def test_start_run_launches_recorder_and_grouped_live_plot_services(
         ),
     )
 
-    runtime = SupervisorRuntime()
-    response = runtime.handle_command(
-        "start_run",
-        {"config_path": str(config_path), "ui_pid": None},
-    )
+    runtime = _make_runtime()
+    try:
+        response = runtime.handle_command(
+            "start_run",
+            {"config_path": str(config_path), "ui_pid": None},
+        )
 
-    assert response["ok"] is True
-    status = response["status"]
-    assert service_state(status, "recorder") == "running"
-    assert first_service_payload(status, "recorder")["pid"] is not None
-    live_plot_payloads = service_payloads_by_kind(status).get("live_plot", [])
-    assert len(live_plot_payloads) == 2
-    assert {item["identity"]["group_id"] for item in live_plot_payloads} == {"group_a", "group_b"}
+        assert response["ok"] is True
+        status = response["status"]
+        assert service_state(status, "recorder") == "running"
+        assert first_service_payload(status, "recorder")["pid"] is not None
+        live_plot_payloads = service_payloads_by_kind(status).get("live_plot", [])
+        assert len(live_plot_payloads) == 2
+        assert {item["identity"]["group_id"] for item in live_plot_payloads} == {"group_a", "group_b"}
 
-    runtime.handle_command("stop_run", {"reason": "test_teardown"})
-    stopped = runtime.status_snapshot()
-    assert service_state(stopped, "recorder") == "disabled"
-    assert service_payloads_by_kind(stopped).get("live_plot", []) == []
+        runtime.handle_command("stop_run", {"reason": "test_teardown"})
+        stopped = runtime.status_snapshot()
+        assert service_state(stopped, "recorder") == "disabled"
+        assert service_payloads_by_kind(stopped).get("live_plot", []) == []
+    finally:
+        runtime.shutdown()
 
 
 def test_live_plot_heartbeat_updates_supervisor_service_registry() -> None:
-    runtime = SupervisorRuntime()
+    runtime = _make_runtime()
     proc = _FakeProcess()
     proc.start()
-    heartbeat_queue: queue.Queue[dict[str, object]] = queue.Queue()
-    heartbeat_queue.put(
-        ServiceHeartbeat(
-            identity=ServiceIdentity(
-                kind=ServiceKind.LIVE_PLOT,
-                instance_id="live-plot",
-                display_name="Live Plot",
-                group_id="group_a",
-            ),
-            state=ServiceState.RUNNING,
-            timestamp_s=10.0,
-            uptime_s=5.0,
-            pid=proc.pid,
-            ready=True,
-            status={"group_id": "group_a", "signal_ids": ["sig_a"]},
-            metrics={"signal_topic_count": 1},
-        ).to_payload()
-    )
     runtime._acq_state = "running"  # type: ignore[attr-defined]
     runtime._live_plot_processes = [  # type: ignore[attr-defined]
         {
             "group_id": "group_a",
             "name": "Group A",
             "process": proc,
-            "heartbeat_queue": heartbeat_queue,
-            "event_queue": queue.Queue(),
             "heartbeat": None,
             "last_heartbeat_s": None,
             "state": "starting",
@@ -660,6 +701,24 @@ def test_live_plot_heartbeat_updates_supervisor_service_registry() -> None:
     ]
 
     with runtime._lock:  # type: ignore[attr-defined]
+        runtime._apply_live_plot_heartbeat_locked(
+            ServiceHeartbeat(
+                identity=ServiceIdentity(
+                    kind=ServiceKind.LIVE_PLOT,
+                    instance_id="live-plot",
+                    display_name="Live Plot",
+                    group_id="group_a",
+                ),
+                state=ServiceState.RUNNING,
+                timestamp_s=10.0,
+                uptime_s=5.0,
+                pid=proc.pid,
+                ready=True,
+                status={"group_id": "group_a", "signal_ids": ["sig_a"]},
+                metrics={"signal_topic_count": 1},
+            ),
+            now_s=20.0,
+        )
         runtime._monitor_live_plot_processes_locked(now_s=20.0)
         services = runtime._build_services_locked(now_s=20.0)
 
@@ -673,7 +732,7 @@ def test_live_plot_heartbeat_updates_supervisor_service_registry() -> None:
 
 
 def test_supervisor_publishes_device_health_in_acquisition_service_heartbeat() -> None:
-    runtime = SupervisorRuntime()
+    runtime = _make_runtime()
     runtime._acq_state = "running"  # type: ignore[attr-defined]
     runtime._acq_last_heartbeat = {  # type: ignore[attr-defined]
         "timestamp_s": 10.0,
@@ -710,38 +769,36 @@ def test_supervisor_publishes_device_health_in_acquisition_service_heartbeat() -
 
 
 def test_child_service_events_are_forwarded_to_observability_stream() -> None:
-    runtime = SupervisorRuntime()
+    runtime = _make_runtime()
     published: list[ServiceEvent] = []
-    runtime._status_publisher.publish_event = published.append  # type: ignore[method-assign]
+    runtime._observability_publisher.publish_event = published.append  # type: ignore[method-assign]
 
-    event_queue: queue.Queue[dict[str, object]] = queue.Queue()
-    event_queue.put(
-        ServiceEvent(
-            identity=ServiceIdentity(
-                kind=ServiceKind.LIVE_PLOT,
-                instance_id="live-plot",
-                group_id="group_a",
-            ),
-            event="service_failed",
-            timestamp_s=10.0,
-            severity="error",
-            payload={"error": "boom"},
-        ).to_payload()
-    )
     item = {
         "group_id": "group_a",
         "name": "Group A",
         "process": _FakeProcess(),
-        "heartbeat_queue": queue.Queue(),
-        "event_queue": event_queue,
         "heartbeat": None,
         "last_heartbeat_s": None,
         "state": "running",
         "failure_reason": None,
     }
+    runtime._live_plot_processes = [item]  # type: ignore[attr-defined]
+    service_event = ServiceEvent(
+        identity=ServiceIdentity(
+            kind=ServiceKind.LIVE_PLOT,
+            instance_id="live-plot",
+            group_id="group_a",
+        ),
+        event="service_failed",
+        timestamp_s=10.0,
+        severity="error",
+        payload={"error": "boom"},
+    )
 
     with runtime._lock:  # type: ignore[attr-defined]
-        runtime._drain_live_plot_events_locked(item)  # type: ignore[attr-defined]
+        runtime._publish_service_event_locked(service_event)
+        item["failure_reason"] = "boom"
+        item["state"] = "failed"
 
     assert len(published) == 1
     assert published[0].identity.kind is ServiceKind.LIVE_PLOT
@@ -778,32 +835,31 @@ def test_acquisition_halted_notification_emitted_on_restart_budget_exhaustion(
         lambda _config_path: StartupPreflightResult.pass_result(),
     )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Event", _FakeEvent)
-    monkeypatch.setattr(
-        "src.core.services.supervisor.service.mp.Queue",
-        lambda maxsize=0: queue.Queue(maxsize=maxsize),
-    )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Process", _FakeProcess)
     monkeypatch.setattr(
         "src.core.services.supervisor.service.build_notification_manager",
         lambda _config, **_kwargs: fake_notifications,
     )
 
-    runtime = SupervisorRuntime()
-    response = runtime.handle_command(
-        "start_run",
-        {"config_path": str(config_path), "ui_pid": None},
-    )
-    assert response["ok"] is True
+    runtime = _make_runtime()
+    try:
+        response = runtime.handle_command(
+            "start_run",
+            {"config_path": str(config_path), "ui_pid": None},
+        )
+        assert response["ok"] is True
 
-    with runtime._lock:  # type: ignore[attr-defined]
-        runtime._acq_restart_budget = RestartBudget.create(0, 600.0)  # type: ignore[attr-defined]
-        runtime._attempt_acq_restart_locked(reason="watchdog:heartbeat_timeout", now_s=time.time())
+        with runtime._lock:  # type: ignore[attr-defined]
+            runtime._acq_restart_budget = RestartBudget.create(0, 600.0)  # type: ignore[attr-defined]
+            runtime._attempt_acq_restart_locked(reason="watchdog:heartbeat_timeout", now_s=time.time())
 
-    assert fake_notifications.submissions
-    assert fake_notifications.submissions[0]["event"] == "acquisition_halted"
-    assert "terminal failed state" in fake_notifications.submissions[0]["body"]
-    runtime.handle_command("stop_run", {"reason": "test_teardown"})
-    assert fake_notifications.closed is True
+        assert fake_notifications.submissions
+        assert fake_notifications.submissions[0]["event"] == "acquisition_halted"
+        assert "terminal failed state" in fake_notifications.submissions[0]["body"]
+        runtime.handle_command("stop_run", {"reason": "test_teardown"})
+        assert fake_notifications.closed is True
+    finally:
+        runtime.shutdown()
 
 
 def test_device_unavailable_notification_emitted_on_transition(
@@ -834,37 +890,36 @@ def test_device_unavailable_notification_emitted_on_transition(
         lambda _config_path: StartupPreflightResult.pass_result(),
     )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Event", _FakeEvent)
-    monkeypatch.setattr(
-        "src.core.services.supervisor.service.mp.Queue",
-        lambda maxsize=0: queue.Queue(maxsize=maxsize),
-    )
     monkeypatch.setattr("src.core.services.supervisor.service.mp.Process", _FakeProcess)
     monkeypatch.setattr(
         "src.core.services.supervisor.service.build_notification_manager",
         lambda _config, **_kwargs: fake_notifications,
     )
 
-    runtime = SupervisorRuntime()
-    response = runtime.handle_command(
-        "start_run",
-        {"config_path": str(config_path), "ui_pid": None},
-    )
-    assert response["ok"] is True
-
-    with runtime._lock:  # type: ignore[attr-defined]
-        runtime._log_device_health_transitions(  # type: ignore[attr-defined]
-            {
-                "daq6510": {
-                    "state": "unavailable",
-                    "last_error_kind": "unavailable",
-                    "last_restart_reason": "restart_budget_exhausted:progress_timeout",
-                    "consecutive_errors": 5,
-                    "restart_attempt": 3,
-                }
-            }
+    runtime = _make_runtime()
+    try:
+        response = runtime.handle_command(
+            "start_run",
+            {"config_path": str(config_path), "ui_pid": None},
         )
+        assert response["ok"] is True
 
-    assert fake_notifications.submissions
-    assert fake_notifications.submissions[0]["event"] == "device_unable_to_restart"
-    assert "daq6510" in fake_notifications.submissions[0]["subject"]
-    runtime.handle_command("stop_run", {"reason": "test_teardown"})
+        with runtime._lock:  # type: ignore[attr-defined]
+            runtime._log_device_health_transitions(  # type: ignore[attr-defined]
+                {
+                    "daq6510": {
+                        "state": "unavailable",
+                        "last_error_kind": "unavailable",
+                        "last_restart_reason": "restart_budget_exhausted:progress_timeout",
+                        "consecutive_errors": 5,
+                        "restart_attempt": 3,
+                    }
+                }
+            )
+
+        assert fake_notifications.submissions
+        assert fake_notifications.submissions[0]["event"] == "device_unable_to_restart"
+        assert "daq6510" in fake_notifications.submissions[0]["subject"]
+        runtime.handle_command("stop_run", {"reason": "test_teardown"})
+    finally:
+        runtime.shutdown()

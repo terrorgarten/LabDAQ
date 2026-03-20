@@ -98,8 +98,15 @@ def create_supervisor_harness(
         stream_endpoint=reserve_tcp_endpoint(),
     )
     write_config(config_path, payload)
+    runtime = SupervisorRuntime(
+        control_endpoint=reserve_tcp_endpoint(),
+        observability_endpoint=reserve_tcp_endpoint(),
+        observability_ingest_endpoint=reserve_tcp_endpoint(),
+        watchdog_endpoint=reserve_tcp_endpoint(),
+    )
+    runtime.start()
     return SupervisorIntegrationHarness(
-        runtime=SupervisorRuntime(),
+        runtime=runtime,
         config_path=config_path,
         output_dir=output_dir,
     )
@@ -171,6 +178,34 @@ class SupervisorIntegrationHarness:
         payload = first_service_payload(status, kind)
         assert isinstance(payload, dict), status
         return payload
+
+    def acquisition_device_health(self, device_id: str) -> dict[str, Any]:
+        acquisition = self.service_payload("acquisition")
+        device_health = acquisition.get("status", {}).get("device_health", {})
+        assert isinstance(device_health, dict), acquisition
+        payload = device_health.get(str(device_id))
+        assert isinstance(payload, dict), acquisition
+        return payload
+
+    def wait_for_device_state(
+        self,
+        device_id: str,
+        expected_states: str | set[str] | list[str] | tuple[str, ...],
+        *,
+        timeout_s: float = 10.0,
+        interval_s: float = 0.1,
+    ) -> dict[str, Any]:
+        if isinstance(expected_states, str):
+            normalized = {expected_states.strip().lower()}
+        else:
+            normalized = {str(item).strip().lower() for item in expected_states}
+        self.wait_for(
+            lambda: str(self.acquisition_device_health(device_id).get("state") or "").strip().lower()
+            in normalized,
+            timeout_s=timeout_s,
+            interval_s=interval_s,
+        )
+        return self.acquisition_device_health(device_id)
 
     def metrics_dir(self) -> Path:
         return self.output_dir / "metrics"

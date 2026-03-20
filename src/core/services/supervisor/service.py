@@ -5,9 +5,7 @@ import json
 import logging
 import multiprocessing as mp
 import os
-import queue
 import socket
-import socketserver
 import threading
 import time
 from collections import deque
@@ -30,6 +28,8 @@ from src.core.services.supervisor.notifications import (
 )
 from src.core.services.common.contracts import (
     SERVICE_OBSERVABILITY_ENDPOINT,
+    SERVICE_OBSERVABILITY_INGEST_ENDPOINT,
+    SERVICE_WATCHDOG_ENDPOINT,
     SUPERVISOR_STATUS_SCHEMA_VERSION,
     ServiceEvent,
     ServiceHeartbeat,
@@ -38,7 +38,12 @@ from src.core.services.common.contracts import (
     ServiceState,
 )
 from src.core.services.common.process_launch import spawn_detached_command
-from src.core.services.common.status_publisher import SupervisorStatusPublisher
+from src.core.services.common.status_publisher import (
+    ServiceObservabilityPublisher,
+    SupervisorObservabilityBroker,
+    SupervisorWatchdogCollector,
+)
+from src.core.services.common.status_subscriber import ServiceStatusSubscriber
 from src.core.services.acquisition.service import (
     check_ni_visa_available,
     run_acquisition_service,
@@ -54,8 +59,7 @@ from src.core.services.common.protocol import (
     COMMAND_STATUS,
     COMMAND_STOP_RUN,
     COMMAND_UI_LEASE,
-    CONTROL_HOST,
-    CONTROL_PORT,
+    CONTROL_ENDPOINT,
 )
 from src.core.services.supervisor.watchdog_policy import (
     WatchdogThresholds,
@@ -344,9 +348,20 @@ class RunEventJsonlWriter:
 
 
 class SupervisorRuntime:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        control_endpoint: str = CONTROL_ENDPOINT,
+        observability_endpoint: str = SERVICE_OBSERVABILITY_ENDPOINT,
+        observability_ingest_endpoint: str = SERVICE_OBSERVABILITY_INGEST_ENDPOINT,
+        watchdog_endpoint: str = SERVICE_WATCHDOG_ENDPOINT,
+    ) -> None:
         self._lock = threading.RLock()
         self._shutdown = threading.Event()
+        self._control_endpoint = str(control_endpoint)
+        self._observability_endpoint = str(observability_endpoint)
+        self._observability_ingest_endpoint = str(observability_ingest_endpoint)
+        self._watchdog_endpoint = str(watchdog_endpoint)
         self._watchdog_thresholds = WatchdogThresholds(
             heartbeat_timeout_s=HEARTBEAT_TIMEOUT_S,
             progress_timeout_s=PROGRESS_TIMEOUT_S,
@@ -360,8 +375,6 @@ class SupervisorRuntime:
 
         self._acq_process: mp.Process | None = None
         self._acq_stop_event: mp.Event | None = None
-        self._acq_heartbeat_queue: Any | None = None
-        self._acq_event_queue: Any | None = None
         self._acq_state = "idle"
         self._acq_failure_reason: str | None = None
         self._acq_restart_budget = RestartBudget.create(ACQ_RESTART_MAX, ACQ_RESTART_WINDOW_S)
@@ -380,8 +393,6 @@ class SupervisorRuntime:
 
         self._recorder_process: mp.Process | None = None
         self._recorder_stop_event: mp.Event | None = None
-        self._recorder_heartbeat_queue: Any | None = None
-        self._recorder_event_queue: Any | None = None
         self._recorder_state = "disabled"
         self._recorder_failure_reason: str | None = None
         self._recorder_last_heartbeat: dict[str, Any] | None = None
@@ -404,10 +415,28 @@ class SupervisorRuntime:
         self._metrics_writer: RunMetricsCsvWriter | None = None
         self._event_writer: RunEventJsonlWriter | None = None
         self._last_metrics_write_s = 0.0
-        self._status_publisher = SupervisorStatusPublisher()
+        self._observability_broker = SupervisorObservabilityBroker(
+            ingress_endpoint=self._observability_ingest_endpoint,
+            egress_endpoint=self._observability_endpoint,
+        )
+        self._observability_publisher = ServiceObservabilityPublisher(
+            endpoint=self._observability_ingest_endpoint
+        )
+        self._watchdog_collector = SupervisorWatchdogCollector(
+            endpoint=self._watchdog_endpoint,
+            callback=self._handle_watchdog_heartbeat,
+        )
+        self._observability_subscriber = ServiceStatusSubscriber(
+            endpoint=self._observability_endpoint,
+            queue_size=1024,
+            subscribe_status=False,
+            subscribe_events=True,
+            latest_only=False,
+        )
         self._ps_supervisor = psutil.Process(os.getpid()) if psutil is not None else None
         self._notification_manager: NotificationManager | None = None
         self._device_fault_alert_open: set[str] = set()
+        self._started = False
 
         self._monitor_thread = threading.Thread(
             target=self._monitor_loop,
@@ -416,20 +445,34 @@ class SupervisorRuntime:
         )
 
     def start(self) -> None:
-        self._status_publisher.start()
+        if self._started:
+            return
+        self._observability_broker.start()
+        self._observability_publisher.start()
+        self._watchdog_collector.start()
+        self._observability_subscriber.start()
         self._monitor_thread.start()
-        logger.info("Supervisor runtime started on %s:%s", CONTROL_HOST, CONTROL_PORT)
+        self._started = True
+        logger.info("Supervisor runtime started control=%s", self._control_endpoint)
 
     def shutdown(self) -> None:
+        if not self._started and self._shutdown.is_set():
+            return
         with self._lock:
             self._shutdown.set()
             self._stop_acquisition_locked(reason="supervisor_shutdown")
             self._close_metrics_writer_locked()
             self._close_notifications_locked()
-        self._status_publisher.close()
+        self._observability_subscriber.stop()
+        self._watchdog_collector.close()
+        self._observability_publisher.close()
+        self._observability_broker.close()
+        self._started = False
         logger.info("Supervisor runtime shutdown complete")
 
     def handle_command(self, command: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if command != COMMAND_SHUTDOWN_SUPERVISOR and not self._started:
+            self.start()
         try:
             if command == COMMAND_PING:
                 return {"ok": True, "result": "pong", "status": self.status_snapshot()}
@@ -480,7 +523,10 @@ class SupervisorRuntime:
             run_payload = self._run_payload_locked(now_s=now_s)
             ui_payload = self._ui_payload_locked(now_s=now_s)
             observability_payload = {
-                "endpoint": SERVICE_OBSERVABILITY_ENDPOINT,
+                "endpoint": self._observability_endpoint,
+                "ingest_endpoint": self._observability_ingest_endpoint,
+                "watchdog_endpoint": self._watchdog_endpoint,
+                "control_endpoint": self._control_endpoint,
                 "metrics_csv_path": str(self._metrics_writer.path) if self._metrics_writer else None,
                 "events_jsonl_path": str(self._event_writer.path) if self._event_writer else None,
             }
@@ -959,8 +1005,6 @@ class SupervisorRuntime:
                 self._close_notifications_locked()
                 self._acq_process = None
                 self._acq_stop_event = None
-                self._acq_heartbeat_queue = None
-                self._acq_event_queue = None
                 self._acq_state = "idle"
                 self._acq_failure_reason = f"start_failed:{exc}"
                 self._run_context = None
@@ -1032,8 +1076,6 @@ class SupervisorRuntime:
             raise RuntimeError("Cannot start acquisition process without run context/config")
 
         self._acq_stop_event = mp.Event()
-        self._acq_heartbeat_queue = mp.Queue(maxsize=8)
-        self._acq_event_queue = mp.Queue(maxsize=256)
         process = mp.Process(
             name="labdaq-acquisition-service",
             target=run_acquisition_service,
@@ -1041,8 +1083,8 @@ class SupervisorRuntime:
                 "config_path": self._config_path,
                 "stop_event": self._acq_stop_event,
                 "run_context_fields": self._run_context.as_log_fields(),
-                "heartbeat_queue": self._acq_heartbeat_queue,
-                "event_queue": self._acq_event_queue,
+                "watchdog_endpoint": self._watchdog_endpoint,
+                "observability_endpoint": self._observability_ingest_endpoint,
                 "heartbeat_interval_s": 1.0,
             },
             daemon=False,
@@ -1052,16 +1094,14 @@ class SupervisorRuntime:
         self._acq_state = "starting"
         self._acq_watchdog_armed = False
         self._acq_launch_started_s = time.time()
-        self._drain_acq_heartbeats_locked(now_s=time.time())
-        self._drain_acq_events_locked()
+        self._drain_observability_events_locked()
         return process
 
     def _wait_for_acquisition_ready_locked(self, *, timeout_s: float) -> None:
         deadline = time.time() + max(0.5, float(timeout_s))
         while time.time() < deadline:
             now_s = time.time()
-            self._drain_acq_heartbeats_locked(now_s=now_s)
-            self._drain_acq_events_locked()
+            self._drain_observability_events_locked()
             if self._acq_state == ServiceState.RUNNING.value and bool(
                 (self._acq_last_heartbeat or {}).get("ready")
             ):
@@ -1070,7 +1110,11 @@ class SupervisorRuntime:
                 raise RuntimeError(self._acq_failure_reason or "acquisition_failed")
             if self._acq_process is not None and not self._acq_process.is_alive():
                 raise RuntimeError(f"acquisition_process_exit:{self._acq_process.exitcode}")
-            time.sleep(0.05)
+            self._lock.release()
+            try:
+                time.sleep(0.05)
+            finally:
+                self._lock.acquire()
         raise RuntimeError("acquisition_ready_timeout")
 
     def _start_recorder_process_locked(self) -> mp.Process:
@@ -1078,8 +1122,6 @@ class SupervisorRuntime:
             raise RuntimeError("Cannot start recorder process without run context/config")
 
         self._recorder_stop_event = mp.Event()
-        self._recorder_heartbeat_queue = mp.Queue(maxsize=8)
-        self._recorder_event_queue = mp.Queue(maxsize=256)
         process = mp.Process(
             name="labdaq-recorder-service",
             target=run_recorder_service,
@@ -1087,8 +1129,8 @@ class SupervisorRuntime:
                 "config_path": self._config_path,
                 "stop_event": self._recorder_stop_event,
                 "run_context_fields": self._run_context.as_log_fields(),
-                "heartbeat_queue": self._recorder_heartbeat_queue,
-                "event_queue": self._recorder_event_queue,
+                "watchdog_endpoint": self._watchdog_endpoint,
+                "observability_endpoint": self._observability_ingest_endpoint,
                 "heartbeat_interval_s": 1.0,
             },
             daemon=False,
@@ -1102,15 +1144,240 @@ class SupervisorRuntime:
     def _wait_for_recorder_ready_locked(self, *, timeout_s: float) -> None:
         deadline = time.time() + max(0.5, float(timeout_s))
         while time.time() < deadline:
-            self._drain_recorder_heartbeats_locked(now_s=time.time())
+            self._drain_observability_events_locked()
             if self._recorder_state == "running":
                 return
             if self._recorder_process is not None and not self._recorder_process.is_alive():
                 raise RuntimeError(
                     f"recorder_process_exit:{self._recorder_process.exitcode}"
                 )
-            time.sleep(0.05)
+            self._lock.release()
+            try:
+                time.sleep(0.05)
+            finally:
+                self._lock.acquire()
         raise RuntimeError("recorder_start_timeout")
+
+    def _handle_watchdog_heartbeat(self, raw: dict[str, Any]) -> None:
+        service_heartbeat = _parse_service_heartbeat(raw)
+        if service_heartbeat is None:
+            return
+        with self._lock:
+            now_s = time.time()
+            if service_heartbeat.identity.kind is ServiceKind.ACQUISITION:
+                self._apply_acq_heartbeat_locked(service_heartbeat, now_s=now_s)
+            elif service_heartbeat.identity.kind is ServiceKind.RECORDER:
+                self._apply_recorder_heartbeat_locked(service_heartbeat, now_s=now_s)
+            elif service_heartbeat.identity.kind is ServiceKind.LIVE_PLOT:
+                self._apply_live_plot_heartbeat_locked(service_heartbeat, now_s=now_s)
+
+    def _apply_recorder_heartbeat_locked(
+        self,
+        service_heartbeat: ServiceHeartbeat,
+        *,
+        now_s: float,
+    ) -> None:
+        process = self._recorder_process
+        if process is None and self._recorder_state in {"disabled", "stopped", "failed"}:
+            return
+        if (
+            process is not None
+            and service_heartbeat.pid is not None
+            and process.pid != service_heartbeat.pid
+        ):
+            logger.debug(
+                "Ignoring stale recorder heartbeat pid=%s current_pid=%s",
+                service_heartbeat.pid,
+                process.pid,
+            )
+            return
+        recorder_status = dict(service_heartbeat.status or {})
+        recorder_metrics = dict(service_heartbeat.metrics or {})
+        self._recorder_last_heartbeat = {
+            "timestamp_s": service_heartbeat.timestamp_s,
+            "uptime_s": service_heartbeat.uptime_s,
+            "ready": service_heartbeat.ready,
+            "heartbeat_drop_count": service_heartbeat.heartbeat_drop_count,
+            "output_path": recorder_status.get("output_path"),
+            "writer": dict(recorder_metrics.get("writer") or {}),
+            "identity": service_heartbeat.identity.to_payload(),
+            "state": service_heartbeat.state.value,
+            "status": recorder_status,
+            "metrics": recorder_metrics,
+            "reason": service_heartbeat.reason,
+        }
+        self._recorder_state = service_heartbeat.state.value
+        self._recorder_last_heartbeat_s = now_s
+        output_path = self._recorder_last_heartbeat.get("output_path")
+        if output_path:
+            self._recorder_output_path = str(output_path)
+        hb_drop_raw = self._recorder_last_heartbeat.get("heartbeat_drop_count")
+        try:
+            hb_drop_count = max(0, int(hb_drop_raw))
+        except (TypeError, ValueError):
+            hb_drop_count = 0
+        self._recorder_heartbeat_drop_count = hb_drop_count
+
+    def _apply_acq_heartbeat_locked(
+        self,
+        service_heartbeat: ServiceHeartbeat,
+        *,
+        now_s: float,
+    ) -> None:
+        process = self._acq_process
+        if process is None and self._acq_state in {"idle", "stopped", "failed"}:
+            return
+        if (
+            process is not None
+            and service_heartbeat.pid is not None
+            and process.pid != service_heartbeat.pid
+        ):
+            logger.debug(
+                "Ignoring stale acquisition heartbeat pid=%s current_pid=%s",
+                service_heartbeat.pid,
+                process.pid,
+            )
+            return
+        acq_status = dict(service_heartbeat.status or {})
+        acq_metrics = dict(service_heartbeat.metrics or {})
+        self._acq_last_heartbeat = {
+            "timestamp_s": service_heartbeat.timestamp_s,
+            "uptime_s": service_heartbeat.uptime_s,
+            "ready": service_heartbeat.ready,
+            "heartbeat_drop_count": service_heartbeat.heartbeat_drop_count,
+            "progress_counter": acq_metrics.get("progress_counter"),
+            "bus_published": acq_metrics.get("bus_published"),
+            "bus_reliable_published": acq_metrics.get("bus_reliable_published"),
+            "bus_enqueued": acq_metrics.get("bus_enqueued"),
+            "bus_dropped": acq_metrics.get("bus_dropped"),
+            "bus_subscribers": acq_metrics.get("bus_subscribers"),
+            "bus_subscriber_summary": dict(acq_metrics.get("bus_subscriber_summary") or {}),
+            "bus_subscribers_detail": list(acq_metrics.get("bus_subscribers_detail") or []),
+            "publishers": list(acq_metrics.get("publishers") or []),
+            "plugin_workers": list(acq_metrics.get("plugin_workers") or []),
+            "plugin_workers_summary": dict(acq_metrics.get("plugin_workers_summary") or {}),
+            "device_health_summary": dict(acq_status.get("device_health_summary") or {}),
+            "device_health": dict(acq_status.get("device_health") or {}),
+            "identity": service_heartbeat.identity.to_payload(),
+            "state": service_heartbeat.state.value,
+            "status": acq_status,
+            "metrics": acq_metrics,
+            "reason": service_heartbeat.reason,
+        }
+        self._acq_state = service_heartbeat.state.value
+        self._acq_last_heartbeat_s = now_s
+        self._acq_watchdog_armed = True
+        self._acq_launch_started_s = None
+        hb_drop_raw = self._acq_last_heartbeat.get("heartbeat_drop_count")
+        try:
+            hb_drop_count = max(0, int(hb_drop_raw))
+        except (TypeError, ValueError):
+            hb_drop_count = 0
+        if hb_drop_count > self._acq_heartbeat_drop_count:
+            delta = hb_drop_count - self._acq_heartbeat_drop_count
+            logger.warning(
+                "Acquisition watchdog heartbeat drops increased total=%d delta=%d",
+                hb_drop_count,
+                delta,
+            )
+            self._record_event_locked(
+                "acquisition_heartbeat_drop_count_increased",
+                {
+                    "total_drop_count": hb_drop_count,
+                    "delta": delta,
+                },
+            )
+        self._acq_heartbeat_drop_count = hb_drop_count
+        summary_raw = self._acq_last_heartbeat.get("device_health_summary")
+        if isinstance(summary_raw, dict):
+            self._acq_device_health_summary = {
+                str(k): int(v) for k, v in summary_raw.items() if isinstance(v, (int, float))
+            }
+        device_health_raw = self._acq_last_heartbeat.get("device_health")
+        if isinstance(device_health_raw, dict):
+            parsed_health: dict[str, dict[str, Any]] = {}
+            for device_id, payload in device_health_raw.items():
+                if not isinstance(payload, dict):
+                    continue
+                parsed_health[str(device_id)] = dict(payload)
+            self._log_device_health_transitions(parsed_health)
+            self._acq_device_health = parsed_health
+        progress_raw = self._acq_last_heartbeat.get("progress_counter")
+        try:
+            progress_value = int(progress_raw)
+        except (TypeError, ValueError):
+            progress_value = None
+        if progress_value is None:
+            return
+        if self._acq_last_progress_value is None or progress_value > self._acq_last_progress_value:
+            self._acq_last_progress_value = progress_value
+            self._acq_last_progress_s = now_s
+
+    def _apply_live_plot_heartbeat_locked(
+        self,
+        service_heartbeat: ServiceHeartbeat,
+        *,
+        now_s: float,
+    ) -> None:
+        group_id = service_heartbeat.identity.group_id or service_heartbeat.identity.instance_id
+        for item in self._live_plot_processes:
+            if str(item.get("group_id") or item.get("name") or "") != str(group_id):
+                continue
+            process = item.get("process")
+            if process is None and str(item.get("state") or "") in {"failed", "stopped"}:
+                return
+            if (
+                process is not None
+                and service_heartbeat.pid is not None
+                and getattr(process, "pid", None) != service_heartbeat.pid
+            ):
+                logger.debug(
+                    "Ignoring stale live plot heartbeat group=%s pid=%s current_pid=%s",
+                    group_id,
+                    service_heartbeat.pid,
+                    getattr(process, "pid", None),
+                )
+                return
+            item["heartbeat"] = service_heartbeat
+            item["last_heartbeat_s"] = now_s
+            item["state"] = service_heartbeat.state.value
+            item["failure_reason"] = service_heartbeat.reason
+            return
+
+    def _drain_observability_events_locked(self) -> None:
+        subscriber = self._observability_subscriber
+        while True:
+            try:
+                message = subscriber.message_queue.get_nowait()
+            except Exception:
+                break
+            if message.kind != "event" or not isinstance(message.payload, ServiceEvent):
+                continue
+            service_event = message.payload
+            if service_event.identity.kind is ServiceKind.SUPERVISOR:
+                continue
+            if service_event.identity.kind is ServiceKind.ACQUISITION:
+                if service_event.event == "service_failed":
+                    self._acq_failure_reason = str(
+                        service_event.payload.get("error") or service_event.event
+                    )
+            elif service_event.identity.kind is ServiceKind.RECORDER:
+                if service_event.event == "service_failed":
+                    self._recorder_failure_reason = str(
+                        service_event.payload.get("error") or service_event.event
+                    )
+            elif service_event.identity.kind is ServiceKind.LIVE_PLOT:
+                for item in self._live_plot_processes:
+                    group_id = service_event.identity.group_id or "default"
+                    if str(item.get("group_id") or "") != str(group_id):
+                        continue
+                    if service_event.event == "service_failed":
+                        item["failure_reason"] = str(
+                            service_event.payload.get("error") or service_event.event
+                        )
+                        item["state"] = ServiceState.FAILED.value
+                    break
+            self._record_observed_service_event_locked(service_event)
 
     def _start_live_plot_processes_locked(self) -> None:
         self._stop_live_plot_processes_locked()
@@ -1124,8 +1391,6 @@ class SupervisorRuntime:
             **dict(spec),
             "process": None,
             "stop_event": None,
-            "heartbeat_queue": None,
-            "event_queue": None,
             "heartbeat": None,
             "last_heartbeat_s": None,
             "launch_started_s": None,
@@ -1145,8 +1410,6 @@ class SupervisorRuntime:
         group_id = str(item.get("group_id") or "default")
         try:
             stop_event = mp.Event()
-            heartbeat_queue = mp.Queue(maxsize=8)
-            event_queue = mp.Queue(maxsize=256)
             proc = mp.Process(
                 name=f"labdaq-live-plot-{group_id}",
                 target=run_live_plot_service,
@@ -1155,8 +1418,8 @@ class SupervisorRuntime:
                     "group_id": item.get("group_arg"),
                     "stop_event": stop_event,
                     "run_context_fields": self._run_context.as_log_fields(),
-                    "heartbeat_queue": heartbeat_queue,
-                    "event_queue": event_queue,
+                    "watchdog_endpoint": self._watchdog_endpoint,
+                    "observability_endpoint": self._observability_ingest_endpoint,
                     "heartbeat_interval_s": 1.0,
                 },
                 daemon=False,
@@ -1178,8 +1441,6 @@ class SupervisorRuntime:
             )
             item["process"] = None
             item["stop_event"] = None
-            item["heartbeat_queue"] = None
-            item["event_queue"] = None
             item["heartbeat"] = None
             item["last_heartbeat_s"] = None
             item["launch_started_s"] = None
@@ -1189,8 +1450,6 @@ class SupervisorRuntime:
             return False
         item["process"] = proc
         item["stop_event"] = stop_event
-        item["heartbeat_queue"] = heartbeat_queue
-        item["event_queue"] = event_queue
         item["heartbeat"] = None
         item["last_heartbeat_s"] = None
         item["launch_started_s"] = time.time()
@@ -1234,8 +1493,6 @@ class SupervisorRuntime:
         budget.record(now_s)
         item["process"] = None
         item["stop_event"] = None
-        item["heartbeat_queue"] = None
-        item["event_queue"] = None
         item["heartbeat"] = None
         item["last_heartbeat_s"] = None
         item["launch_started_s"] = None
@@ -1285,28 +1542,30 @@ class SupervisorRuntime:
                 process.join(timeout=2.0)
         self._recorder_process = None
         self._recorder_stop_event = None
-        self._recorder_heartbeat_queue = None
-        self._recorder_event_queue = None
 
     def _monitor_loop(self) -> None:
         while not self._shutdown.is_set():
             with self._lock:
                 now_s = time.time()
+                self._drain_observability_events_locked()
                 self._monitor_recorder_locked(now_s=now_s)
                 self._monitor_acquisition_locked(now_s=now_s)
                 self._monitor_live_plot_processes_locked(now_s=now_s)
                 self._monitor_ui_lease_locked()
                 self._write_metrics_locked(now_s=now_s)
-                self._publish_service_status_locked(now_s=now_s)
+                self._publish_supervisor_status_locked(now_s=now_s)
             self._shutdown.wait(1.0)
 
-    def _publish_service_status_locked(self, *, now_s: float) -> None:
-        for heartbeat in self._build_services_locked(now_s=now_s):
-            self._status_publisher.publish_heartbeat(heartbeat)
+    def _publish_supervisor_status_locked(self, *, now_s: float) -> None:
+        services = self._build_services_locked(now_s=now_s)
+        supervisor = next(
+            (heartbeat for heartbeat in services if heartbeat.identity.kind is ServiceKind.SUPERVISOR),
+            None,
+        )
+        if supervisor is not None:
+            self._observability_publisher.publish_heartbeat(supervisor)
 
     def _monitor_recorder_locked(self, *, now_s: float) -> None:
-        self._drain_recorder_heartbeats_locked(now_s=now_s)
-        self._drain_recorder_events_locked()
         process = self._recorder_process
         if process is None:
             return
@@ -1315,8 +1574,6 @@ class SupervisorRuntime:
         exitcode = process.exitcode
         self._recorder_process = None
         self._recorder_stop_event = None
-        self._recorder_heartbeat_queue = None
-        self._recorder_event_queue = None
         if self._recorder_state in {"disabled", "stopped"}:
             return
         self._recorder_state = "failed"
@@ -1338,8 +1595,6 @@ class SupervisorRuntime:
         if self._acq_state not in {"starting", "running", "restarting"}:
             return
         for item in list(self._live_plot_processes):
-            self._drain_live_plot_heartbeats_locked(item, now_s=now_s)
-            self._drain_live_plot_events_locked(item)
             proc = item.get("process")
             scheduled_s = float(item.get("restart_scheduled_s") or 0.0)
             if proc is None:
@@ -1376,9 +1631,6 @@ class SupervisorRuntime:
             )
 
     def _monitor_acquisition_locked(self, *, now_s: float) -> None:
-        self._drain_acq_heartbeats_locked(now_s=now_s)
-        self._drain_acq_events_locked()
-
         if self._acq_state == "restarting":
             if self._acq_next_restart_allowed_s > 0 and now_s >= self._acq_next_restart_allowed_s:
                 self._attempt_acq_restart_locked(
@@ -1426,8 +1678,6 @@ class SupervisorRuntime:
         exitcode = process.exitcode
         self._acq_process = None
         self._acq_stop_event = None
-        self._acq_heartbeat_queue = None
-        self._acq_event_queue = None
         if self._acq_state in {"stopped", "idle"}:
             return
 
@@ -1438,208 +1688,6 @@ class SupervisorRuntime:
             {"exitcode": exitcode, "reason": self._acq_failure_reason},
         )
         self._attempt_acq_restart_locked(reason=self._acq_failure_reason, now_s=now_s)
-
-    def _drain_recorder_heartbeats_locked(self, *, now_s: float) -> None:
-        q = self._recorder_heartbeat_queue
-        if q is None:
-            return
-        while True:
-            try:
-                heartbeat = q.get_nowait()
-            except queue.Empty:
-                break
-            except Exception:
-                break
-            if not isinstance(heartbeat, dict):
-                continue
-            service_heartbeat = _parse_service_heartbeat(heartbeat)
-            if service_heartbeat is not None:
-                recorder_status = dict(service_heartbeat.status or {})
-                recorder_metrics = dict(service_heartbeat.metrics or {})
-                self._recorder_last_heartbeat = {
-                    "timestamp_s": service_heartbeat.timestamp_s,
-                    "uptime_s": service_heartbeat.uptime_s,
-                    "ready": service_heartbeat.ready,
-                    "heartbeat_drop_count": service_heartbeat.heartbeat_drop_count,
-                    "output_path": recorder_status.get("output_path"),
-                    "writer": dict(recorder_metrics.get("writer") or {}),
-                    "identity": service_heartbeat.identity.to_payload(),
-                    "state": service_heartbeat.state.value,
-                    "status": recorder_status,
-                    "metrics": recorder_metrics,
-                    "reason": service_heartbeat.reason,
-                }
-                self._recorder_state = service_heartbeat.state.value
-            else:
-                self._recorder_last_heartbeat = heartbeat
-                self._recorder_state = "running"
-            self._recorder_last_heartbeat_s = now_s
-            output_path = self._recorder_last_heartbeat.get("output_path")
-            if output_path:
-                self._recorder_output_path = str(output_path)
-            hb_drop_raw = self._recorder_last_heartbeat.get("heartbeat_drop_count")
-            try:
-                hb_drop_count = max(0, int(hb_drop_raw))
-            except (TypeError, ValueError):
-                hb_drop_count = 0
-            self._recorder_heartbeat_drop_count = hb_drop_count
-
-    def _drain_recorder_events_locked(self) -> None:
-        for service_event in self._drain_service_events_locked(self._recorder_event_queue):
-            if service_event.event == "service_failed":
-                self._recorder_failure_reason = str(
-                    service_event.payload.get("error") or service_event.event
-                )
-            self._publish_service_event_locked(service_event)
-
-    def _drain_acq_heartbeats_locked(self, *, now_s: float) -> None:
-        q = self._acq_heartbeat_queue
-        if q is None:
-            return
-        while True:
-            try:
-                heartbeat = q.get_nowait()
-            except queue.Empty:
-                break
-            except Exception:
-                break
-            if not isinstance(heartbeat, dict):
-                continue
-            service_heartbeat = _parse_service_heartbeat(heartbeat)
-            if service_heartbeat is not None:
-                acq_status = dict(service_heartbeat.status or {})
-                acq_metrics = dict(service_heartbeat.metrics or {})
-                self._acq_last_heartbeat = {
-                    "timestamp_s": service_heartbeat.timestamp_s,
-                    "uptime_s": service_heartbeat.uptime_s,
-                    "ready": service_heartbeat.ready,
-                    "heartbeat_drop_count": service_heartbeat.heartbeat_drop_count,
-                    "progress_counter": acq_metrics.get("progress_counter"),
-                    "bus_published": acq_metrics.get("bus_published"),
-                    "bus_reliable_published": acq_metrics.get("bus_reliable_published"),
-                    "bus_enqueued": acq_metrics.get("bus_enqueued"),
-                    "bus_dropped": acq_metrics.get("bus_dropped"),
-                    "bus_subscribers": acq_metrics.get("bus_subscribers"),
-                    "bus_subscriber_summary": dict(acq_metrics.get("bus_subscriber_summary") or {}),
-                    "bus_subscribers_detail": list(acq_metrics.get("bus_subscribers_detail") or []),
-                    "publishers": list(acq_metrics.get("publishers") or []),
-                    "plugin_workers": list(acq_metrics.get("plugin_workers") or []),
-                    "plugin_workers_summary": dict(
-                        acq_metrics.get("plugin_workers_summary") or {}
-                    ),
-                    "device_health_summary": dict(acq_status.get("device_health_summary") or {}),
-                    "device_health": dict(acq_status.get("device_health") or {}),
-                    "identity": service_heartbeat.identity.to_payload(),
-                    "state": service_heartbeat.state.value,
-                    "status": acq_status,
-                    "metrics": acq_metrics,
-                    "reason": service_heartbeat.reason,
-                }
-                self._acq_state = service_heartbeat.state.value
-            else:
-                self._acq_last_heartbeat = heartbeat
-            self._acq_last_heartbeat_s = now_s
-            self._acq_watchdog_armed = True
-            self._acq_launch_started_s = None
-            hb_drop_raw = self._acq_last_heartbeat.get("heartbeat_drop_count")
-            try:
-                hb_drop_count = max(0, int(hb_drop_raw))
-            except (TypeError, ValueError):
-                hb_drop_count = 0
-            if hb_drop_count > self._acq_heartbeat_drop_count:
-                delta = hb_drop_count - self._acq_heartbeat_drop_count
-                logger.warning(
-                    "Acquisition heartbeat queue drops increased total=%d delta=%d",
-                    hb_drop_count,
-                    delta,
-                )
-                self._record_event_locked(
-                    "acquisition_heartbeat_drop_count_increased",
-                    {
-                        "total_drop_count": hb_drop_count,
-                        "delta": delta,
-                    },
-                )
-            self._acq_heartbeat_drop_count = hb_drop_count
-            summary_raw = self._acq_last_heartbeat.get("device_health_summary")
-            if isinstance(summary_raw, dict):
-                self._acq_device_health_summary = {
-                    str(k): int(v) for k, v in summary_raw.items() if isinstance(v, (int, float))
-                }
-            device_health_raw = self._acq_last_heartbeat.get("device_health")
-            if isinstance(device_health_raw, dict):
-                parsed_health: dict[str, dict[str, Any]] = {}
-                for device_id, payload in device_health_raw.items():
-                    if not isinstance(payload, dict):
-                        continue
-                    parsed_health[str(device_id)] = dict(payload)
-                self._log_device_health_transitions(parsed_health)
-                self._acq_device_health = parsed_health
-            progress_raw = self._acq_last_heartbeat.get("progress_counter")
-            try:
-                progress_value = int(progress_raw)
-            except (TypeError, ValueError):
-                progress_value = None
-            if progress_value is None:
-                continue
-            if (
-                self._acq_last_progress_value is None
-                or progress_value > self._acq_last_progress_value
-            ):
-                self._acq_last_progress_value = progress_value
-                self._acq_last_progress_s = now_s
-
-    def _drain_acq_events_locked(self) -> None:
-        for service_event in self._drain_service_events_locked(self._acq_event_queue):
-            if service_event.event == "service_failed":
-                self._acq_failure_reason = str(
-                    service_event.payload.get("error") or service_event.event
-                )
-            self._publish_service_event_locked(service_event)
-
-    def _drain_live_plot_heartbeats_locked(self, item: dict[str, Any], *, now_s: float) -> None:
-        queue_obj = item.get("heartbeat_queue")
-        if queue_obj is None:
-            return
-        while True:
-            try:
-                heartbeat = queue_obj.get_nowait()
-            except queue.Empty:
-                break
-            except Exception:
-                break
-            service_heartbeat = _parse_service_heartbeat(heartbeat)
-            if service_heartbeat is None:
-                continue
-            item["heartbeat"] = service_heartbeat
-            item["last_heartbeat_s"] = now_s
-            item["state"] = service_heartbeat.state.value
-            item["failure_reason"] = service_heartbeat.reason
-
-    def _drain_live_plot_events_locked(self, item: dict[str, Any]) -> None:
-        for service_event in self._drain_service_events_locked(item.get("event_queue")):
-            if service_event.event == "service_failed":
-                item["failure_reason"] = str(
-                    service_event.payload.get("error") or service_event.event
-                )
-                item["state"] = ServiceState.FAILED.value
-            self._publish_service_event_locked(service_event)
-
-    def _drain_service_events_locked(self, queue_obj: Any | None) -> list[ServiceEvent]:
-        if queue_obj is None:
-            return []
-        events: list[ServiceEvent] = []
-        while True:
-            try:
-                event = queue_obj.get_nowait()
-            except queue.Empty:
-                break
-            except Exception:
-                break
-            service_event = _parse_service_event(event)
-            if service_event is not None:
-                events.append(service_event)
-        return events
 
     def _attempt_acq_restart_locked(self, *, reason: str, now_s: float) -> None:
         if now_s < self._acq_next_restart_allowed_s:
@@ -1678,8 +1726,6 @@ class SupervisorRuntime:
                     self._acq_process.join(timeout=1.0)
             self._acq_process = None
             self._acq_stop_event = None
-            self._acq_heartbeat_queue = None
-            self._acq_event_queue = None
             self._acq_last_heartbeat = None
             self._acq_last_heartbeat_s = None
             self._acq_last_progress_s = None
@@ -1738,8 +1784,6 @@ class SupervisorRuntime:
                     self._acq_process.join(timeout=1.0)
             self._acq_process = None
             self._acq_stop_event = None
-            self._acq_heartbeat_queue = None
-            self._acq_event_queue = None
 
             self._acq_last_heartbeat = None
             self._acq_last_heartbeat_s = None
@@ -2068,8 +2112,6 @@ class SupervisorRuntime:
 
         self._acq_process = None
         self._acq_stop_event = None
-        self._acq_heartbeat_queue = None
-        self._acq_event_queue = None
         self._stop_recorder_locked()
         self._acq_state = "stopped"
         self._acq_failure_reason = reason
@@ -2194,7 +2236,13 @@ class SupervisorRuntime:
             )
 
     def _publish_service_event_locked(self, service_event: ServiceEvent) -> None:
-        self._status_publisher.publish_event(service_event)
+        self._observability_publisher.publish_event(service_event)
+        self._write_service_event_locked(service_event)
+
+    def _record_observed_service_event_locked(self, service_event: ServiceEvent) -> None:
+        self._write_service_event_locked(service_event)
+
+    def _write_service_event_locked(self, service_event: ServiceEvent) -> None:
         if self._event_writer is None:
             return
         event_payload = dict(service_event.payload)
@@ -2230,48 +2278,55 @@ class SupervisorRuntime:
         self._publish_service_event_locked(service_event)
 
 
-class _SupervisorTcpHandler(socketserver.StreamRequestHandler):
-    def handle(self) -> None:
-        runtime: SupervisorRuntime = self.server.runtime  # type: ignore[attr-defined]
-        line = self.rfile.readline()
-        if not line:
-            return
-        command = ""
-        try:
-            message = json.loads(line.decode("utf-8"))
-            command = str(message.get("command", ""))
-            payload = message.get("payload", {})
-            if not isinstance(payload, dict):
-                payload = {}
-        except Exception:
-            response = {"ok": False, "error": "invalid_request"}
-        else:
-            response = runtime.handle_command(command, payload)
-
-        shutdown_server = bool(command == "shutdown_supervisor" and response.get("ok"))
-        self.wfile.write((json.dumps(response) + "\n").encode("utf-8"))
-        self.wfile.flush()
-
-        if shutdown_server:
-            threading.Thread(
-                target=self.server.shutdown,
-                name="supervisor-server-shutdown",
-                daemon=True,
-            ).start()
-
-
-class _ThreadingTcpServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-
-def run_supervisor_server(host: str = CONTROL_HOST, port: int = CONTROL_PORT) -> None:
-    runtime = SupervisorRuntime()
+def run_supervisor_server(endpoint: str = CONTROL_ENDPOINT) -> None:
+    runtime = SupervisorRuntime(control_endpoint=endpoint)
     runtime.start()
-    with _ThreadingTcpServer((host, port), _SupervisorTcpHandler) as server:
-        server.runtime = runtime  # type: ignore[attr-defined]
-        logger.info("Supervisor listening on %s:%s", host, port)
+    try:
+        import zmq  # type: ignore
+    except Exception as exc:  # pragma: no cover
+        runtime.shutdown()
+        raise RuntimeError("pyzmq is required for supervisor control server") from exc
+    context = zmq.Context()
+    socket = context.socket(zmq.REP)
+    try:
+        if hasattr(zmq, "LINGER"):
+            socket.setsockopt(zmq.LINGER, 0)
+        if hasattr(zmq, "RCVTIMEO"):
+            socket.setsockopt(zmq.RCVTIMEO, 250)
+        socket.bind(endpoint)
+        logger.info("Supervisor listening on %s", endpoint)
+        while not runtime._shutdown.is_set():  # type: ignore[attr-defined]
+            try:
+                raw = socket.recv()
+            except Exception as exc:
+                again_exc = getattr(zmq, "Again", None)
+                if again_exc is not None and isinstance(exc, again_exc):
+                    continue
+                if runtime._shutdown.is_set():  # type: ignore[attr-defined]
+                    break
+                logger.warning("Supervisor control receive failed: %s", exc)
+                continue
+            command = ""
+            try:
+                message = json.loads(raw.decode("utf-8"))
+                command = str(message.get("command", ""))
+                payload = message.get("payload", {})
+                if not isinstance(payload, dict):
+                    payload = {}
+            except Exception:
+                response = {"ok": False, "error": "invalid_request"}
+            else:
+                response = runtime.handle_command(command, payload)
+            socket.send(json.dumps(response, separators=(",", ":")).encode("utf-8"))
+            if command == COMMAND_SHUTDOWN_SUPERVISOR and response.get("ok"):
+                break
+    finally:
         try:
-            server.serve_forever(poll_interval=0.5)
-        finally:
-            runtime.shutdown()
+            socket.close()
+        except Exception:
+            pass
+        try:
+            context.term()
+        except Exception:
+            pass
+        runtime.shutdown()
