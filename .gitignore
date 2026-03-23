@@ -26,6 +26,8 @@ dist/
 
 # Local runtime outputs and analysis artifacts
 data/
+supervisor_stdout.log
+supervisor_stderr.log
 
 # Local config variants
 configs/local-test-config-*.yaml
