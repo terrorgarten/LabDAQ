@@ -19,6 +19,10 @@ COMMAND_STOP_RUN = "stop_run"
 COMMAND_UI_LEASE = "ui_lease"
 COMMAND_RESTART_UI = "restart_ui"
 COMMAND_SHUTDOWN_SUPERVISOR = "shutdown_supervisor"
+COMMAND_START_PSU = "start_psu"
+COMMAND_STOP_PSU = "stop_psu"
+COMMAND_PSU_CONTROL = "psu_control"
+COMMAND_TEST_PSU_CONNECTION = "test_psu_connection"
 
 
 class SupervisorClientError(RuntimeError):

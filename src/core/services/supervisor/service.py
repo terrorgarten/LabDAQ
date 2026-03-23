@@ -8,6 +8,7 @@ import os
 import socket
 import threading
 import time
+import traceback
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,14 +51,25 @@ from src.core.services.acquisition.service import (
 )
 from src.core.services.recorder.service import run_recorder_service
 from src.core.services.live_plot.service import run_live_plot_service
+from src.core.services.psu.service import run_psu_service
+from src.core.services.psu.devices import create_psu_device
+from src.core.services.psu.contracts import (
+    PSU_SIMULATED_SIGNAL_ID,
+    PsuControlCommand,
+    PsuSessionRequest,
+)
 from src.core.services.common.protocol import (
     build_labdaq_command,
     COMMAND_PING,
+    COMMAND_PSU_CONTROL,
     COMMAND_RESTART_UI,
     COMMAND_SHUTDOWN_SUPERVISOR,
+    COMMAND_START_PSU,
     COMMAND_START_RUN,
     COMMAND_STATUS,
+    COMMAND_STOP_PSU,
     COMMAND_STOP_RUN,
+    COMMAND_TEST_PSU_CONNECTION,
     COMMAND_UI_LEASE,
     CONTROL_ENDPOINT,
 )
@@ -68,6 +80,24 @@ from src.core.services.supervisor.watchdog_policy import (
 from src.drivers.session.factory import device_uses_visa
 
 logger = logging.getLogger(__name__)
+
+
+def _run_psu_service_entry(
+    *,
+    crash_report_path: str | None = None,
+    **kwargs: Any,
+) -> None:
+    try:
+        run_psu_service(**kwargs)
+    except Exception:
+        if crash_report_path:
+            try:
+                report_path = Path(crash_report_path)
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(traceback.format_exc(), encoding="utf-8")
+            except Exception:
+                logger.debug("Failed writing PSU crash report to %s", crash_report_path, exc_info=True)
+        raise
 
 
 def _read_positive_float_env(name: str, default: float) -> float:
@@ -403,6 +433,17 @@ class SupervisorRuntime:
         self._live_plot_specs: list[dict[str, Any]] = []
         self._live_plot_processes: list[dict[str, Any]] = []
 
+        self._psu_process: mp.Process | None = None
+        self._psu_stop_event: mp.Event | None = None
+        self._psu_command_queue: Any | None = None
+        self._psu_state = "disabled"
+        self._psu_failure_reason: str | None = None
+        self._psu_last_heartbeat: dict[str, Any] | None = None
+        self._psu_last_heartbeat_s: float | None = None
+        self._psu_heartbeat_drop_count = 0
+        self._psu_session_request: dict[str, Any] | None = None
+        self._psu_crash_report_path: str | None = None
+
         self._ui_pid: int | None = None
         self._ui_command: list[str] = build_labdaq_command("gui")
         self._ui_lease_enabled = False
@@ -486,6 +527,14 @@ class SupervisorRuntime:
                 return self._handle_ui_lease(payload)
             if command == COMMAND_RESTART_UI:
                 return self._handle_restart_ui(payload)
+            if command == COMMAND_START_PSU:
+                return self._handle_start_psu(payload)
+            if command == COMMAND_STOP_PSU:
+                return self._handle_stop_psu(payload)
+            if command == COMMAND_PSU_CONTROL:
+                return self._handle_psu_control(payload)
+            if command == COMMAND_TEST_PSU_CONNECTION:
+                return self._handle_test_psu_connection(payload)
             if command == COMMAND_SHUTDOWN_SUPERVISOR:
                 self.shutdown()
                 return {"ok": True, "result": "supervisor_stopping"}
@@ -584,6 +633,13 @@ class SupervisorRuntime:
                 "recorder_output_path": self._recorder_output_path,
                 "recorder_writer": dict((self._recorder_last_heartbeat or {}).get("writer") or {}),
                 "live_plot_services": live_plot_services,
+                "psu_state": self._psu_state,
+                "psu_failure_reason": self._psu_failure_reason,
+                "psu_last_heartbeat_age_s": (
+                    (now_s - self._psu_last_heartbeat_s)
+                    if self._psu_last_heartbeat_s is not None
+                    else None
+                ),
                 "service_observability_endpoint": observability_payload["endpoint"],
                 "metrics_csv_path": observability_payload["metrics_csv_path"],
                 "events_jsonl_path": observability_payload["events_jsonl_path"],
@@ -845,6 +901,39 @@ class SupervisorRuntime:
                     reason=reason if reason is not None else ("live_plot_process_not_running" if not alive else None),
                 )
             )
+        psu_status = dict((self._psu_last_heartbeat or {}).get("status") or {})
+        psu_metrics = dict((self._psu_last_heartbeat or {}).get("metrics") or {})
+        psu_timestamp_s = float((self._psu_last_heartbeat or {}).get("timestamp_s") or now_s)
+        psu_uptime_s = float((self._psu_last_heartbeat or {}).get("uptime_s") or 0.0)
+        services.append(
+            ServiceHeartbeat(
+                identity=ServiceIdentity(
+                    kind=ServiceKind.PSU,
+                    instance_id="psu-main",
+                    display_name="PSU",
+                ),
+                state=_to_service_state(self._psu_state, default=ServiceState.DISABLED),
+                timestamp_s=psu_timestamp_s,
+                uptime_s=psu_uptime_s,
+                run_id=run_id,
+                session_id=session_id,
+                restart_attempt=restart_attempt,
+                pid=self._psu_process.pid if self._psu_process else None,
+                ready=bool((self._psu_last_heartbeat or {}).get("ready")),
+                heartbeat_drop_count=int(self._psu_heartbeat_drop_count),
+                status={
+                    "failure_reason": self._psu_failure_reason,
+                    "heartbeat_age_s": (
+                        (now_s - self._psu_last_heartbeat_s)
+                        if self._psu_last_heartbeat_s is not None
+                        else None
+                    ),
+                    **psu_status,
+                },
+                metrics=psu_metrics,
+                reason=self._psu_failure_reason or (self._psu_last_heartbeat or {}).get("reason"),
+            )
+        )
         return services
 
     def _handle_start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1053,6 +1142,107 @@ class SupervisorRuntime:
             self._stop_acquisition_locked(reason=reason)
         return {"ok": True, "status": self.status_snapshot()}
 
+    def _handle_start_psu(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._psu_process is not None and self._psu_process.is_alive():
+                return {"ok": False, "error": "psu_already_active", "status": self.status_snapshot()}
+            try:
+                session_request = PsuSessionRequest.from_payload(dict(payload or {}))
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "error": f"invalid_psu_request:{exc}", "status": self.status_snapshot()}
+            input_signal_id = session_request.input_signal_id
+            if input_signal_id != PSU_SIMULATED_SIGNAL_ID:
+                if self._acq_process is None or not self._acq_process.is_alive() or self._config_path is None:
+                    return {"ok": False, "error": "psu_requires_active_acquisition", "status": self.status_snapshot()}
+                try:
+                    cfg = load_system_config(Path(self._config_path))
+                except Exception as exc:
+                    return {"ok": False, "error": f"psu_config_load_failed:{exc}", "status": self.status_snapshot()}
+                signal_ids = {str(sig.id) for sig in getattr(cfg, "signals", [])}
+                if input_signal_id not in signal_ids:
+                    return {"ok": False, "error": f"unknown_psu_signal:{input_signal_id}", "status": self.status_snapshot()}
+            self._psu_failure_reason = None
+            self._psu_state = "starting"
+            self._psu_last_heartbeat = None
+            self._psu_last_heartbeat_s = None
+            self._psu_heartbeat_drop_count = 0
+            self._psu_session_request = session_request.to_payload()
+            try:
+                process = self._start_psu_process_locked()
+                self._wait_for_psu_ready_locked(timeout_s=5.0)
+            except Exception as exc:
+                self._stop_psu_locked(reason=f"start_failed:{exc}")
+                self._psu_state = "failed"
+                self._psu_failure_reason = f"start_failed:{exc}"
+                logger.exception("Failed to start PSU service: %s", exc)
+                return {"ok": False, "error": f"psu_start_failed:{exc}", "status": self.status_snapshot()}
+            self._record_event_locked(
+                "psu_started",
+                {
+                    "pid": process.pid,
+                    "input_signal_id": input_signal_id,
+                    "device_type": session_request.device_type,
+                },
+            )
+            return {"ok": True, "status": self.status_snapshot()}
+
+    def _handle_stop_psu(self, payload: dict[str, Any]) -> dict[str, Any]:
+        reason = str(payload.get("reason", "operator_stop"))
+        with self._lock:
+            self._stop_psu_locked(reason=reason)
+        return {"ok": True, "status": self.status_snapshot()}
+
+    def _handle_psu_control(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self._psu_process is None or not self._psu_process.is_alive() or self._psu_command_queue is None:
+                return {"ok": False, "error": "psu_not_running", "status": self.status_snapshot()}
+            try:
+                command = PsuControlCommand.from_payload(dict(payload or {}))
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "error": f"invalid_psu_command:{exc}", "status": self.status_snapshot()}
+            self._psu_command_queue.put(command.to_payload())
+            return {"ok": True, "status": self.status_snapshot()}
+
+    def _handle_test_psu_connection(self, payload: dict[str, Any]) -> dict[str, Any]:
+        device_type = str(payload.get("device_type") or "").strip().lower()
+        if not device_type:
+            return {"ok": False, "error": "missing_device_type", "status": self.status_snapshot()}
+        max_output_current_a = float(payload.get("max_output_current_a", 5.0) or 5.0)
+        device_options_raw = payload.get("device_options")
+        device_options = dict(device_options_raw) if isinstance(device_options_raw, dict) else {}
+        try:
+            device = create_psu_device(
+                device_type,
+                max_output_current_a=max_output_current_a,
+                options=device_options,
+            )
+            try:
+                device.connect()
+                readback = device.readback()
+            finally:
+                device.close()
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"psu_connection_failed:{exc}",
+                "status": self.status_snapshot(),
+            }
+        return {
+            "ok": True,
+            "result": "connected",
+            "device_status": {
+                "device_type": device_type,
+                "output_enabled": readback.output_enabled,
+                "current_setpoint_a": readback.current_setpoint_a,
+                "current_readback_a": readback.current_readback_a,
+                "voltage_readback_v": readback.voltage_readback_v,
+                "power_readback_w": readback.power_readback_w,
+                "mode": readback.mode,
+                "status": readback.status,
+            },
+            "status": self.status_snapshot(),
+        }
+
     def _handle_ui_lease(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             self._ui_lease_enabled = True
@@ -1141,6 +1331,82 @@ class SupervisorRuntime:
         self._wait_for_recorder_ready_locked(timeout_s=5.0)
         return process
 
+    def _start_psu_process_locked(self) -> mp.Process:
+        if self._psu_session_request is None:
+            raise RuntimeError("Cannot start PSU without session request")
+        if self._run_context is None:
+            self._run_context = RunContext.create(prefix="psu-svc")
+        crash_report_path = (
+            Path("data")
+            / "metrics"
+            / f"{self._run_context.run_id}_psu_crash.txt"
+        )
+        self._psu_crash_report_path = str(crash_report_path)
+        try:
+            crash_report_path.unlink(missing_ok=True)
+        except Exception:
+            logger.debug("Failed removing stale PSU crash report %s", crash_report_path, exc_info=True)
+        self._psu_stop_event = mp.Event()
+        self._psu_command_queue = mp.Queue()
+        process = mp.Process(
+            name="labdaq-psu-service",
+            target=_run_psu_service_entry,
+            kwargs={
+                "crash_report_path": self._psu_crash_report_path,
+                "config_path": self._config_path,
+                "stop_event": self._psu_stop_event,
+                "command_queue": self._psu_command_queue,
+                "session_request": self._psu_session_request,
+                "run_context_fields": self._run_context.as_log_fields(),
+                "watchdog_endpoint": self._watchdog_endpoint,
+                "observability_endpoint": self._observability_ingest_endpoint,
+                "heartbeat_interval_s": 1.0,
+            },
+            daemon=False,
+        )
+        process.start()
+        self._psu_process = process
+        self._psu_state = "starting"
+        return process
+
+    def _psu_crash_summary_locked(self) -> str | None:
+        if not self._psu_crash_report_path:
+            return None
+        try:
+            report_text = Path(self._psu_crash_report_path).read_text(encoding="utf-8").strip()
+        except Exception:
+            return None
+        if not report_text:
+            return None
+        lines = [line.strip() for line in report_text.splitlines() if line.strip()]
+        if not lines:
+            return None
+        summary = lines[-1]
+        return summary[:400]
+
+    def _wait_for_psu_ready_locked(self, *, timeout_s: float) -> None:
+        deadline = time.time() + max(0.5, float(timeout_s))
+        while time.time() < deadline:
+            self._drain_observability_events_locked()
+            if self._psu_state == ServiceState.RUNNING.value and bool(
+                (self._psu_last_heartbeat or {}).get("ready")
+            ):
+                return
+            if self._psu_state == ServiceState.FAILED.value:
+                raise RuntimeError(self._psu_failure_reason or "psu_failed")
+            if self._psu_process is not None and not self._psu_process.is_alive():
+                exitcode = self._psu_process.exitcode
+                crash_summary = self._psu_crash_summary_locked()
+                if crash_summary:
+                    raise RuntimeError(f"psu_process_exit:{exitcode}:{crash_summary}")
+                raise RuntimeError(f"psu_process_exit:{exitcode}")
+            self._lock.release()
+            try:
+                time.sleep(0.05)
+            finally:
+                self._lock.acquire()
+        raise RuntimeError("psu_ready_timeout")
+
     def _wait_for_recorder_ready_locked(self, *, timeout_s: float) -> None:
         deadline = time.time() + max(0.5, float(timeout_s))
         while time.time() < deadline:
@@ -1170,6 +1436,8 @@ class SupervisorRuntime:
                 self._apply_recorder_heartbeat_locked(service_heartbeat, now_s=now_s)
             elif service_heartbeat.identity.kind is ServiceKind.LIVE_PLOT:
                 self._apply_live_plot_heartbeat_locked(service_heartbeat, now_s=now_s)
+            elif service_heartbeat.identity.kind is ServiceKind.PSU:
+                self._apply_psu_heartbeat_locked(service_heartbeat, now_s=now_s)
 
     def _apply_recorder_heartbeat_locked(
         self,
@@ -1344,6 +1612,46 @@ class SupervisorRuntime:
             item["failure_reason"] = service_heartbeat.reason
             return
 
+    def _apply_psu_heartbeat_locked(
+        self,
+        service_heartbeat: ServiceHeartbeat,
+        *,
+        now_s: float,
+    ) -> None:
+        process = self._psu_process
+        if process is None and self._psu_state in {"disabled", "stopped", "failed"}:
+            return
+        if (
+            process is not None
+            and service_heartbeat.pid is not None
+            and process.pid != service_heartbeat.pid
+        ):
+            logger.debug(
+                "Ignoring stale PSU heartbeat pid=%s current_pid=%s",
+                service_heartbeat.pid,
+                process.pid,
+            )
+            return
+        psu_status = dict(service_heartbeat.status or {})
+        psu_metrics = dict(service_heartbeat.metrics or {})
+        self._psu_last_heartbeat = {
+            "timestamp_s": service_heartbeat.timestamp_s,
+            "uptime_s": service_heartbeat.uptime_s,
+            "ready": service_heartbeat.ready,
+            "heartbeat_drop_count": service_heartbeat.heartbeat_drop_count,
+            "identity": service_heartbeat.identity.to_payload(),
+            "state": service_heartbeat.state.value,
+            "status": psu_status,
+            "metrics": psu_metrics,
+            "reason": service_heartbeat.reason,
+        }
+        self._psu_state = service_heartbeat.state.value
+        self._psu_last_heartbeat_s = now_s
+        try:
+            self._psu_heartbeat_drop_count = max(0, int(service_heartbeat.heartbeat_drop_count))
+        except (TypeError, ValueError):
+            self._psu_heartbeat_drop_count = 0
+
     def _drain_observability_events_locked(self) -> None:
         subscriber = self._observability_subscriber
         while True:
@@ -1377,6 +1685,12 @@ class SupervisorRuntime:
                         )
                         item["state"] = ServiceState.FAILED.value
                     break
+            elif service_event.identity.kind is ServiceKind.PSU:
+                if service_event.event == "service_failed":
+                    self._psu_failure_reason = str(
+                        service_event.payload.get("error") or service_event.event
+                    )
+                    self._psu_state = ServiceState.FAILED.value
             self._record_observed_service_event_locked(service_event)
 
     def _start_live_plot_processes_locked(self) -> None:
@@ -1551,6 +1865,7 @@ class SupervisorRuntime:
                 self._monitor_recorder_locked(now_s=now_s)
                 self._monitor_acquisition_locked(now_s=now_s)
                 self._monitor_live_plot_processes_locked(now_s=now_s)
+                self._monitor_psu_locked(now_s=now_s)
                 self._monitor_ui_lease_locked()
                 self._write_metrics_locked(now_s=now_s)
                 self._publish_supervisor_status_locked(now_s=now_s)
@@ -1629,6 +1944,31 @@ class SupervisorRuntime:
                 reason=f"live_plot_process_exit:{proc.exitcode}",
                 now_s=now_s,
             )
+
+    def _monitor_psu_locked(self, *, now_s: float) -> None:
+        _ = now_s
+        process = self._psu_process
+        if process is None:
+            return
+        if process.is_alive():
+            return
+        exitcode = process.exitcode
+        self._psu_process = None
+        self._psu_stop_event = None
+        self._psu_command_queue = None
+        if self._psu_state in {"disabled", "stopped"}:
+            return
+        self._psu_state = "failed"
+        crash_summary = self._psu_crash_summary_locked()
+        self._psu_failure_reason = (
+            f"psu_process_exit:{exitcode}:{crash_summary}"
+            if crash_summary
+            else f"psu_process_exit:{exitcode}"
+        )
+        self._record_event_locked(
+            "psu_process_exit",
+            {"exitcode": exitcode, "reason": self._psu_failure_reason},
+        )
 
     def _monitor_acquisition_locked(self, *, now_s: float) -> None:
         if self._acq_state == "restarting":
@@ -2112,6 +2452,7 @@ class SupervisorRuntime:
 
         self._acq_process = None
         self._acq_stop_event = None
+        self._stop_psu_locked(reason=f"run_stopped:{reason}")
         self._stop_recorder_locked()
         self._acq_state = "stopped"
         self._acq_failure_reason = reason
@@ -2135,6 +2476,13 @@ class SupervisorRuntime:
         self._recorder_output_path = None
         self._live_plot_specs = []
         self._live_plot_processes = []
+        self._psu_state = "disabled"
+        self._psu_failure_reason = None
+        self._psu_last_heartbeat = None
+        self._psu_last_heartbeat_s = None
+        self._psu_heartbeat_drop_count = 0
+        self._psu_session_request = None
+        self._psu_crash_report_path = None
         self._run_started_at = None
         self._run_context = None
         self._config_path = None
@@ -2146,6 +2494,27 @@ class SupervisorRuntime:
         self._close_metrics_writer_locked()
         self._close_notifications_locked()
         logger.info("Acquisition stopped reason=%s", reason)
+
+    def _stop_psu_locked(self, *, reason: str) -> None:
+        process = self._psu_process
+        stop_event = self._psu_stop_event
+        if stop_event is not None:
+            stop_event.set()
+        if process is not None and process.is_alive():
+            process.join(timeout=5.0)
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2.0)
+        self._psu_process = None
+        self._psu_stop_event = None
+        self._psu_command_queue = None
+        self._psu_state = "stopped" if self._psu_session_request is not None else "disabled"
+        self._psu_failure_reason = None if reason == "operator_stop" else reason
+        self._psu_last_heartbeat = None
+        self._psu_last_heartbeat_s = None
+        self._psu_heartbeat_drop_count = 0
+        self._psu_session_request = None
+        self._psu_crash_report_path = None
 
     def _log_device_health_transitions(self, device_health: dict[str, dict[str, Any]]) -> None:
         for device_id, payload in device_health.items():

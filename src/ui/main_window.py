@@ -41,6 +41,7 @@ from src.ui.main_window_helpers import (
     map_start_error,
     map_start_error_response,
 )
+from src.ui.psu_window import PsuControlWindow
 from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_fallback_status_poll_s = 0.0
         self._service_stream_degraded = False
         self._ui_log_handler: Optional[LogHandler] = None
+        self._psu_window: Optional[PsuControlWindow] = None
         self._lease_timer = QtCore.QTimer(self)
         self._lease_timer.setInterval(1000)
         self._lease_timer.timeout.connect(self._send_ui_lease)
@@ -176,11 +178,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.service_acquisition_value = self._create_status_badge("WAITING")
         self.service_recorder_value = self._create_status_badge("WAITING")
         self.service_live_plots_value = self._create_status_badge("WAITING")
+        self.service_psu_value = self._create_status_badge("WAITING")
         service_rows = [
             ("Supervisor", self.service_supervisor_value),
             ("Acquisition", self.service_acquisition_value),
             ("Recorder", self.service_recorder_value),
             ("Live Plots", self.service_live_plots_value),
+            ("PSU", self.service_psu_value),
         ]
         for row, (label_text, value_label) in enumerate(service_rows):
             name_label = QtWidgets.QLabel(label_text)
@@ -624,6 +628,7 @@ class MainWindow(QtWidgets.QMainWindow):
             [hb for hb in self._service_registry.values() if hb.identity.kind.value == "live_plot"],
             key=lambda hb: hb.identity.group_id or hb.identity.instance_id,
         )
+        psu = next((hb for hb in self._service_registry.values() if hb.identity.kind.value == "psu"), None)
 
         acq_state = acquisition.state.value if acquisition is not None else "idle"
         acq_running = acq_state in ACTIVE_ACQ_STATES and bool(acquisition.ready if acquisition else False)
@@ -645,14 +650,16 @@ class MainWindow(QtWidgets.QMainWindow):
             acq_state,
             recorder.state.value if recorder else "missing",
             tuple((hb.identity.group_id or "default", hb.state.value) for hb in live_plots),
+            psu.state.value if psu else "disabled",
         )
         if status_signature != self._last_service_signature:
             logger.info(
-                "Service status: supervisor=%s acquisition=%s recorder=%s live_plots=%s",
+                "Service status: supervisor=%s acquisition=%s recorder=%s live_plots=%s psu=%s",
                 status_signature[0],
                 status_signature[1],
                 status_signature[2],
                 ",".join(f"{gid}:{state}" for gid, state in status_signature[3]) or "-",
+                status_signature[4],
             )
             self._last_service_signature = status_signature
         self._update_service_status_panel()
@@ -728,6 +735,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.service_acquisition_value,
                 self.service_recorder_value,
                 self.service_live_plots_value,
+                self.service_psu_value,
             ):
                 self._set_status_badge(badge, "WAITING", "idle")
             self.service_status_hint.setText("Supervisor-owned services will appear here when heartbeats arrive.")
@@ -748,11 +756,13 @@ class MainWindow(QtWidgets.QMainWindow):
             [hb for hb in self._service_registry.values() if hb.identity.kind.value == "live_plot"],
             key=lambda hb: hb.identity.group_id or hb.identity.instance_id,
         )
+        psu = next((hb for hb in self._service_registry.values() if hb.identity.kind.value == "psu"), None)
         running_plots = sum(1 for hb in live_plots if hb.state.value == "running")
         supervisor_state = supervisor.state.value.upper() if supervisor else "MISSING"
         acquisition_state = acquisition.state.value.upper() if acquisition else "IDLE"
         recorder_state = recorder.state.value.upper() if recorder else "DISABLED"
         live_plot_text = f"{running_plots}/{len(live_plots)} RUNNING" if live_plots else "NONE"
+        psu_state = psu.state.value.upper() if psu else "DISABLED"
 
         supervisor_tone = "active" if supervisor and supervisor.ready else "error"
         if supervisor and supervisor.state.value in {"starting", "stopping"}:
@@ -781,11 +791,20 @@ class MainWindow(QtWidgets.QMainWindow):
             live_plot_tone = "progress"
         else:
             live_plot_tone = "warn"
+        psu_tone = "idle"
+        if psu is not None:
+            if psu.state.value == "running" and psu.ready:
+                psu_tone = "active"
+            elif psu.state.value in {"starting", "stopping"}:
+                psu_tone = "progress"
+            elif psu.state.value in {"failed", "degraded"}:
+                psu_tone = "error"
 
         self._set_status_badge(self.service_supervisor_value, supervisor_state, supervisor_tone)
         self._set_status_badge(self.service_acquisition_value, acquisition_state, acquisition_tone)
         self._set_status_badge(self.service_recorder_value, recorder_state, recorder_tone)
         self._set_status_badge(self.service_live_plots_value, live_plot_text, live_plot_tone)
+        self._set_status_badge(self.service_psu_value, psu_state, psu_tone)
 
         hint_parts: list[str] = []
         if live_plots:
@@ -1342,9 +1361,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._active_run_context = None
 
     def spawn_tool(self, tool_name):
-        QtWidgets.QMessageBox.information(
-            self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)"
-        )
+        if tool_name == "PSU Ramping":
+            if self._psu_window is None:
+                self._psu_window = PsuControlWindow(self)
+                self._psu_window.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
+                self._psu_window.destroyed.connect(self._on_psu_window_destroyed)
+            self._psu_window.show()
+            self._psu_window.raise_()
+            self._psu_window.activateWindow()
+            return
+        QtWidgets.QMessageBox.information(self, "Tool", f"Spawning {tool_name}...\n(Not implemented yet)")
+
+    def _on_psu_window_destroyed(self) -> None:
+        self._psu_window = None
 
     def open_data_folder(self):
         """Open the data folder in file explorer."""
