@@ -107,6 +107,15 @@ class LinearPsuController:
                 control_state=PsuControlState.HOLD,
                 reason="waiting_for_feedback",
             )
+        if not self.output_enabled:
+            if measured_current_a is not None:
+                self.current_reference_a = self._clamp(measured_current_a)
+            return ControlDecision(
+                command_current_a=0.0,
+                output_enabled=False,
+                control_state=self.control_state,
+                reason=self._last_reason,
+            )
         if self.control_state is PsuControlState.HOLD:
             if measured_current_a is not None:
                 self.current_reference_a = self._clamp(measured_current_a)

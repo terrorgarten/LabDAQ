@@ -149,6 +149,35 @@ def test_start_psu_with_simulated_signal_starts_service(runtime: SupervisorRunti
     assert service_state(response["status"], "psu") == "running"
 
 
+def test_start_psu_with_grouped_devices_starts_single_logical_service(runtime: SupervisorRuntime) -> None:
+    response = runtime.handle_command(
+        "start_psu",
+        {
+            "input_signal_id": "__simulated_device_current__",
+            "target_current_a": 1.0,
+            "ramp_rate_a_per_s": 0.25,
+            "tick_rate_hz": 10.0,
+            "devices": [
+                {
+                    "device_id": "psu-a",
+                    "device_type": "simulated_sm15",
+                    "max_output_current_a": 3.0,
+                    "device_options": {},
+                },
+                {
+                    "device_id": "psu-b",
+                    "device_type": "simulated_sm15",
+                    "max_output_current_a": 3.0,
+                    "device_options": {},
+                },
+            ],
+        },
+    )
+
+    assert response["ok"] is True
+    assert service_state(response["status"], "psu") == "running"
+
+
 def test_start_psu_with_real_signal_requires_active_acquisition(runtime: SupervisorRuntime) -> None:
     response = runtime.handle_command(
         "start_psu",
@@ -222,3 +251,115 @@ def test_test_psu_connection_returns_device_status(runtime: SupervisorRuntime) -
     assert response["ok"] is True
     assert response["device_status"]["device_type"] == "simulated_sm15"
     assert response["device_status"]["mode"] == "OFF"
+
+
+def test_test_psu_connection_accepts_grouped_devices(runtime: SupervisorRuntime) -> None:
+    response = runtime.handle_command(
+        "test_psu_connection",
+        {
+            "devices": [
+                {
+                    "device_id": "psu-a",
+                    "device_type": "simulated_sm15",
+                    "max_output_current_a": 2.0,
+                    "device_options": {},
+                },
+                {
+                    "device_id": "psu-b",
+                    "device_type": "simulated_sm15",
+                    "max_output_current_a": 2.0,
+                    "device_options": {},
+                },
+            ]
+        },
+    )
+
+    assert response["ok"] is True
+    assert response["device_status"]["device_count"] == 2
+    assert response["device_status"]["device_type"] == "simulated_sm15_group"
+
+
+def test_start_psu_returns_probe_details_when_connection_preflight_fails(
+    runtime: SupervisorRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.core.services.supervisor.service.probe_psu_devices",
+        lambda devices: {
+            "ok": False,
+            "message": "sm15-1: Timed out while connecting to 192.168.0.99.",
+            "device_count": len(devices),
+            "devices": [
+                {
+                    "device_id": "sm15-1",
+                    "host": "192.168.0.99",
+                    "ok": False,
+                    "mode": "ERROR",
+                    "output_enabled": False,
+                    "current_readback_a": 0.0,
+                    "message": "Timed out while connecting to 192.168.0.99.",
+                }
+            ],
+        },
+    )
+
+    response = runtime.handle_command(
+        "start_psu",
+        {
+            "device_type": "sm15",
+            "input_signal_id": "__simulated_device_current__",
+            "target_current_a": 1.0,
+            "ramp_rate_a_per_s": 0.25,
+            "max_output_current_a": 5.0,
+            "tick_rate_hz": 10.0,
+            "device_options": {
+                "host": "192.168.0.99",
+                "voltage_compliance_v": 15.0,
+            },
+        },
+    )
+
+    assert response["ok"] is False
+    assert response["error"].startswith("psu_connection_failed:")
+    assert response["device_status"]["devices"][0]["host"] == "192.168.0.99"
+
+
+def test_test_psu_connection_returns_probe_details_on_failure(
+    runtime: SupervisorRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.core.services.supervisor.service.probe_psu_devices",
+        lambda devices: {
+            "ok": False,
+            "message": "sm15-1: Timed out while connecting to 192.168.0.99.",
+            "device_count": len(devices),
+            "devices": [
+                {
+                    "device_id": "sm15-1",
+                    "host": "192.168.0.99",
+                    "ok": False,
+                    "mode": "ERROR",
+                    "output_enabled": False,
+                    "current_readback_a": 0.0,
+                    "message": "Timed out while connecting to 192.168.0.99.",
+                }
+            ],
+        },
+    )
+
+    response = runtime.handle_command(
+        "test_psu_connection",
+        {
+            "device_type": "sm15",
+            "max_output_current_a": 5.0,
+            "device_options": {
+                "host": "192.168.0.99",
+                "voltage_compliance_v": 15.0,
+            },
+        },
+    )
+
+    assert response["ok"] is False
+    assert response["error"].startswith("psu_connection_failed:")
+    assert response["device_status"]["devices"][0]["message"].startswith("Timed out")

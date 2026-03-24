@@ -5,6 +5,7 @@ from .contracts import (
     PsuCommandAction,
     PsuControlCommand,
     PsuControlState,
+    PsuSessionDevice,
     PsuSessionRequest,
 )
 from .service import run_psu_service
@@ -14,6 +15,7 @@ __all__ = [
     "PsuCommandAction",
     "PsuControlCommand",
     "PsuControlState",
+    "PsuSessionDevice",
     "PsuSessionRequest",
     "run_psu_service",
 ]

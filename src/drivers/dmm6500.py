@@ -69,8 +69,14 @@ class Dmm6500Driver(BaseReadDevice):
 
         self._buffer_name = "defbuffer1"
         self._buffer_size = 0
-        self._read_cursor = 0
-        self._min_chunk_points = 0
+        self._read_cursor = 1
+        self._read_chunk_points = 0
+        self._run_points = 0
+        self._run_complete = False
+        self._stream_segment = 0
+        self._stream_origin_wall_s: float | None = None
+        self._global_sample_index = 0
+        self._next_chunk_discontinuity = False
 
     @classmethod
     def detect(cls, session: InstrumentSession) -> bool:
@@ -137,14 +143,48 @@ class Dmm6500Driver(BaseReadDevice):
             options=[ParameterOption(label=str(n), value=n) for n in _NPLC_OPTIONS],
             allow_custom=True,  # Allow custom NPLC? Usually yes.
         )
-        # Wait, allow_custom=True acts as a combo box with edit.
-        # But if type="float", generally implies a SpinBox.
-        # Let's check schema. type="select" with allow_custom=True is good for "Pick 1.0 or type 1.23".
+
+        autozero_param = DriverParameter(
+            name="autozero",
+            label="Autozero",
+            type="select",
+            default="OFF",
+            options=[ParameterOption(label=value, value=value) for value in _AUTZERO_OPTIONS],
+        )
+
+        buffer_seconds_param = DriverParameter(
+            name="buffer_seconds",
+            label="Buffer Seconds",
+            type="float",
+            default=60.0,
+            min=1.0,
+            step=1.0,
+            unit="s",
+            description="Target duration for one finite buffered run before the driver rearms.",
+        )
+
+        read_chunk_points_param = DriverParameter(
+            name="read_chunk_points",
+            label="Read Chunk",
+            type="int",
+            default=100,
+            min=1,
+            step=1,
+            description="Minimum number of unread samples required before draining the DMM buffer.",
+        )
 
         channels = ["ch1"]
 
         return DeviceSignalConfigDefinition(
-            channels=channels, parameters=[mode_param, range_param, nplc_param]
+            channels=channels,
+            parameters=[
+                mode_param,
+                range_param,
+                nplc_param,
+                autozero_param,
+                buffer_seconds_param,
+                read_chunk_points_param,
+            ],
         )
 
     @classmethod
@@ -261,20 +301,29 @@ class Dmm6500Driver(BaseReadDevice):
 
         sample_rate = float(opts.get("sample_rate", settings.rate_hz))
         sample_count = settings.batch_size
+        read_chunk_points = max(1, int(opts.get("read_chunk_points", max(100, sample_count))))
+        buffer_seconds = max(1.0, float(opts.get("buffer_seconds", 60.0) or 60.0))
 
         buffer_points_opt = opts.get("buffer_points")
         buffer_seconds_opt = float(opts.get("buffer_seconds", 0) or 0.0)
         buffer_multiplier = float(opts.get("buffer_multiplier", _DEFAULT_BUFFER_MULTIPLIER))
 
         if buffer_points_opt is not None:
-            buffer_points = max(sample_count, int(buffer_points_opt))
+            buffer_points = max(sample_count, read_chunk_points, int(buffer_points_opt))
         elif buffer_seconds_opt > 0:
-            buffer_points = max(sample_count, int(math.ceil(sample_rate * buffer_seconds_opt)))
+            buffer_points = max(
+                sample_count,
+                read_chunk_points,
+                int(math.ceil(sample_rate * buffer_seconds_opt)),
+            )
         else:
-            buffer_points = max(sample_count, int(math.ceil(sample_count * buffer_multiplier)))
+            buffer_points = max(
+                sample_count,
+                read_chunk_points,
+                int(math.ceil(sample_count * buffer_multiplier)),
+            )
 
         buffer_points = min(buffer_points, _MAX_TRACE_POINTS)
-        read_chunk_points = sample_count
 
         return {
             "measurement_type": measurement_type,
@@ -285,6 +334,7 @@ class Dmm6500Driver(BaseReadDevice):
             "digits": digits,
             "sample_rate": sample_rate,
             "sample_count": sample_count,
+            "buffer_seconds": buffer_seconds,
             "buffer_points": buffer_points,
             "read_chunk_points": read_chunk_points,
         }
@@ -313,15 +363,33 @@ class Dmm6500Driver(BaseReadDevice):
         if not self._channel_settings or self._mode is None:
             raise RuntimeError("No channels configured")
 
+        self._ensure_scpi_mode()
         self._initialize_instrument()
-        self._read_cursor = 0
+        self._read_cursor = 1
         self._buffer_size = 0
-        self._min_chunk_points = 0
+        self._read_chunk_points = 0
+        self._run_points = 0
+        self._run_complete = False
+        self._stream_segment = 0
+        self._stream_origin_wall_s = None
+        self._global_sample_index = 0
+        self._next_chunk_discontinuity = False
 
         if self._mode == ReadMode.BUFFERED:
             self._configure_continuous_buffered_mode()
         else:
             self._apply_standard_config()
+
+    def _ensure_scpi_mode(self) -> None:
+        try:
+            mode = self._query("*LANG?").strip().upper()
+        except SessionError as exc:
+            raise RuntimeError(f"Unable to verify DMM6500 command set: {exc}") from exc
+
+        if mode != "SCPI":
+            raise ValueError(
+                "DMM6500 must be in SCPI command-set mode. Run '*LANG SCPI' and reboot the instrument."
+            )
 
     def _initialize_instrument(self) -> None:
         try:
@@ -355,6 +423,7 @@ class Dmm6500Driver(BaseReadDevice):
         batch_size = int(cfg["sample_count"])
         buffer_size = int(cfg["buffer_points"])
         rate_hz = float(cfg["sample_rate"])
+        read_chunk_points = int(cfg.get("read_chunk_points", max(100, batch_size)))
 
         if batch_size > _MAX_TRACE_POINTS:
             raise ValueError(f"batch_size {batch_size} exceeds limit {_MAX_TRACE_POINTS}")
@@ -364,49 +433,38 @@ class Dmm6500Driver(BaseReadDevice):
             raise ValueError("buffer_points must be >= batch_size")
 
         self._buffer_size = buffer_size
-        self._min_chunk_points = batch_size
-        self._read_cursor = 0
+        self._read_chunk_points = read_chunk_points
+        self._run_points = buffer_size
+        self._read_cursor = 1
+        self._run_complete = False
+        self._stream_origin_wall_s = None
 
-        # 1. Apply Measurement Settings
         self._apply_standard_config()
-
-        # 2. Configure Buffer (Circular)
-        # Fix: Order is <Size>, "<Name>" for POIN
-        self._write(f':TRAC:CLE "{self._buffer_name}"')
-        self._write(f':TRAC:POIN {buffer_size}, "{self._buffer_name}"')
-        # Fix: Order is <Mode>, "<Name>" for FILL:MODE
-        self._write(f':TRAC:FILL:MODE CONT, "{self._buffer_name}"')
-
-        # 3. Configure Trigger Model for Exact Timing (Using Delay Block)
-        period_s = 1.0 / rate_hz
-
-        # Block 1: Clear Buffer
-        self._write(f':TRIG:BLOC:BUFF:CLE 1, "{self._buffer_name}"')
-
-        # Block 2: Measure ONE reading into buffer
-        self._write(f':TRIG:BLOC:MEAS 2, "{self._buffer_name}"')
-
-        # Block 3: Delay (Pacing)
-        # This replaces the complex TIMER subsystem which was causing syntax errors
-        self._write(f":TRIG:BLOC:DEL:CONS 3, {period_s:.6f}")
-
-        # Block 4: Loop Always back to Block 2
-        self._write(":TRIG:BLOC:BRAN:ALW 4, 2")
-
-        # 4. Start Acquisition
-        self._write(":INIT")
-
-        time.sleep(0.1)
-        self._ensure_trigger_running()
+        self._arm_buffered_run()
 
         logger.info(
-            "%s Configured buffered mode: rate=%.2f Hz, batch=%d, buffer=%d, nplc=%.2f",
+            "%s Configured buffered mode: rate=%.2f Hz, chunk=%d, run_points=%d, nplc=%.2f",
             self._log_prefix,
             rate_hz,
-            batch_size,
+            read_chunk_points,
             buffer_size,
             cfg["nplc"],
         )
+
+    def _arm_buffered_run(self) -> None:
+        if not self._sample_rate:
+            raise RuntimeError("Buffered sample rate not configured")
+
+        period_s = 1.0 / self._sample_rate
+        self._read_cursor = 1
+        self._run_complete = False
+        self._stream_origin_wall_s = None
+
+        self._write(f':TRAC:CLE "{self._buffer_name}"')
+        self._write(f':TRAC:POIN {self._run_points}, "{self._buffer_name}"')
+        self._write(f':TRAC:FILL:MODE ONCE, "{self._buffer_name}"')
+        self._write(f':TRIG:LOAD "SimpleLoop", {self._run_points}, {period_s:.9f}')
+        self._write(":INIT")
 
     def _ensure_trigger_running(self) -> None:
         try:
@@ -443,52 +501,62 @@ class Dmm6500Driver(BaseReadDevice):
         return {"ch1": chunk}
 
     def _read_buffered_continuous(self) -> Dict[str, SampleChunk]:
-        if self._buffer_size <= 0:
+        if self._buffer_size <= 0 or self._read_chunk_points <= 0:
             return {}
 
         try:
-            # Check where the buffer is currently written
-            buffer_end_str = self._query(f':TRAC:ACT:END? "{self._buffer_name}"')
-            buffer_end = int(float(buffer_end_str))
-
-            if buffer_end == 0:
-                return {}
-        except Exception as e:
-            logger.warning("%s Failed to query buffer status: %s", self._log_prefix, e)
+            points_str = self._query(f':TRAC:ACT? "{self._buffer_name}"')
+            points_recorded = int(float(points_str))
+        except Exception as exc:
+            logger.warning("%s Failed to query buffer status: %s", self._log_prefix, exc)
             return {}
 
-        if self._read_cursor == 0:
-            start_str = self._query(f':TRAC:ACT:STAR? "{self._buffer_name}"')
-            self._read_cursor = int(float(start_str))
+        self._run_complete = points_recorded >= self._run_points
+        if points_recorded < self._read_cursor:
+            if self._run_complete:
+                self._rearm_after_discontinuity("buffer run completed before unread data was drained")
+            return {}
 
-        buffer_start_str = self._query(f':TRAC:ACT:STAR? "{self._buffer_name}"')
-        buffer_start = int(float(buffer_start_str))
+        available = points_recorded - self._read_cursor + 1
+        if available < self._read_chunk_points:
+            return {}
 
-        if not self._index_in_span(buffer_start, buffer_end, self._read_cursor):
-            logger.warning(
-                "%s Read cursor %d overwritten (buffer=[%d:%d]), syncing to start",
-                self._log_prefix,
-                self._read_cursor,
-                buffer_start,
-                buffer_end,
+        full_chunks = max(1, available // self._read_chunk_points)
+        points_to_read = full_chunks * self._read_chunk_points
+        start_idx = self._read_cursor
+        end_idx = start_idx + points_to_read - 1
+
+        try:
+            resp = self._query(
+                f':TRAC:DATA? {start_idx}, {end_idx}, "{self._buffer_name}", READ, REL'
             )
-            self._read_cursor = buffer_start
-
-        available = self._distance_forward(self._read_cursor, buffer_end)
-
-        # STRICT BATCHING: Return NOTHING until we have full batch size available
-        if available < self._min_chunk_points:
+            values, rel_times = self._parse_read_rel_pairs(resp)
+        except Exception as exc:
+            logger.warning("%s Failed to read READ,REL chunk: %s", self._log_prefix, exc)
+            self._rearm_after_discontinuity("failed to parse READ,REL response")
             return {}
 
-        # If we have enough, read exactly 'min_chunk_points' (which is batch_size)
-        points_to_read = self._min_chunk_points
-        values = self._drain_buffer(points_to_read)
-
-        if not values:
+        if len(values) != points_to_read or len(rel_times) != points_to_read:
+            logger.warning(
+                "%s READ,REL count mismatch requested=%d values=%d rel=%d",
+                self._log_prefix,
+                points_to_read,
+                len(values),
+                len(rel_times),
+            )
+            self._rearm_after_discontinuity("READ,REL count mismatch")
             return {}
+
+        if self._stream_origin_wall_s is None:
+            self._stream_origin_wall_s = time.time() - rel_times[0]
 
         dt = 1.0 / (self._sample_rate or 1.0)
-        t0 = time.time() - (len(values) * dt)
+        t0 = self._stream_origin_wall_s + rel_times[0]
+        chunk_discontinuity = self._next_chunk_discontinuity
+        sample_index_start = self._global_sample_index
+        self._next_chunk_discontinuity = False
+        self._global_sample_index += len(values)
+        self._read_cursor = end_idx + 1
 
         chunk = SampleChunk(
             signal_id="",
@@ -498,10 +566,22 @@ class Dmm6500Driver(BaseReadDevice):
             mode=ReadMode.BUFFERED,
             meta={
                 "mode": "buffered_continuous",
+                "sample_rate_hz": float(self._sample_rate or 0.0),
+                "sample_index_start": sample_index_start,
                 "chunk_length": len(values),
+                "instrument_rel_t0_s": rel_times[0],
+                "instrument_rel_tn_s": rel_times[-1],
+                "stream_segment": self._stream_segment,
+                "discontinuity": chunk_discontinuity,
+                "buffer_name": self._buffer_name,
             },
             rtt_ms=self._latest_rtt_ms(),
         )
+
+        if self._run_complete and self._read_cursor > self._run_points:
+            self._stream_segment += 1
+            self._next_chunk_discontinuity = True
+            self._arm_buffered_run()
 
         return {"ch1": chunk}
 
@@ -512,64 +592,21 @@ class Dmm6500Driver(BaseReadDevice):
         except Exception:
             logger.debug("%s ABOR failed", self._log_prefix)
 
-        self._read_cursor = 0
+        self._read_cursor = 1
         self._buffer_size = 0
+        self._read_chunk_points = 0
+        self._run_points = 0
+        self._run_complete = False
+        self._stream_segment = 0
+        self._stream_origin_wall_s = None
+        self._global_sample_index = 0
+        self._next_chunk_discontinuity = False
 
-    def _distance_forward(self, start: int, end: int) -> int:
-        if self._buffer_size <= 0:
-            return 0
-        if end >= start:
-            return end - start + 1
-        else:
-            return (self._buffer_size - start + 1) + end
-
-    def _index_in_span(self, span_start: int, span_end: int, idx: int) -> bool:
-        if self._buffer_size <= 0:
-            return False
-        if span_end >= span_start:
-            return span_start <= idx <= span_end
-        else:
-            return idx >= span_start or idx <= span_end
-
-    def _normalize_index(self, idx: int) -> int:
-        if self._buffer_size <= 0:
-            return idx
-        val = (idx - 1) % self._buffer_size
-        return val + 1
-
-    def _drain_buffer(self, count: int) -> List[float]:
-        collected: List[float] = []
-        remaining = count
-        cursor = self._read_cursor
-
-        while remaining > 0:
-            points_to_end = self._buffer_size - cursor + 1
-            chunk_size = min(remaining, points_to_end)
-
-            start_idx = cursor
-            end_idx = cursor + chunk_size - 1
-
-            try:
-                # Use DOUBLE QUOTES
-                resp = self._query(f':TRAC:DATA? {start_idx},{end_idx},"{self._buffer_name}",READ')
-                chunk_vals = self._parse_list(resp)
-
-                if len(chunk_vals) != chunk_size:
-                    logger.warning("%s Buffer read mismatch", self._log_prefix)
-                    collected.extend(chunk_vals)
-                    cursor = self._normalize_index(cursor + len(chunk_vals))
-                    break
-
-                collected.extend(chunk_vals)
-                remaining -= chunk_size
-                cursor = self._normalize_index(cursor + chunk_size)
-
-            except Exception as e:
-                logger.error("%s Error reading buffer: %s", self._log_prefix, e)
-                break
-
-        self._read_cursor = cursor
-        return collected
+    def _rearm_after_discontinuity(self, reason: str) -> None:
+        logger.warning("%s Buffered stream discontinuity: %s", self._log_prefix, reason)
+        self._stream_segment += 1
+        self._next_chunk_discontinuity = True
+        self._arm_buffered_run()
 
     def _parse_value(self, resp: str) -> float:
         try:
@@ -602,6 +639,20 @@ class Dmm6500Driver(BaseReadDevice):
             except Exception:
                 continue
         return values
+
+    def _parse_read_rel_pairs(self, resp: str) -> tuple[List[float], List[float]]:
+        raw = self._parse_list(resp)
+        if not raw:
+            return [], []
+        if len(raw) % 2 != 0:
+            raise ValueError("READ,REL response must contain value/timestamp pairs")
+
+        values: List[float] = []
+        rel_times: List[float] = []
+        for idx in range(0, len(raw), 2):
+            values.append(raw[idx])
+            rel_times.append(raw[idx + 1])
+        return values, rel_times
 
     def _write(self, cmd: str) -> None:
         logger.info("%s >> %s", self._log_prefix, cmd)

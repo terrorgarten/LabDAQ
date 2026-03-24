@@ -52,11 +52,12 @@ from src.core.services.acquisition.service import (
 from src.core.services.recorder.service import run_recorder_service
 from src.core.services.live_plot.service import run_live_plot_service
 from src.core.services.psu.service import run_psu_service
-from src.core.services.psu.devices import create_psu_device
+from src.core.services.psu.devices import probe_psu_devices
 from src.core.services.psu.contracts import (
     PSU_SIMULATED_SIGNAL_ID,
     PsuControlCommand,
     PsuSessionRequest,
+    normalize_psu_devices_payload,
 )
 from src.core.services.common.protocol import (
     build_labdaq_command,
@@ -96,8 +97,8 @@ def _run_psu_service_entry(
                 report_path.parent.mkdir(parents=True, exist_ok=True)
                 report_path.write_text(traceback.format_exc(), encoding="utf-8")
             except Exception:
-                logger.debug("Failed writing PSU crash report to %s", crash_report_path, exc_info=True)
-        raise
+                pass
+        raise SystemExit(1)
 
 
 def _read_positive_float_env(name: str, default: float) -> float:
@@ -1161,6 +1162,14 @@ class SupervisorRuntime:
                 signal_ids = {str(sig.id) for sig in getattr(cfg, "signals", [])}
                 if input_signal_id not in signal_ids:
                     return {"ok": False, "error": f"unknown_psu_signal:{input_signal_id}", "status": self.status_snapshot()}
+            probe = probe_psu_devices(session_request.devices)
+            if not probe.get("ok"):
+                return {
+                    "ok": False,
+                    "error": f"psu_connection_failed:{probe.get('message')}",
+                    "device_status": probe,
+                    "status": self.status_snapshot(),
+                }
             self._psu_failure_reason = None
             self._psu_state = "starting"
             self._psu_last_heartbeat = None
@@ -1204,42 +1213,29 @@ class SupervisorRuntime:
             return {"ok": True, "status": self.status_snapshot()}
 
     def _handle_test_psu_connection(self, payload: dict[str, Any]) -> dict[str, Any]:
-        device_type = str(payload.get("device_type") or "").strip().lower()
-        if not device_type:
-            return {"ok": False, "error": "missing_device_type", "status": self.status_snapshot()}
-        max_output_current_a = float(payload.get("max_output_current_a", 5.0) or 5.0)
-        device_options_raw = payload.get("device_options")
-        device_options = dict(device_options_raw) if isinstance(device_options_raw, dict) else {}
         try:
-            device = create_psu_device(
-                device_type,
-                max_output_current_a=max_output_current_a,
-                options=device_options,
-            )
-            try:
-                device.connect()
-                readback = device.readback()
-            finally:
-                device.close()
+            devices = normalize_psu_devices_payload(dict(payload or {}))
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "error": f"invalid_psu_request:{exc}", "status": self.status_snapshot()}
+        try:
+            probe = probe_psu_devices(devices)
         except Exception as exc:
             return {
                 "ok": False,
                 "error": f"psu_connection_failed:{exc}",
                 "status": self.status_snapshot(),
             }
+        if not probe.get("ok"):
+            return {
+                "ok": False,
+                "error": f"psu_connection_failed:{probe.get('message')}",
+                "device_status": probe,
+                "status": self.status_snapshot(),
+            }
         return {
             "ok": True,
             "result": "connected",
-            "device_status": {
-                "device_type": device_type,
-                "output_enabled": readback.output_enabled,
-                "current_setpoint_a": readback.current_setpoint_a,
-                "current_readback_a": readback.current_readback_a,
-                "voltage_readback_v": readback.voltage_readback_v,
-                "power_readback_w": readback.power_readback_w,
-                "mode": readback.mode,
-                "status": readback.status,
-            },
+            "device_status": probe,
             "status": self.status_snapshot(),
         }
 

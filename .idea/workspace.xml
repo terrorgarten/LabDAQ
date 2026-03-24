@@ -6,21 +6,18 @@
   <component name="ChangeListManager">
     <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen.">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/cli.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/cli.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/acquisition/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/acquisition/service.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/common/contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/common/protocol.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/protocol.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/common/runtime.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/runtime.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/common/status_publisher.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/status_publisher.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/common/status_subscriber.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/common/status_subscriber.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/live_plot/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/live_plot/service.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/recorder/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/recorder/service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/psu/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/psu/contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/contracts.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/psu/control.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/control.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/psu/devices.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/devices.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/psu/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/service.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/core/services/supervisor/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/supervisor/service.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/drivers/dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm6500.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/ui/main_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/main_window.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/integration/support.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/integration/support.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/integration/test_supervised_chaos.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/integration/test_supervised_chaos.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/unit/core/test_managed_service_runtime.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/core/test_managed_service_runtime.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/unit/core/test_supervisor_budget.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/core/test_supervisor_budget.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/psu_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/psu_window.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/core/test_supervisor_psu.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/core/test_supervisor_psu.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/drivers/test_drivers_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/drivers/test_drivers_dmm6500.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/psu/test_control.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/psu/test_control.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -95,7 +92,7 @@
     "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
     "RunOnceActivity.git.unshallow": "true",
     "SHARE_PROJECT_CONFIGURATION_FILES": "true",
-    "git-widget-placeholder": "feat/zmq",
+    "git-widget-placeholder": "dmm6500-high-freq",
     "last_opened_file_path": "C:/Users/mkonopik/PycharmProjects/labdaq/data/debug",
     "node.js.detected.package.eslint": "true",
     "node.js.detected.package.tslint": "true",

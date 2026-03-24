@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from src.core.services.psu.control import LinearPsuController
 from src.core.services.psu.contracts import PsuControlState, PsuSessionRequest
 
@@ -59,6 +61,21 @@ def test_linear_psu_controller_safe_level_and_fault_disable_output() -> None:
     assert faulted.command_current_a == 0.0
 
 
+def test_linear_psu_controller_keeps_zero_command_while_output_disabled() -> None:
+    controller = LinearPsuController(
+        target_current_a=3.0,
+        ramp_rate_a_per_s=1.0,
+        max_output_current_a=5.0,
+        output_enabled=False,
+    )
+
+    decision = controller.step(dt_s=1.0, measured_current_a=0.0)
+
+    assert decision.output_enabled is False
+    assert decision.command_current_a == 0.0
+    assert controller.current_reference_a == 0.0
+
+
 def test_session_request_clamps_target_and_safe_current_to_max_output() -> None:
     session = PsuSessionRequest.from_payload(
         {
@@ -74,3 +91,50 @@ def test_session_request_clamps_target_and_safe_current_to_max_output() -> None:
 
     assert session.target_current_a == 200.0
     assert session.safe_current_a == -200.0
+    assert session.output_enabled is False
+
+
+def test_session_request_derives_aggregate_max_output_from_devices() -> None:
+    session = PsuSessionRequest.from_payload(
+        {
+            "input_signal_id": "__simulated_device_current__",
+            "target_current_a": 8.0,
+            "ramp_rate_a_per_s": 5.0,
+            "max_output_current_a": 999.0,
+            "tick_rate_hz": 10.0,
+            "devices": [
+                {
+                    "device_id": "psu-a",
+                    "device_type": "simulated_sm15",
+                    "max_output_current_a": 2.0,
+                    "device_options": {},
+                },
+                {
+                    "device_id": "psu-b",
+                    "device_type": "simulated_sm15",
+                    "max_output_current_a": 3.0,
+                    "device_options": {},
+                },
+            ],
+        }
+    )
+
+    assert session.device_type == "simulated_sm15_group"
+    assert session.max_output_current_a == 5.0
+    assert session.target_current_a == 5.0
+    assert len(session.devices) == 2
+
+
+def test_session_request_requires_sm15_host_and_voltage_compliance() -> None:
+    with pytest.raises(ValueError, match="voltage_compliance_v"):
+        PsuSessionRequest.from_payload(
+            {
+                "device_type": "sm15",
+                "input_signal_id": "__simulated_device_current__",
+                "target_current_a": 1.0,
+                "ramp_rate_a_per_s": 1.0,
+                "max_output_current_a": 5.0,
+                "tick_rate_hz": 10.0,
+                "device_options": {"host": "192.168.0.50"},
+            }
+        )

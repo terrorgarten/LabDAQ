@@ -19,10 +19,148 @@ from src.core.services.common.protocol import (
     send_supervisor_command,
 )
 from src.core.services.common.status_snapshot import service_payloads_by_kind
+from src.core.services.live_plot.plot_style import (
+    LIVE_CURVE_PALETTE,
+    configure_pyqtgraph_defaults,
+    style_plot_widget,
+)
 from src.core.services.psu.contracts import PSU_SIMULATED_SIGNAL_ID
 from src.ui.common_controls import FormattedDoubleSpinBox, create_help_label
+from src.ui.theme import COLORS, configure_table_modern
 
 logger = logging.getLogger(__name__)
+
+DEVICE_TYPE_LABELS = {
+    "simulated_sm15": "Simulated SM15",
+    "sm15": "SM15",
+}
+
+SECTION_NOTE_STYLE = f"color: {COLORS['text_secondary']};"
+LARGE_VALUE_STYLE = f"color: {COLORS['text_primary']}; font-size: 22pt; font-weight: 700;"
+MEDIUM_VALUE_STYLE = f"color: {COLORS['text_primary']}; font-size: 13pt; font-weight: 600;"
+LABEL_STYLE = f"color: {COLORS['text_secondary']}; font-size: 8.5pt; font-weight: 600;"
+DETAIL_STYLE = f"color: {COLORS['text_secondary']};"
+
+
+class PsuDeviceDialog(QtWidgets.QDialog):
+    def __init__(self, parent: QtWidgets.QWidget | None = None, device_data: dict[str, Any] | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+        self.setWindowTitle("Configure PSU Device")
+        self.setMinimumWidth(520)
+        self._device_data = dict(device_data or {})
+        self._setup_ui()
+        self._load_data()
+
+    def _setup_ui(self) -> None:
+        layout = QtWidgets.QFormLayout(self)
+        layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        layout.setHorizontalSpacing(12)
+        layout.setVerticalSpacing(10)
+
+        self.id_edit = QtWidgets.QLineEdit()
+        self.type_combo = QtWidgets.QComboBox()
+        self.type_combo.addItem("Simulated SM15", "simulated_sm15")
+        self.type_combo.addItem("SM15", "sm15")
+        self.type_combo.currentIndexChanged.connect(self._update_field_visibility)
+        self.limit_spin = FormattedDoubleSpinBox()
+        self.limit_spin.setDecimals(3)
+        self.limit_spin.setRange(0.001, 999999.0)
+        self.limit_spin.setSingleStep(5.0)
+        self.limit_spin.setSuffix(" A")
+        self.limit_spin.setValue(200.0)
+        self.host_edit = QtWidgets.QLineEdit()
+        self.host_edit.setPlaceholderText("192.168.0.50")
+        self.voltage_spin = FormattedDoubleSpinBox()
+        self.voltage_spin.setDecimals(3)
+        self.voltage_spin.setRange(0.001, 999999.0)
+        self.voltage_spin.setSingleStep(0.5)
+        self.voltage_spin.setSuffix(" V")
+        self.voltage_spin.setValue(15.0)
+        self.watchdog_spin = QtWidgets.QSpinBox()
+        self.watchdog_spin.setRange(0, 10000)
+        self.watchdog_spin.setValue(1000)
+        self.watchdog_spin.setSuffix(" ms")
+        self.timeout_spin = FormattedDoubleSpinBox()
+        self.timeout_spin.setDecimals(2)
+        self.timeout_spin.setRange(0.1, 60.0)
+        self.timeout_spin.setSingleStep(0.1)
+        self.timeout_spin.setSuffix(" s")
+        self.timeout_spin.setValue(1.0)
+
+        layout.addRow("Device ID", self.id_edit)
+        layout.addRow("Type", self.type_combo)
+        layout.addRow("Current Limit", self.limit_spin)
+        layout.addRow("Host", self.host_edit)
+        layout.addRow("V Compliance", self.voltage_spin)
+        layout.addRow("Watchdog", self.watchdog_spin)
+        layout.addRow("Timeout", self.timeout_spin)
+        self.help_label = create_help_label("")
+        layout.addRow(self.help_label)
+
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._validate_and_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def _load_data(self) -> None:
+        device_type = str(self._device_data.get("device_type") or "simulated_sm15")
+        combo_index = self.type_combo.findData(device_type)
+        self.type_combo.setCurrentIndex(combo_index if combo_index >= 0 else 0)
+        self.id_edit.setText(str(self._device_data.get("device_id") or ""))
+        self.limit_spin.setValue(float(self._device_data.get("max_output_current_a", 200.0)))
+        options = dict(self._device_data.get("device_options") or {})
+        self.host_edit.setText(str(options.get("host") or ""))
+        self.voltage_spin.setValue(float(options.get("voltage_compliance_v", 15.0)))
+        self.watchdog_spin.setValue(int(options.get("watchdog_ms", 1000) or 0))
+        self.timeout_spin.setValue(float(options.get("timeout_s", 1.0)))
+        self._update_field_visibility()
+
+    def _update_field_visibility(self) -> None:
+        is_sm15 = str(self.type_combo.currentData() or "").strip().lower() == "sm15"
+        for widget in (self.host_edit, self.voltage_spin, self.watchdog_spin, self.timeout_spin):
+            widget.setEnabled(is_sm15)
+        self.help_label.setText(
+            "Configure host, compliance, watchdog, and timeout for a real SM15."
+            if is_sm15
+            else "Simulated SM15 uses only the current limit."
+        )
+
+    def _validate_and_accept(self) -> None:
+        device_id = str(self.id_edit.text() or "").strip()
+        if not device_id:
+            QtWidgets.QMessageBox.warning(self, "Validation Error", "Device ID cannot be empty.")
+            return
+        if float(self.limit_spin.value()) <= 0.0:
+            QtWidgets.QMessageBox.warning(self, "Validation Error", "Current limit must be positive.")
+            return
+        if str(self.type_combo.currentData() or "") == "sm15":
+            if not str(self.host_edit.text() or "").strip():
+                QtWidgets.QMessageBox.warning(self, "Validation Error", "SM15 host cannot be empty.")
+                return
+            if float(self.voltage_spin.value()) <= 0.0:
+                QtWidgets.QMessageBox.warning(self, "Validation Error", "Compliance voltage must be positive.")
+                return
+        self.accept()
+
+    def get_config(self) -> dict[str, Any]:
+        device_type = str(self.type_combo.currentData() or "simulated_sm15")
+        options: dict[str, Any] = {}
+        if device_type == "sm15":
+            options = {
+                "host": str(self.host_edit.text() or "").strip(),
+                "voltage_compliance_v": float(self.voltage_spin.value()),
+                "timeout_s": float(self.timeout_spin.value()),
+            }
+            if int(self.watchdog_spin.value()) > 0:
+                options["watchdog_ms"] = int(self.watchdog_spin.value())
+        return {
+            "device_id": str(self.id_edit.text() or "").strip(),
+            "device_type": device_type,
+            "max_output_current_a": float(self.limit_spin.value()),
+            "share_weight": 1.0,
+            "device_options": options,
+        }
 
 
 class PsuControlWindow(QtWidgets.QDialog):
@@ -36,13 +174,18 @@ class PsuControlWindow(QtWidgets.QDialog):
 
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
+        configure_pyqtgraph_defaults()
         self.setWindowTitle("PSU Ramping")
         self.setModal(False)
         self.setWindowFlag(QtCore.Qt.WindowMaximizeButtonHint, True)
         self.setWindowFlag(QtCore.Qt.WindowMinimizeButtonHint, True)
-        self.resize(1120, 820)
+        self.resize(1220, 860)
+        self._device_rows: list[dict[str, Any]] = []
+        self._probe_results_by_id: dict[str, dict[str, Any]] = {}
+        self._live_results_by_id: dict[str, dict[str, Any]] = {}
+        self._connection_busy = False
+        self._session_locked = False
         self._last_status: dict[str, Any] | None = None
-        self._last_connection_status: dict[str, Any] | None = None
         self._last_connection_error: str | None = None
         self._history_started_s: float | None = None
         self._history_t_s: deque[float] = deque(maxlen=600)
@@ -52,6 +195,7 @@ class PsuControlWindow(QtWidgets.QDialog):
         self._history_device_a: deque[float] = deque(maxlen=600)
         self._history_feedback_a: deque[float] = deque(maxlen=600)
         self._setup_ui()
+        self._install_initial_devices()
         self._poll_timer = QtCore.QTimer(self)
         self._poll_timer.setInterval(750)
         self._poll_timer.timeout.connect(self.refresh_status)
@@ -64,84 +208,164 @@ class PsuControlWindow(QtWidgets.QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        overview_group = QtWidgets.QGroupBox("Session Overview")
-        overview_layout = QtWidgets.QVBoxLayout(overview_group)
-        overview_layout.setSpacing(10)
+        overview_widget = QtWidgets.QWidget()
+        overview_layout = QtWidgets.QVBoxLayout(overview_widget)
+        overview_layout.setContentsMargins(0, 0, 0, 0)
+        overview_layout.setSpacing(6)
         self.service_state_value = self._create_status_badge("DISABLED")
         self.control_state_value = self._create_status_badge("IDLE")
         self.output_state_value = self._create_status_badge("OFF", minimum_width=84)
         self.connection_badge = self._create_status_badge("NOT TESTED", minimum_width=124)
+        badge_row = QtWidgets.QHBoxLayout()
+        badge_row.setContentsMargins(0, 0, 0, 0)
+        badge_row.setSpacing(10)
         for label_text, value_label in (
             ("Service", self.service_state_value),
             ("Control", self.control_state_value),
             ("Output", self.output_state_value),
             ("Connection", self.connection_badge),
         ):
-            row_widget = QtWidgets.QWidget()
-            row_layout = QtWidgets.QHBoxLayout(row_widget)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(8)
             name_label = QtWidgets.QLabel(label_text)
-            name_label.setStyleSheet("font-weight: 600; color: #C9D4E5;")
-            row_layout.addWidget(name_label)
-            row_layout.addWidget(value_label, 0, QtCore.Qt.AlignLeft)
-            row_layout.addStretch(1)
-            overview_layout.addWidget(row_widget)
-        self.connection_state_value = QtWidgets.QLabel("Connection has not been tested in this session.")
+            name_label.setStyleSheet(f"font-weight: 600; color: {COLORS['text_primary']};")
+            badge_row.addWidget(name_label)
+            badge_row.addWidget(value_label, 0, QtCore.Qt.AlignLeft)
+        badge_row.addStretch(1)
+        overview_layout.addLayout(badge_row)
+        self.connection_state_value = QtWidgets.QLabel("Configure one or more devices, then test connectivity.")
         self.connection_state_value.setWordWrap(True)
-        self.connection_state_value.setProperty("class", "secondary")
+        self.connection_state_value.setStyleSheet(DETAIL_STYLE)
         self.connection_state_value.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         overview_layout.addWidget(self.connection_state_value)
-        layout.addWidget(overview_group)
+        layout.addWidget(overview_widget)
 
         content_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         content_splitter.setChildrenCollapsible(False)
         layout.addWidget(content_splitter, 1)
 
+        controls_scroll = QtWidgets.QScrollArea()
+        controls_scroll.setWidgetResizable(True)
+        controls_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         controls_panel = QtWidgets.QWidget()
         controls_layout = QtWidgets.QVBoxLayout(controls_panel)
         controls_layout.setContentsMargins(0, 0, 0, 0)
         controls_layout.setSpacing(12)
+        controls_scroll.setWidget(controls_panel)
 
-        setup_group = QtWidgets.QGroupBox("Loop Setup")
-        setup_layout = QtWidgets.QFormLayout(setup_group)
-        setup_layout.setLabelAlignment(QtCore.Qt.AlignRight)
-        setup_layout.setHorizontalSpacing(12)
-        setup_layout.setVerticalSpacing(10)
+        self.devices_group = QtWidgets.QGroupBox("1. Device Management")
+        devices_layout = QtWidgets.QVBoxLayout(self.devices_group)
+        devices_layout.setSpacing(10)
 
-        self.device_type_combo = QtWidgets.QComboBox()
-        self.device_type_combo.addItem("Simulated SM15", "simulated_sm15")
-        setup_layout.addRow("Device", self.device_type_combo)
+        self.device_table = QtWidgets.QTableWidget()
+        self.device_table.setColumnCount(5)
+        self.device_table.setHorizontalHeaderLabels(["ID", "Type", "Host / Mode", "Limit", "Status"])
+        self.device_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        self.device_table.doubleClicked.connect(self._edit_selected_device)
+        configure_table_modern(self.device_table)
+        self.device_table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
+        self.device_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        self.device_table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        self.device_table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
+        self.device_table.horizontalHeader().setSectionResizeMode(4, QtWidgets.QHeaderView.ResizeToContents)
+        self.device_table.itemSelectionChanged.connect(self._on_device_selection_changed)
+        devices_layout.addWidget(self.device_table)
 
-        setup_help = create_help_label(
-            "Use the simulated device for dry runs. A real signal source requires an active acquisition run."
+        self.device_summary_value = QtWidgets.QLabel("No devices configured.")
+        self.device_summary_value.setStyleSheet(SECTION_NOTE_STYLE)
+        self.device_summary_value.setWordWrap(True)
+        devices_layout.addWidget(self.device_summary_value)
+
+        device_actions_row = QtWidgets.QHBoxLayout()
+        device_actions_row.setSpacing(8)
+        self.btn_add_device = QtWidgets.QPushButton("Add Device")
+        self.btn_add_device.clicked.connect(self._add_device_dialog)
+        self.btn_edit_device = QtWidgets.QPushButton("Edit Device")
+        self.btn_edit_device.clicked.connect(self._edit_selected_device)
+        self.btn_remove_device = QtWidgets.QPushButton("Remove Device")
+        self.btn_remove_device.clicked.connect(self._remove_selected_device)
+        device_actions_row.addWidget(self.btn_add_device)
+        device_actions_row.addWidget(self.btn_edit_device)
+        device_actions_row.addWidget(self.btn_remove_device)
+        device_actions_row.addStretch(1)
+        devices_layout.addLayout(device_actions_row)
+        self.device_editor_note = create_help_label(
+            "Devices are configured per row. Double-click a row to edit it."
         )
-        setup_layout.addRow(setup_help)
+        devices_layout.addWidget(self.device_editor_note)
+        controls_layout.addWidget(self.devices_group)
 
-        connection_row = QtWidgets.QHBoxLayout()
-        connection_row.setSpacing(8)
-        self.btn_test_connection = QtWidgets.QPushButton("Test Connection")
-        self.btn_test_connection.setMinimumHeight(36)
-        self.btn_test_connection.clicked.connect(self.test_connection)
-        connection_row.addWidget(self.btn_test_connection)
-        connection_row.addStretch(1)
-        connection_widget = QtWidgets.QWidget()
-        connection_widget.setLayout(connection_row)
-        setup_layout.addRow("Connection", connection_widget)
+        self.connection_group = QtWidgets.QGroupBox("2. Connection Test And Status")
+        connection_layout = QtWidgets.QVBoxLayout(self.connection_group)
+        connection_layout.setSpacing(10)
+        connection_buttons = QtWidgets.QHBoxLayout()
+        connection_buttons.setSpacing(8)
+        self.btn_test_selected = QtWidgets.QPushButton("Test Selected")
+        self.btn_test_selected.clicked.connect(lambda: self.test_connection(selected_only=True))
+        self.btn_test_all = QtWidgets.QPushButton("Test All")
+        self.btn_test_all.clicked.connect(lambda: self.test_connection(selected_only=False))
+        connection_buttons.addWidget(self.btn_test_selected)
+        connection_buttons.addWidget(self.btn_test_all)
+        connection_buttons.addStretch(1)
+        connection_layout.addLayout(connection_buttons)
+        self.connection_summary_value = QtWidgets.QLabel("No connection test has been run.")
+        self.connection_summary_value.setStyleSheet(SECTION_NOTE_STYLE)
+        self.connection_summary_value.setWordWrap(True)
+        connection_layout.addWidget(self.connection_summary_value)
+        self.selected_device_status_group = QtWidgets.QGroupBox("Selected Device")
+        selected_status_layout = QtWidgets.QFormLayout(self.selected_device_status_group)
+        selected_status_layout.setLabelAlignment(QtCore.Qt.AlignRight)
+        selected_status_layout.setHorizontalSpacing(12)
+        selected_status_layout.setVerticalSpacing(6)
+        self.selected_device_value = QtWidgets.QLabel("-")
+        self.selected_device_state_value = QtWidgets.QLabel("-")
+        self.selected_device_mode_value = QtWidgets.QLabel("-")
+        self.selected_device_current_value = QtWidgets.QLabel("-")
+        self.selected_device_message_value = QtWidgets.QLabel("-")
+        self.selected_device_message_value.setWordWrap(True)
+        for label in (
+            self.selected_device_value,
+            self.selected_device_state_value,
+            self.selected_device_mode_value,
+            self.selected_device_current_value,
+            self.selected_device_message_value,
+        ):
+            label.setStyleSheet(DETAIL_STYLE)
+            label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        selected_status_layout.addRow("Device", self.selected_device_value)
+        selected_status_layout.addRow("State", self.selected_device_state_value)
+        selected_status_layout.addRow("Mode", self.selected_device_mode_value)
+        selected_status_layout.addRow("Current", self.selected_device_current_value)
+        selected_status_layout.addRow("Message", self.selected_device_message_value)
+        connection_layout.addWidget(self.selected_device_status_group)
+        controls_layout.addWidget(self.connection_group)
 
+        signal_group = QtWidgets.QGroupBox("3. Input Signal")
+        signal_layout = QtWidgets.QFormLayout(signal_group)
+        signal_layout.setLabelAlignment(QtCore.Qt.AlignRight)
+        signal_layout.setHorizontalSpacing(12)
+        signal_layout.setVerticalSpacing(8)
         signal_row = QtWidgets.QHBoxLayout()
         signal_row.setSpacing(8)
         self.input_signal_combo = QtWidgets.QComboBox()
         self.input_signal_combo.setMinimumWidth(260)
         self.btn_refresh_signals = QtWidgets.QPushButton("Refresh")
-        self.btn_refresh_signals.setMinimumHeight(36)
         self.btn_refresh_signals.clicked.connect(self.refresh_signal_choices)
         signal_row.addWidget(self.input_signal_combo, 1)
         signal_row.addWidget(self.btn_refresh_signals)
         signal_widget = QtWidgets.QWidget()
         signal_widget.setLayout(signal_row)
-        setup_layout.addRow("Input Signal", signal_widget)
+        signal_layout.addRow("Signal", signal_widget)
+        signal_layout.addRow(
+            create_help_label(
+                "Real hardware should normally use a live acquisition signal. The simulated signal is useful for dry runs."
+            )
+        )
+        controls_layout.addWidget(signal_group)
 
+        ramp_group = QtWidgets.QGroupBox("4. Ramp Setup")
+        ramp_layout = QtWidgets.QFormLayout(ramp_group)
+        ramp_layout.setLabelAlignment(QtCore.Qt.AlignRight)
+        ramp_layout.setHorizontalSpacing(12)
+        ramp_layout.setVerticalSpacing(8)
         self.target_spin = self._make_spinbox(
             decimals=3, minimum=-999999.0, maximum=999999.0, value=25.0, single_step=1.0, suffix=" A"
         )
@@ -154,13 +378,20 @@ class PsuControlWindow(QtWidgets.QDialog):
         self.tick_rate_spin = self._make_spinbox(
             decimals=2, minimum=0.5, maximum=200.0, value=10.0, single_step=0.5, suffix=" Hz"
         )
-        setup_layout.addRow("Setpoint", self.target_spin)
-        setup_layout.addRow("Ramp Rate", self.ramp_spin)
-        setup_layout.addRow("Max Output", self.max_output_spin)
-        setup_layout.addRow("Tick Rate", self.tick_rate_spin)
-        controls_layout.addWidget(setup_group)
+        self.output_enabled_checkbox = QtWidgets.QCheckBox("Enable output when session is running")
+        self.output_enabled_checkbox.setChecked(False)
+        ramp_layout.addRow("Setpoint", self.target_spin)
+        ramp_layout.addRow("Ramp Rate", self.ramp_spin)
+        ramp_layout.addRow("Session Limit", self.max_output_spin)
+        ramp_layout.addRow("Tick Rate", self.tick_rate_spin)
+        ramp_layout.addRow("Output", self.output_enabled_checkbox)
+        self.capacity_summary_value = QtWidgets.QLabel("Configured capacity: -")
+        self.capacity_summary_value.setWordWrap(True)
+        self.capacity_summary_value.setStyleSheet(SECTION_NOTE_STYLE)
+        ramp_layout.addRow("Capacity", self.capacity_summary_value)
+        controls_layout.addWidget(ramp_group)
 
-        controls_group = QtWidgets.QGroupBox("Control Actions")
+        controls_group = QtWidgets.QGroupBox("5. Control Panel")
         actions_layout = QtWidgets.QGridLayout(controls_group)
         actions_layout.setHorizontalSpacing(10)
         actions_layout.setVerticalSpacing(10)
@@ -187,10 +418,10 @@ class PsuControlWindow(QtWidgets.QDialog):
         actions_layout.addWidget(self.btn_resume, 1, 0)
         actions_layout.addWidget(self.btn_end, 1, 1)
         self.action_hint_value = QtWidgets.QLabel(
-            "Start a session to begin ramping. While active, the same action applies updated setpoint and limits."
+            "Device selection and input signal are fixed while a session is active. Ramp values remain editable."
         )
         self.action_hint_value.setWordWrap(True)
-        self.action_hint_value.setProperty("class", "secondary")
+        self.action_hint_value.setStyleSheet(DETAIL_STYLE)
         actions_layout.addWidget(self.action_hint_value, 2, 0, 1, 2)
         controls_layout.addWidget(controls_group)
         controls_layout.addStretch(1)
@@ -200,18 +431,32 @@ class PsuControlWindow(QtWidgets.QDialog):
         monitor_layout.setContentsMargins(0, 0, 0, 0)
         monitor_layout.setSpacing(12)
 
-        status_group = QtWidgets.QGroupBox("Live Telemetry")
+        status_group = QtWidgets.QGroupBox("6. Live Values")
         status_layout = QtWidgets.QVBoxLayout(status_group)
-        status_layout.setSpacing(10)
+        status_layout.setSpacing(8)
+        primary_row = QtWidgets.QHBoxLayout()
+        primary_row.setSpacing(24)
+        target_frame, self.target_focus_value, self.target_focus_meta = self._create_value_panel("Setpoint", large=True)
+        measured_frame, self.measured_focus_value, self.measured_focus_meta = self._create_value_panel(
+            "Measured Current",
+            large=True,
+        )
+        primary_row.addWidget(target_frame, 1)
+        primary_row.addWidget(measured_frame, 1)
+        status_layout.addLayout(primary_row)
+        self.error_summary_value = QtWidgets.QLabel("Error: -")
+        self.error_summary_value.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
+        status_layout.addWidget(self.error_summary_value)
+
         metrics_grid = QtWidgets.QGridLayout()
-        metrics_grid.setHorizontalSpacing(10)
+        metrics_grid.setHorizontalSpacing(16)
         metrics_grid.setVerticalSpacing(10)
-        self.measured_value = self._create_metric_card("Measured Current", metrics_grid, 0, 0)
-        self.commanded_value = self._create_metric_card("Commanded Current", metrics_grid, 0, 1)
-        self.device_output_value = self._create_metric_card("Device Output", metrics_grid, 0, 2)
-        self.device_voltage_value = self._create_metric_card("Device Voltage", metrics_grid, 1, 0)
-        self.device_power_value = self._create_metric_card("Device Power", metrics_grid, 1, 1)
-        self.feedback_value = self._create_metric_card("Feedback Age", metrics_grid, 1, 2)
+        self.commanded_value = self._create_metric_block("Commanded Current", metrics_grid, 0, 0)
+        self.device_output_value = self._create_metric_block("Device Output", metrics_grid, 0, 1)
+        self.device_voltage_value = self._create_metric_block("Device Voltage", metrics_grid, 0, 2)
+        self.device_power_value = self._create_metric_block("Device Power", metrics_grid, 1, 0)
+        self.feedback_value = self._create_metric_block("Feedback Age", metrics_grid, 1, 1)
+        self.measured_value = self._create_metric_block("Input Feedback", metrics_grid, 1, 2)
         status_layout.addLayout(metrics_grid)
 
         detail_layout = QtWidgets.QFormLayout()
@@ -227,6 +472,7 @@ class PsuControlWindow(QtWidgets.QDialog):
             self.reason_value,
         ):
             label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            label.setStyleSheet(DETAIL_STYLE)
         self.reason_value.setWordWrap(True)
         detail_layout.addRow("Device Mode", self.device_mode_value)
         detail_layout.addRow("Device Status", self.device_status_value)
@@ -234,39 +480,58 @@ class PsuControlWindow(QtWidgets.QDialog):
         status_layout.addLayout(detail_layout)
         monitor_layout.addWidget(status_group)
 
-        plots_group = QtWidgets.QGroupBox("Live Plots")
+        plots_group = QtWidgets.QGroupBox("7. Live Plots")
         plots_layout = QtWidgets.QVBoxLayout(plots_group)
         plots_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         plots_splitter.setChildrenCollapsible(False)
         self.loop_plot = pg.PlotWidget()
-        self._style_plot(self.loop_plot, title="Loop Command / Output", left_label="Current [A]")
+        style_plot_widget(self.loop_plot, title="Current Tracking", x_label="Time [s]", y_label="Current [A]", min_height=220)
+        self.loop_plot.setMouseEnabled(x=True, y=False)
+        self.loop_plot.hideButtons()
+        self.loop_plot.getPlotItem().setMenuEnabled(False)
         self.loop_plot.addLegend(offset=(8, 8))
-        self.loop_target_curve = self.loop_plot.plot(pen=pg.mkPen("#F5B971", width=2, style=QtCore.Qt.DashLine), name="Setpoint")
-        self.loop_max_curve = self.loop_plot.plot(pen=pg.mkPen("#F44747", width=1, style=QtCore.Qt.DotLine), name="+Max Output")
-        self.loop_min_curve = self.loop_plot.plot(pen=pg.mkPen("#F44747", width=1, style=QtCore.Qt.DotLine), name="-Max Output")
-        self.loop_command_curve = self.loop_plot.plot(pen=pg.mkPen("#4DD2FF", width=2), name="Ramp / Command")
-        self.loop_device_curve = self.loop_plot.plot(pen=pg.mkPen("#7AE582", width=2), name="Device Output")
-        self.signal_plot = pg.PlotWidget()
-        self._style_plot(self.signal_plot, title="Incoming Feedback Signal", left_label="Current [A]")
-        self.signal_plot.addLegend(offset=(8, 8))
-        self.signal_curve = self.signal_plot.plot(pen=pg.mkPen("#C792EA", width=2), name="Feedback")
+        self.loop_target_curve = self.loop_plot.plot(
+            pen=pg.mkPen(LIVE_CURVE_PALETTE[2], width=2, style=QtCore.Qt.DashLine),
+            name="Setpoint",
+        )
+        self.loop_command_curve = self.loop_plot.plot(pen=pg.mkPen(LIVE_CURVE_PALETTE[0], width=2), name="Command")
+        self.loop_feedback_curve = self.loop_plot.plot(pen=pg.mkPen(LIVE_CURVE_PALETTE[1], width=2), name="Feedback")
+        self.output_plot = pg.PlotWidget()
+        style_plot_widget(self.output_plot, title="Device Output And Limits", x_label="Time [s]", y_label="Current [A]", min_height=220)
+        self.output_plot.setMouseEnabled(x=True, y=False)
+        self.output_plot.hideButtons()
+        self.output_plot.getPlotItem().setMenuEnabled(False)
+        self.output_plot.addLegend(offset=(8, 8))
+        self.loop_max_curve = self.output_plot.plot(
+            pen=pg.mkPen(COLORS["text_secondary"], width=1, style=QtCore.Qt.DotLine),
+            name="+Limit",
+        )
+        self.loop_min_curve = self.output_plot.plot(
+            pen=pg.mkPen(COLORS["text_secondary"], width=1, style=QtCore.Qt.DotLine),
+            name="-Limit",
+        )
+        self.loop_device_curve = self.output_plot.plot(pen=pg.mkPen(LIVE_CURVE_PALETTE[3], width=2), name="Device Output")
         plots_splitter.addWidget(self.loop_plot)
-        plots_splitter.addWidget(self.signal_plot)
+        plots_splitter.addWidget(self.output_plot)
         plots_splitter.setSizes([330, 230])
         plots_layout.addWidget(plots_splitter)
         monitor_layout.addWidget(plots_group, 1)
 
-        content_splitter.addWidget(controls_panel)
+        content_splitter.addWidget(controls_scroll)
         content_splitter.addWidget(monitor_panel)
         content_splitter.setStretchFactor(0, 0)
         content_splitter.setStretchFactor(1, 1)
-        content_splitter.setSizes([360, 720])
+        content_splitter.setSizes([430, 770])
 
         self.message_label = QtWidgets.QLabel("Ready.")
-        self.message_label.setProperty("class", "secondary")
         self.message_label.setWordWrap(True)
+        self.message_label.setStyleSheet(DETAIL_STYLE)
         layout.addWidget(self.message_label)
         self._refresh_action_labels(active=False, control_state="idle")
+        self._refresh_device_editor_enabled()
+        self._update_connection_monitor()
+        self._update_capacity_summary()
+        self._update_tracking_summary(target_current=None, measured_current=None, active=False)
 
     def _make_spinbox(
         self,
@@ -288,6 +553,30 @@ class PsuControlWindow(QtWidgets.QDialog):
         widget.setAccelerated(True)
         return widget
 
+    def _install_initial_devices(self) -> None:
+        self._device_rows = [self._make_default_device("simulated_sm15", index=1)]
+        self._refresh_device_table(select_index=0)
+
+    def _make_default_device(self, device_type: str, *, index: int | None = None) -> dict[str, Any]:
+        normalized = str(device_type or "simulated_sm15").strip().lower() or "simulated_sm15"
+        index_value = index if index is not None else len(self._device_rows) + 1
+        device_id = f"{'sm15' if normalized == 'sm15' else 'sim'}-{index_value}"
+        options: dict[str, Any] = {}
+        if normalized == "sm15":
+            options = {
+                "host": "",
+                "voltage_compliance_v": 15.0,
+                "timeout_s": 1.0,
+                "watchdog_ms": 1000,
+            }
+        return {
+            "device_id": device_id,
+            "device_type": normalized,
+            "max_output_current_a": 200.0,
+            "share_weight": 1.0,
+            "device_options": options,
+        }
+
     def _create_status_badge(self, text: str, *, minimum_width: int = 110) -> QtWidgets.QLabel:
         label = QtWidgets.QLabel(str(text))
         label.setMinimumWidth(minimum_width)
@@ -299,42 +588,139 @@ class PsuControlWindow(QtWidgets.QDialog):
         label.setText(str(text))
         label.setStyleSheet(self._BADGE_STYLES.get(str(tone or "idle").lower(), self._BADGE_STYLES["idle"]))
 
-    def _create_metric_card(
+    def _create_value_panel(self, title: str, *, large: bool) -> tuple[QtWidgets.QWidget, QtWidgets.QLabel, QtWidgets.QLabel]:
+        frame = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(frame)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        title_label = QtWidgets.QLabel(title)
+        title_label.setStyleSheet(LABEL_STYLE)
+        value_label = QtWidgets.QLabel("-")
+        value_label.setStyleSheet(LARGE_VALUE_STYLE if large else MEDIUM_VALUE_STYLE)
+        value_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        meta_label = QtWidgets.QLabel("-")
+        meta_label.setStyleSheet(DETAIL_STYLE)
+        meta_label.setWordWrap(True)
+        layout.addWidget(title_label)
+        layout.addWidget(value_label)
+        layout.addWidget(meta_label)
+        return frame, value_label, meta_label
+
+    def _create_metric_block(
         self,
         title: str,
         grid: QtWidgets.QGridLayout,
         row: int,
         column: int,
     ) -> QtWidgets.QLabel:
-        frame = QtWidgets.QFrame()
-        frame.setStyleSheet("QFrame { background-color: #1C2433; border: 1px solid #2E3A51; border-radius: 8px; }")
-        card_layout = QtWidgets.QVBoxLayout(frame)
-        card_layout.setContentsMargins(10, 8, 10, 8)
-        card_layout.setSpacing(4)
+        widget = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
         title_label = QtWidgets.QLabel(title)
-        title_label.setStyleSheet("color: #AAB6C8; font-size: 8.5pt; font-weight: 500;")
+        title_label.setStyleSheet(LABEL_STYLE)
         value_label = QtWidgets.QLabel("-")
-        value_label.setStyleSheet("color: #D4DBE5; font-size: 12.5pt; font-weight: 600;")
+        value_label.setStyleSheet(MEDIUM_VALUE_STYLE)
         value_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        card_layout.addWidget(title_label)
-        card_layout.addWidget(value_label)
-        grid.addWidget(frame, row, column)
+        layout.addWidget(title_label)
+        layout.addWidget(value_label)
+        grid.addWidget(widget, row, column)
         return value_label
 
-    def _style_plot(self, plot: pg.PlotWidget, *, title: str, left_label: str) -> None:
-        plot.setBackground("#111823")
-        plot.setTitle(f"<span style='color:#C9D4E5; font-weight:600'>{title}</span>")
-        plot.setLabel("left", left_label, color="#9AA6B8")
-        plot.setLabel("bottom", "Time [s]", color="#9AA6B8")
-        plot.showGrid(x=True, y=True, alpha=0.18)
-        plot.setMouseEnabled(x=True, y=False)
-        plot.hideButtons()
-        plot_item = plot.getPlotItem()
-        plot_item.setMenuEnabled(False)
-        for axis_name in ("left", "bottom"):
-            axis = plot_item.getAxis(axis_name)
-            axis.setTextPen(pg.mkPen("#9AA6B8"))
-            axis.setPen(pg.mkPen("#2E3A51"))
+    def _add_device_dialog(self, *_args: Any) -> None:
+        if self._session_locked:
+            return
+        next_sim_index = len(self._device_rows) + 1
+        dialog = PsuDeviceDialog(self, self._make_default_device("simulated_sm15", index=next_sim_index))
+        if dialog.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        self._device_rows.append(dialog.get_config())
+        self._refresh_device_table(select_index=len(self._device_rows) - 1)
+
+    def _edit_selected_device(self, *_args: Any) -> None:
+        if self._session_locked:
+            return
+        index = self._selected_device_index()
+        if index is None:
+            return
+        device = dict(self._device_rows[index])
+        dialog = PsuDeviceDialog(self, device)
+        if dialog.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        old_device_id = str(self._device_rows[index].get("device_id") or "")
+        self._device_rows[index] = dialog.get_config()
+        new_device_id = str(self._device_rows[index].get("device_id") or "")
+        if old_device_id and old_device_id != new_device_id:
+            self._probe_results_by_id.pop(old_device_id, None)
+            self._live_results_by_id.pop(old_device_id, None)
+        self._refresh_device_table(select_index=index)
+
+    def _remove_selected_device(self, *_args: Any) -> None:
+        if self._session_locked:
+            return
+        index = self._selected_device_index()
+        if index is None:
+            return
+        removed = self._device_rows.pop(index)
+        device_id = str(removed.get("device_id") or "")
+        self._probe_results_by_id.pop(device_id, None)
+        self._live_results_by_id.pop(device_id, None)
+        next_index = min(index, len(self._device_rows) - 1)
+        self._refresh_device_table(select_index=next_index if next_index >= 0 else None)
+
+    def _selected_device_index(self) -> int | None:
+        current_row = self.device_table.currentRow()
+        if current_row < 0 or current_row >= len(self._device_rows):
+            return None
+        return current_row
+
+    def _on_device_selection_changed(self) -> None:
+        self._refresh_device_editor_enabled()
+        self._update_selected_device_status()
+
+    def _refresh_device_table(self, *, select_index: int | None) -> None:
+        self.device_table.blockSignals(True)
+        self.device_table.setRowCount(len(self._device_rows))
+        for row_index, device in enumerate(self._device_rows):
+            probe_row = self._probe_results_by_id.get(str(device.get("device_id") or ""), {})
+            live_row = self._live_results_by_id.get(str(device.get("device_id") or ""), {})
+            host_text = self._device_host_text(device)
+            status_text = (
+                "LIVE"
+                if live_row
+                else ("READY" if probe_row.get("ok") else ("ERROR" if probe_row else "NOT TESTED"))
+            )
+            values = [
+                str(device.get("device_id") or ""),
+                DEVICE_TYPE_LABELS.get(str(device.get("device_type") or ""), str(device.get("device_type") or "")),
+                host_text,
+                self._format_number(device.get("max_output_current_a"), suffix=" A"),
+                status_text,
+            ]
+            for column, value in enumerate(values):
+                item = QtWidgets.QTableWidgetItem(value)
+                if column == 4:
+                    item.setTextAlignment(QtCore.Qt.AlignCenter)
+                self.device_table.setItem(row_index, column, item)
+        self.device_table.blockSignals(False)
+        if select_index is not None and 0 <= select_index < self.device_table.rowCount():
+            self.device_table.selectRow(select_index)
+        elif self.device_table.rowCount() > 0 and self._selected_device_index() is None:
+            self.device_table.selectRow(0)
+        self._update_capacity_summary()
+        self._update_selected_device_status()
+
+    def _device_host_text(self, device: dict[str, Any]) -> str:
+        host = str((device.get("device_options") or {}).get("host") or "").strip()
+        return host if host else "simulated"
+
+    def _refresh_device_editor_enabled(self) -> None:
+        has_selection = self._selected_device_index() is not None
+        editable = has_selection and not self._session_locked
+        self.btn_add_device.setEnabled(not self._session_locked)
+        self.btn_edit_device.setEnabled(editable)
+        self.btn_remove_device.setEnabled(editable)
+        self._refresh_connection_buttons()
 
     def _refresh_action_labels(self, *, active: bool, control_state: str) -> None:
         control_state_normalized = str(control_state or "idle").strip().lower()
@@ -343,14 +729,15 @@ class PsuControlWindow(QtWidgets.QDialog):
         self.btn_resume.setEnabled(active and control_state_normalized == "hold")
         self.btn_end.setEnabled(active)
         self.action_hint_value.setText(
-            "Update target, ramp, or limits live while the session is active."
+            "Device selection and input signal are locked while the session is active."
             if active
-            else "Start a session to begin ramping. The selected parameters will be sent to the PSU service."
+            else "Start a session after device configuration and connection testing are complete."
         )
 
     def _set_connection_state(self, badge_text: str, detail_text: str, tone: str) -> None:
         self._set_status_badge(self.connection_badge, badge_text, tone)
         self.connection_state_value.setText(detail_text)
+        self.connection_summary_value.setText(detail_text)
 
     @staticmethod
     def _service_tone(service_state: str) -> str:
@@ -421,12 +808,20 @@ class PsuControlWindow(QtWidgets.QDialog):
         return sorted(signal_ids)
 
     def run_or_apply(self) -> None:
-        payload = self._build_session_payload()
+        try:
+            payload = self._build_session_payload()
+        except ValueError as exc:
+            detail = str(exc)
+            self.message_label.setText(detail)
+            self._set_connection_state("ERROR", detail, "error")
+            return
         active = self._active_psu_payload()
         try:
             if active is None or str(active.get("state") or "").lower() in {"disabled", "stopped", "failed"}:
                 self._reset_history()
-                response = send_supervisor_command(COMMAND_START_PSU, payload=payload, timeout_s=2.0)
+                self.message_label.setText("Starting PSU session...")
+                QtWidgets.QApplication.processEvents()
+                response = send_supervisor_command(COMMAND_START_PSU, payload=payload, timeout_s=6.0)
             else:
                 response = send_supervisor_command(
                     COMMAND_PSU_CONTROL,
@@ -437,6 +832,7 @@ class PsuControlWindow(QtWidgets.QDialog):
                             "ramp_rate_a_per_s": payload["ramp_rate_a_per_s"],
                             "max_output_current_a": payload["max_output_current_a"],
                             "tick_rate_hz": payload["tick_rate_hz"],
+                            "output_enabled": payload["output_enabled"],
                             "resume": True,
                         },
                     },
@@ -445,10 +841,16 @@ class PsuControlWindow(QtWidgets.QDialog):
         except SupervisorClientError as exc:
             self.message_label.setText(f"Supervisor request failed: {exc}")
             return
+        if isinstance(response, dict) and isinstance(response.get("device_status"), dict):
+            self._store_probe_snapshot(response["device_status"])
         if not response.get("ok"):
-            self.message_label.setText(self._describe_error(response.get("error")))
+            detail = self._describe_error(response.get("error"))
+            self._last_connection_error = detail
+            self.message_label.setText(detail)
+            self._set_connection_state("ERROR", detail, "error")
         else:
-            self.message_label.setText("PSU loop updated.")
+            self._last_connection_error = None
+            self.message_label.setText("PSU session updated.")
         self._last_status = response.get("status") if isinstance(response, dict) else None
         self._apply_status(self._last_status or {})
 
@@ -480,37 +882,46 @@ class PsuControlWindow(QtWidgets.QDialog):
         self._last_status = response.get("status") if isinstance(response, dict) else None
         self._apply_status(self._last_status or {})
 
-    def test_connection(self) -> None:
+    def test_connection(self, *, selected_only: bool) -> None:
+        try:
+            payload = self._build_devices_payload(selected_only=selected_only)
+        except ValueError as exc:
+            detail = str(exc)
+            self._last_connection_error = detail
+            self._set_connection_state("ERROR", detail, "error")
+            self._update_connection_monitor()
+            return
+        self._set_connection_action_busy(True)
+        self._set_connection_state(
+            "TESTING",
+            "Testing selected device..." if selected_only else "Testing all configured devices...",
+            "progress",
+        )
         try:
             response = send_supervisor_command(
                 COMMAND_TEST_PSU_CONNECTION,
-                payload={
-                    "device_type": str(self.device_type_combo.currentData() or "simulated_sm15"),
-                    "max_output_current_a": float(self.max_output_spin.value()),
-                },
-                timeout_s=1.0,
+                payload=payload,
+                timeout_s=4.5,
             )
         except SupervisorClientError as exc:
             detail = f"Request failed: {exc}"
-            self._last_connection_status = None
             self._last_connection_error = detail
             self._set_connection_state("ERROR", detail, "error")
+            self.message_label.setText(detail)
             return
+        finally:
+            self._set_connection_action_busy(False)
+        device_status = response.get("device_status", {}) if isinstance(response, dict) else {}
+        if isinstance(device_status, dict):
+            self._store_probe_snapshot(device_status)
         if not response.get("ok"):
             detail = self._describe_error(response.get("error"))
-            self._last_connection_status = None
             self._last_connection_error = detail
             self._set_connection_state("ERROR", detail, "error")
+            self.message_label.setText(detail)
             return
-        device_status = response.get("device_status", {}) if isinstance(response, dict) else {}
-        self._last_connection_status = device_status if isinstance(device_status, dict) else None
         self._last_connection_error = None
-        self._set_connection_state(
-            "READY",
-            f"Connected | mode={device_status.get('mode', '-')} | output={'ON' if device_status.get('output_enabled') else 'OFF'}",
-            "active",
-        )
-        self._apply_device_snapshot(device_status)
+        self._set_connection_state("READY", self._probe_summary_text(), "active")
         self.message_label.setText("Connection test succeeded.")
 
     def _send_control(self, payload: dict[str, Any]) -> None:
@@ -529,16 +940,68 @@ class PsuControlWindow(QtWidgets.QDialog):
     def _build_session_payload(self) -> dict[str, Any]:
         signal_id = str(self.input_signal_combo.currentData() or PSU_SIMULATED_SIGNAL_ID)
         target_current_a = float(self.target_spin.value())
-        max_output_current_a = max(float(self.max_output_spin.value()), abs(target_current_a), 0.001)
+        device_payload = self._build_devices_payload(selected_only=False)
         return {
-            "device_type": str(self.device_type_combo.currentData() or "simulated_sm15"),
+            **device_payload,
             "input_signal_id": signal_id,
             "target_current_a": target_current_a,
             "ramp_rate_a_per_s": float(self.ramp_spin.value()),
-            "max_output_current_a": max_output_current_a,
             "tick_rate_hz": float(self.tick_rate_spin.value()),
-            "output_enabled": True,
+            "output_enabled": bool(self.output_enabled_checkbox.isChecked()),
             "safe_current_a": 0.0,
+        }
+
+    def _build_devices_payload(self, *, selected_only: bool) -> dict[str, Any]:
+        if not self._device_rows:
+            raise ValueError("Add at least one PSU device first.")
+        indices = [self._selected_device_index()] if selected_only else list(range(len(self._device_rows)))
+        payload_devices: list[dict[str, Any]] = []
+        used_ids: set[str] = set()
+        for index in indices:
+            if index is None:
+                raise ValueError("Select a PSU device first.")
+            device = self._device_rows[index]
+            device_id = str(device.get("device_id") or "").strip()
+            if not device_id:
+                raise ValueError(f"Device {index + 1} is missing a device ID.")
+            if device_id in used_ids:
+                raise ValueError(f"Duplicate PSU device ID: {device_id}")
+            used_ids.add(device_id)
+            device_type = str(device.get("device_type") or "").strip().lower()
+            if not device_type:
+                raise ValueError(f"Device {device_id} is missing a type.")
+            max_output_current_a = float(device.get("max_output_current_a", 0.0))
+            if max_output_current_a <= 0.0:
+                raise ValueError(f"Device {device_id} must have a positive current limit.")
+            options = dict(device.get("device_options") or {})
+            if device_type == "sm15":
+                host = str(options.get("host") or "").strip()
+                if not host:
+                    raise ValueError(f"Device {device_id} is missing an SM15 host.")
+                voltage_compliance = float(options.get("voltage_compliance_v", 0.0))
+                if voltage_compliance <= 0.0:
+                    raise ValueError(f"Device {device_id} needs a positive compliance voltage.")
+                options = {
+                    "host": host,
+                    "voltage_compliance_v": voltage_compliance,
+                    "timeout_s": float(options.get("timeout_s", 1.0)),
+                    "verify_remote": True,
+                    "poll_errors_after_write": True,
+                    "allow_negative_current": False,
+                    **({"watchdog_ms": int(options["watchdog_ms"])} if options.get("watchdog_ms") else {}),
+                }
+            payload_devices.append(
+                {
+                    "device_id": device_id,
+                    "device_type": device_type,
+                    "max_output_current_a": max_output_current_a,
+                    "share_weight": 1.0,
+                    "device_options": options,
+                }
+            )
+        return {
+            "devices": payload_devices,
+            "max_output_current_a": sum(float(device["max_output_current_a"]) for device in payload_devices),
         }
 
     def refresh_status(self) -> None:
@@ -559,34 +1022,36 @@ class PsuControlWindow(QtWidgets.QDialog):
     def _apply_status(self, status: dict[str, Any]) -> None:
         payload = self._active_psu_payload()
         if payload is None:
+            self._live_results_by_id.clear()
+            self._set_session_locked(False)
             self._set_status_badge(self.service_state_value, "DISABLED", "idle")
             self._set_status_badge(self.control_state_value, "IDLE", "idle")
             self._set_status_badge(self.output_state_value, "OFF", "idle")
+            self._update_tracking_summary(target_current=None, measured_current=None, active=False)
             self.measured_value.setText("-")
             self.commanded_value.setText("-")
-            if self._last_connection_status:
-                self._apply_device_snapshot(self._last_connection_status)
-                self._set_connection_state(
-                    "READY",
-                    f"Last test | mode={self._last_connection_status.get('mode', '-')} | "
-                    f"output={'ON' if self._last_connection_status.get('output_enabled') else 'OFF'}",
-                    "active",
-                )
-            else:
-                self._apply_device_snapshot(None)
-            if self._last_connection_error and not self._last_connection_status:
-                self._set_connection_state("ERROR", self._last_connection_error, "error")
-            elif not self._last_connection_status:
-                self._set_connection_state("NOT TESTED", "Connection has not been tested in this session.", "idle")
             self.feedback_value.setText("-")
             self.reason_value.setText("-")
+            self.device_output_value.setText("-")
+            self.device_voltage_value.setText("-")
+            self.device_power_value.setText("-")
+            self.device_mode_value.setText("-")
+            self.device_status_value.setText("-")
+            if self._last_connection_error:
+                self._set_connection_state("ERROR", self._last_connection_error, "error")
+            elif self._probe_results_by_id:
+                self._set_connection_state("READY", self._probe_summary_text(), "active")
+            else:
+                self._set_connection_state("NOT TESTED", "Configure one or more devices, then test connectivity.", "idle")
             self._refresh_action_labels(active=False, control_state="idle")
+            self._update_connection_monitor()
             self._update_plots()
             return
         service_state = str(payload.get("state") or "unknown").upper()
         service_status = payload.get("status") if isinstance(payload.get("status"), dict) else {}
         service_metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
         control_state = str(service_status.get("control_state") or "IDLE").upper()
+        self._set_session_locked(service_state not in {"DISABLED", "STOPPED", "FAILED"})
         self._set_status_badge(self.service_state_value, service_state, self._service_tone(service_state))
         self._set_status_badge(self.control_state_value, control_state, self._control_tone(control_state))
         self._set_status_badge(
@@ -603,24 +1068,32 @@ class PsuControlWindow(QtWidgets.QDialog):
         device_status = service_status.get("device_status", service_metrics.get("device_status"))
         feedback_age = service_status.get("feedback_age_s")
         reason = service_status.get("reason") or payload.get("reason") or service_status.get("failure_reason")
+        self._update_tracking_summary(
+            target_current=service_status.get("target_current_a"),
+            measured_current=measured_current,
+            active=True,
+        )
         self.measured_value.setText(self._format_number(measured_current, suffix=" A"))
         self.commanded_value.setText(self._format_number(command_current, suffix=" A"))
-        self._apply_device_snapshot(
+        self.feedback_value.setText(self._format_number(feedback_age, suffix=" s"))
+        self.reason_value.setText(str(reason or "-"))
+        self.device_output_value.setText(self._format_number(device_current, suffix=" A"))
+        self.device_voltage_value.setText(self._format_number(device_voltage, suffix=" V"))
+        self.device_power_value.setText(self._format_number(device_power, suffix=" W"))
+        self.device_mode_value.setText(str(device_mode or "-"))
+        self.device_status_value.setText(self._format_device_status(device_status))
+        self._store_live_snapshot(
             {
                 "current_readback_a": device_current,
                 "voltage_readback_v": device_voltage,
                 "power_readback_w": device_power,
                 "mode": device_mode,
+                "output_enabled": service_status.get("output_enabled"),
                 "status": device_status,
+                "device_count": service_status.get("device_count", 1),
             }
         )
-        self._set_connection_state(
-            "LIVE",
-            f"Service active | mode={device_mode or '-'} | output={'ON' if service_status.get('output_enabled') else 'OFF'}",
-            "active",
-        )
-        self.feedback_value.setText(self._format_number(feedback_age, suffix=" s"))
-        self.reason_value.setText(str(reason or "-"))
+        self._set_connection_state("LIVE", self._live_summary_text(service_status), "active")
         active = service_state not in {"DISABLED", "STOPPED", "FAILED"}
         self._refresh_action_labels(active=active, control_state=control_state)
         self._append_history(
@@ -631,9 +1104,111 @@ class PsuControlWindow(QtWidgets.QDialog):
             device_current=device_current,
             feedback_current=measured_current,
         )
+        self._update_connection_monitor()
         self._update_plots()
         if isinstance(reason, str) and reason:
             self.message_label.setText(reason)
+
+    def _set_session_locked(self, locked: bool) -> None:
+        self._session_locked = bool(locked)
+        self._refresh_device_editor_enabled()
+        self.input_signal_combo.setEnabled(not self._session_locked)
+        self.btn_refresh_signals.setEnabled(not self._session_locked)
+        self._refresh_connection_buttons()
+
+    def _refresh_connection_buttons(self) -> None:
+        has_devices = bool(self._device_rows)
+        has_selection = self._selected_device_index() is not None
+        enabled = not self._session_locked and not self._connection_busy
+        self.btn_test_selected.setEnabled(enabled and has_selection)
+        self.btn_test_all.setEnabled(enabled and has_devices)
+
+    def _set_connection_action_busy(self, busy: bool) -> None:
+        self._connection_busy = bool(busy)
+        self.btn_test_selected.setText("Testing..." if busy else "Test Selected")
+        self.btn_test_all.setText("Testing..." if busy else "Test All")
+        self._refresh_connection_buttons()
+        if busy:
+            QtWidgets.QApplication.processEvents()
+
+    def _store_probe_snapshot(self, snapshot: dict[str, Any]) -> None:
+        for row in self._extract_device_rows(snapshot):
+            self._probe_results_by_id[str(row.get("device_id") or "")] = row
+        self._update_connection_monitor()
+
+    def _store_live_snapshot(self, snapshot: dict[str, Any]) -> None:
+        self._live_results_by_id.clear()
+        for row in self._extract_device_rows(snapshot):
+            self._live_results_by_id[str(row.get("device_id") or "")] = row
+
+    def _compose_device_monitor_rows(self) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for device in self._device_rows:
+            device_id = str(device.get("device_id") or "")
+            probe_row = self._probe_results_by_id.get(device_id, {})
+            live_row = self._live_results_by_id.get(device_id, {})
+            rows.append(
+                {
+                    "device_id": device_id or "-",
+                    "device_type": str(device.get("device_type") or "simulated_sm15"),
+                    "host": str((device.get("device_options") or {}).get("host") or "").strip(),
+                    "configured_limit_a": float(device.get("max_output_current_a", 0.0)),
+                    "ok": probe_row.get("ok"),
+                    "mode": live_row.get("mode", probe_row.get("mode")),
+                    "output_enabled": live_row.get("output_enabled", probe_row.get("output_enabled")),
+                    "current_readback_a": live_row.get("current_readback_a", probe_row.get("current_readback_a")),
+                    "voltage_readback_v": live_row.get("voltage_readback_v", probe_row.get("voltage_readback_v")),
+                    "power_readback_w": live_row.get("power_readback_w", probe_row.get("power_readback_w")),
+                    "message": live_row.get("message") or probe_row.get("message"),
+                    "status": live_row.get("status", probe_row.get("status")),
+                    "state": "LIVE" if live_row else ("READY" if probe_row.get("ok") else ("ERROR" if probe_row else "NOT TESTED")),
+                }
+            )
+        return rows
+
+    def _update_connection_monitor(self) -> None:
+        rows = self._compose_device_monitor_rows()
+        self.device_summary_value.setText(self._configured_devices_summary())
+        self._refresh_device_table(select_index=self._selected_device_index())
+        self._update_selected_device_status()
+
+    def _update_selected_device_status(self) -> None:
+        index = self._selected_device_index()
+        if index is None or index >= len(self._device_rows):
+            self.selected_device_value.setText("-")
+            self.selected_device_state_value.setText("-")
+            self.selected_device_mode_value.setText("-")
+            self.selected_device_current_value.setText("-")
+            self.selected_device_message_value.setText("No device selected.")
+            return
+        row = self._compose_device_monitor_rows()[index]
+        subtitle = DEVICE_TYPE_LABELS.get(str(row.get("device_type") or ""), str(row.get("device_type") or "-"))
+        if row.get("host"):
+            subtitle = f"{subtitle} | {row['host']}"
+        self.selected_device_value.setText(f"{row.get('device_id') or '-'} | {subtitle}")
+        self.selected_device_state_value.setText(str(row.get("state") or "-"))
+        self.selected_device_mode_value.setText(str(row.get("mode") or "-"))
+        self.selected_device_current_value.setText(self._format_number(row.get("current_readback_a"), suffix=" A"))
+        self.selected_device_message_value.setText(str(row.get("message") or "No measurement yet."))
+
+    def _configured_devices_summary(self) -> str:
+        if not self._device_rows:
+            return "No devices configured."
+        capacity = sum(float(device.get("max_output_current_a", 0.0)) for device in self._device_rows)
+        return f"{len(self._device_rows)} configured device(s), total capacity {self._format_number(capacity, suffix=' A')}."
+
+    def _update_capacity_summary(self) -> None:
+        capacity = sum(float(device.get("max_output_current_a", 0.0)) for device in self._device_rows)
+        if capacity > 0.0:
+            self.max_output_spin.setMaximum(capacity)
+            if float(self.max_output_spin.value()) > capacity:
+                self.max_output_spin.setValue(capacity)
+            self.capacity_summary_value.setText(
+                f"Configured capacity: {self._format_number(capacity, suffix=' A')} total across {len(self._device_rows)} device(s)."
+            )
+        else:
+            self.max_output_spin.setMaximum(999999.0)
+            self.capacity_summary_value.setText("Configured capacity: no active devices.")
 
     def _format_number(self, value: Any, *, suffix: str = "") -> str:
         if value is None:
@@ -672,15 +1247,14 @@ class PsuControlWindow(QtWidgets.QDialog):
 
     def _update_plots(self) -> None:
         x = list(self._history_t_s)
-        y_target = list(self._history_target_a)
         y_max = list(self._history_max_a)
         y_min = [-value for value in y_max]
-        self.loop_target_curve.setData(x, y_target)
+        self.loop_target_curve.setData(x, list(self._history_target_a))
+        self.loop_command_curve.setData(x, list(self._history_command_a))
+        self.loop_feedback_curve.setData(x, list(self._history_feedback_a))
         self.loop_max_curve.setData(x, y_max)
         self.loop_min_curve.setData(x, y_min)
-        self.loop_command_curve.setData(x, list(self._history_command_a))
         self.loop_device_curve.setData(x, list(self._history_device_a))
-        self.signal_curve.setData(x, list(self._history_feedback_a))
 
     def _coerce_float(self, value: Any) -> float:
         try:
@@ -688,13 +1262,90 @@ class PsuControlWindow(QtWidgets.QDialog):
         except (TypeError, ValueError):
             return 0.0
 
-    def _apply_device_snapshot(self, snapshot: dict[str, Any] | None) -> None:
-        snapshot = snapshot if isinstance(snapshot, dict) else {}
-        self.device_output_value.setText(self._format_number(snapshot.get("current_readback_a"), suffix=" A"))
-        self.device_voltage_value.setText(self._format_number(snapshot.get("voltage_readback_v"), suffix=" V"))
-        self.device_power_value.setText(self._format_number(snapshot.get("power_readback_w"), suffix=" W"))
-        self.device_mode_value.setText(str(snapshot.get("mode") or "-"))
-        self.device_status_value.setText(str(snapshot.get("status") or "-"))
+    def _format_device_status(self, status: Any) -> str:
+        if not isinstance(status, dict):
+            return str(status or "-")
+        devices = status.get("devices")
+        if isinstance(devices, list) and devices:
+            parts: list[str] = []
+            for item in devices:
+                if not isinstance(item, dict):
+                    continue
+                device_id = str(item.get("device_id") or "?")
+                mode = str(item.get("mode") or "-")
+                current = self._format_number(item.get("current_readback_a"), suffix=" A")
+                parts.append(f"{device_id}:{mode}:{current}")
+            return " | ".join(parts) if parts else str(status)
+        return str(status)
+
+    def _extract_device_rows(self, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+        devices = snapshot.get("devices")
+        if isinstance(devices, list):
+            return [item for item in devices if isinstance(item, dict)]
+        status = snapshot.get("status")
+        if isinstance(status, dict):
+            nested = status.get("devices")
+            if isinstance(nested, list):
+                return [item for item in nested if isinstance(item, dict)]
+        if snapshot:
+            return [
+                {
+                    "device_id": str(snapshot.get("device_id") or "psu-1"),
+                    "host": snapshot.get("host"),
+                    "ok": snapshot.get("status", {}).get("probe_ok", True) if isinstance(snapshot.get("status"), dict) else True,
+                    "mode": snapshot.get("mode"),
+                    "output_enabled": snapshot.get("output_enabled"),
+                    "current_readback_a": snapshot.get("current_readback_a"),
+                    "voltage_readback_v": snapshot.get("voltage_readback_v"),
+                    "power_readback_w": snapshot.get("power_readback_w"),
+                    "message": snapshot.get("message") or self._format_device_status(snapshot.get("status")),
+                    "status": snapshot.get("status"),
+                }
+            ]
+        return []
+
+    def _update_tracking_summary(
+        self,
+        *,
+        target_current: Any,
+        measured_current: Any,
+        active: bool,
+    ) -> None:
+        if not active:
+            self.target_focus_value.setText("-")
+            self.target_focus_meta.setText("Requested current.")
+            self.measured_focus_value.setText("-")
+            self.measured_focus_meta.setText("Live feedback signal.")
+            self.error_summary_value.setText("Error: -")
+            return
+        target = self._coerce_float(target_current)
+        measured = self._coerce_float(measured_current)
+        delta = target - measured
+        self.target_focus_value.setText(self._format_number(target, suffix=" A"))
+        self.target_focus_meta.setText("Operator setpoint.")
+        self.measured_focus_value.setText(self._format_number(measured, suffix=" A"))
+        self.measured_focus_meta.setText("Selected feedback signal.")
+        self.error_summary_value.setText(f"Error: {self._format_number(delta, suffix=' A')}")
+
+    def _live_summary_text(self, service_status: dict[str, Any]) -> str:
+        device_count = int(service_status.get("device_count", max(len(self._device_rows), 1)) or 1)
+        output_text = "ON" if service_status.get("output_enabled") else "OFF"
+        mode = str(service_status.get("device_mode") or "-")
+        return f"Session active on {device_count} device(s) | mode {mode} | output {output_text}."
+
+    def _probe_summary_text(self) -> str:
+        rows = self._compose_device_monitor_rows()
+        if not rows:
+            return "No devices configured."
+        ready = sum(1 for row in rows if row.get("ok"))
+        failed = sum(1 for row in rows if row.get("state") == "ERROR")
+        untested = sum(1 for row in rows if row.get("state") == "NOT TESTED")
+        parts = [f"{ready}/{len(rows)} ready"]
+        if failed:
+            parts.append(f"{failed} failed")
+        if untested:
+            parts.append(f"{untested} untested")
+        return ", ".join(parts) + "."
 
     def _reset_history(self) -> None:
         self._history_started_s = None
@@ -712,4 +1363,10 @@ class PsuControlWindow(QtWidgets.QDialog):
                 f"{text}. The supervisor is likely still running an older process image. "
                 "Restart the supervisor once, then retry."
             )
+        if text.startswith("psu_connection_failed:"):
+            return text[len("psu_connection_failed:") :].strip() or "PSU connection failed."
+        if text.startswith("invalid_psu_request:"):
+            return text[len("invalid_psu_request:") :].strip() or text
+        if text.startswith("psu_start_failed:"):
+            return text[len("psu_start_failed:") :].strip() or "Failed to start PSU service."
         return text

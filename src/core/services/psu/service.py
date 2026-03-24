@@ -20,7 +20,7 @@ from .contracts import (
     PsuSessionRequest,
 )
 from .control import LinearPsuController
-from .devices import AbstractPsuDevice, create_psu_device
+from .devices import AbstractPsuDevice, create_psu_device_group
 
 logger = logging.getLogger(__name__)
 
@@ -140,11 +140,7 @@ def run_psu_service(
     latest_feedback_timestamp_s: float | None = None
     latest_reason: str | None = None
     try:
-        device = create_psu_device(
-            session.device_type,
-            max_output_current_a=session.max_output_current_a,
-            options=session.device_options,
-        )
+        device = create_psu_device_group(session.devices)
         device.connect()
         if not session.is_simulated_input:
             if not config_path:
@@ -166,6 +162,7 @@ def run_psu_service(
             event="psu_service_started",
             payload={
                 "device_type": session.device_type,
+                "device_count": len(session.devices),
                 "input_signal_id": session.input_signal_id,
             },
         )
@@ -249,6 +246,7 @@ def run_psu_service(
                     status={
                         "config_path": str(config_path) if config_path else None,
                         "device_type": session.device_type,
+                        "device_count": len(session.devices),
                         "input_signal_id": session.input_signal_id,
                         "control_state": decision.control_state.value,
                         "target_current_a": controller.target_current_a,
@@ -304,6 +302,7 @@ def run_psu_service(
                 status={
                     "config_path": str(config_path) if config_path else None,
                     "device_type": session.device_type,
+                    "device_count": len(session.devices),
                     "input_signal_id": session.input_signal_id,
                     "control_state": PsuControlState.IDLE.value,
                 },
@@ -357,10 +356,17 @@ def _drain_psu_commands(
                     if tick_rate <= 0:
                         raise ValueError("tick_rate_hz must be > 0")
                     session.tick_rate_hz = tick_rate
+                max_output_current_a_raw = command.payload.get("max_output_current_a")
+                max_output_current_a = None
+                if max_output_current_a_raw is not None:
+                    max_output_current_a = min(
+                        float(max_output_current_a_raw),
+                        session.max_output_current_a,
+                    )
                 controller.update(
                     target_current_a=command.payload.get("target_current_a"),
                     ramp_rate_a_per_s=command.payload.get("ramp_rate_a_per_s"),
-                    max_output_current_a=command.payload.get("max_output_current_a"),
+                    max_output_current_a=max_output_current_a,
                     measured_current_a=measured_current_a,
                     output_enabled=command.payload.get("output_enabled"),
                     resume=bool(command.payload.get("resume", False)),
