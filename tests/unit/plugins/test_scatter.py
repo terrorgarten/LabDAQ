@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from src.core.models import ReadMode, SampleChunk
-from src.plugins.scatter import VoltageCurrentScatterPlugin
+from scatter import VoltageCurrentScatterPlugin
 
 
 def _chunk(signal_id: str, t0: float, dt: float | None, values: list[float]) -> SampleChunk:

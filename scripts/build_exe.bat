@@ -15,6 +15,11 @@ set "BUILD_DIR=%PROJECT_ROOT%\build"
 set "DIST_DIR=%PROJECT_ROOT%\dist"
 set "STAGING_DIR=%DIST_DIR%\labdaq"
 set "VERSIONED_DIR=%DIST_DIR%\labdaq-%VERSION%"
+set "INTERNAL_DIR=%VERSIONED_DIR%\_internal"
+set "INTERNAL_PLUGIN_DIR=%INTERNAL_DIR%\plugins"
+set "INTERNAL_PLUGIN_SDK_DIR=%INTERNAL_DIR%\plugin_sdk"
+set "PLUGIN_DIR=%VERSIONED_DIR%\plugins"
+set "PLUGIN_SDK_DIR=%VERSIONED_DIR%\plugin_sdk"
 set "NETWORK_DIR=X:\03- Lab Equipment\DAQ-Software\LabDAQ"
 set "NETWORK_TARGET=%NETWORK_DIR%\labdaq-%VERSION%"
 set "CAN_UPLOAD=0"
@@ -77,6 +82,19 @@ echo Cleaning previous build artifacts...
 if exist "%BUILD_DIR%" rmdir /s /q "%BUILD_DIR%"
 if exist "%STAGING_DIR%" rmdir /s /q "%STAGING_DIR%"
 if exist "%VERSIONED_DIR%" rmdir /s /q "%VERSIONED_DIR%"
+if exist "%BUILD_DIR%\" (
+    echo ERROR: Could not remove build directory: %BUILD_DIR%
+    goto :fail
+)
+if exist "%STAGING_DIR%\" (
+    echo ERROR: Could not remove staging directory: %STAGING_DIR%
+    goto :fail
+)
+if exist "%VERSIONED_DIR%\" (
+    echo ERROR: Could not remove previous versioned output: %VERSIONED_DIR%
+    echo Close any running executables or Explorer windows using that folder and try again.
+    goto :fail
+)
 
 echo.
 echo Building LabDAQ executable...
@@ -96,9 +114,23 @@ if not exist "%STAGING_DIR%\" (
     goto :fail
 )
 
-move "%STAGING_DIR%" "%VERSIONED_DIR%" >nul
+echo Creating versioned output folder...
+mkdir "%VERSIONED_DIR%"
 if errorlevel 1 (
     echo ERROR: Failed to create versioned output folder: %VERSIONED_DIR%
+    goto :fail
+)
+
+echo Copying staged build into versioned output...
+robocopy "%STAGING_DIR%" "%VERSIONED_DIR%" /MIR /R:2 /W:2 /NFL /NDL /NP >nul
+if errorlevel 8 (
+    echo ERROR: Failed to copy staged build into versioned output folder.
+    goto :fail
+)
+
+rmdir /s /q "%STAGING_DIR%"
+if exist "%STAGING_DIR%\" (
+    echo ERROR: Failed to remove staging directory after packaging: %STAGING_DIR%
     goto :fail
 )
 
@@ -106,6 +138,46 @@ echo.
 echo Finalizing deployment package...
 if not exist "%VERSIONED_DIR%\configs" mkdir "%VERSIONED_DIR%\configs"
 if not exist "%VERSIONED_DIR%\data" mkdir "%VERSIONED_DIR%\data"
+
+echo Promoting packaged plugin assets to deployment root...
+if exist "%INTERNAL_PLUGIN_DIR%\" (
+    robocopy "%INTERNAL_PLUGIN_DIR%" "%PLUGIN_DIR%" /MIR /R:2 /W:2 /NFL /NDL /NP >nul
+    if errorlevel 8 (
+        echo ERROR: Failed to copy packaged plugins to deployment root.
+        goto :fail
+    )
+    rmdir /s /q "%INTERNAL_PLUGIN_DIR%"
+)
+if exist "%INTERNAL_PLUGIN_SDK_DIR%\" (
+    robocopy "%INTERNAL_PLUGIN_SDK_DIR%" "%PLUGIN_SDK_DIR%" /MIR /R:2 /W:2 /NFL /NDL /NP >nul
+    if errorlevel 8 (
+        echo ERROR: Failed to copy packaged plugin SDK to deployment root.
+        goto :fail
+    )
+    rmdir /s /q "%INTERNAL_PLUGIN_SDK_DIR%"
+)
+
+echo Validating packaged plugin assets...
+if not exist "%PLUGIN_DIR%\" (
+    echo ERROR: Missing packaged plugin directory: %PLUGIN_DIR%
+    goto :fail
+)
+if not exist "%PLUGIN_SDK_DIR%\" (
+    echo ERROR: Missing packaged plugin SDK directory: %PLUGIN_SDK_DIR%
+    goto :fail
+)
+if not exist "%PLUGIN_SDK_DIR%\labdaq_plugin_sdk.py" (
+    echo ERROR: Missing SDK module in packaged plugin SDK folder.
+    goto :fail
+)
+if not exist "%PLUGIN_SDK_DIR%\verify_plugin.py" (
+    echo ERROR: Missing plugin verifier CLI in packaged plugin SDK folder.
+    goto :fail
+)
+if not exist "%PLUGIN_SDK_DIR%\AGENTS.md" (
+    echo ERROR: Missing AI authoring guide in packaged plugin SDK folder.
+    goto :fail
+)
 
 echo Copying configuration files...
 pushd "%PROJECT_ROOT%"
@@ -137,11 +209,15 @@ echo.
 echo Executable location: %VERSIONED_DIR%
 echo GUI executable: %VERSIONED_DIR%\labdaq.exe
 echo CLI executable: %VERSIONED_DIR%\labdaq-cli.exe
+echo Native plugins folder: %PLUGIN_DIR%
+echo Detached plugin SDK: %PLUGIN_SDK_DIR%
 echo.
 echo Usage:
 echo   1. Double-click labdaq.exe to launch the GUI.
 echo   2. Use CLI control: labdaq-cli.exe ctl status
 echo   3. Start headless run: labdaq-cli.exe run configs\system.example.yaml
+echo   4. Author custom plugins with plugin_sdk\README.md and verify_plugin.py
+echo   5. Copy verified plugin files into plugins\
 echo.
 pause
 exit /b 0

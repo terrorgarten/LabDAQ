@@ -8,9 +8,13 @@ from uuid import uuid4
 
 import pytest
 
-SRC_PATH = Path(__file__).resolve().parent.parent / "src"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+SRC_PATH = PROJECT_ROOT / "src"
 if str(SRC_PATH) not in sys.path:
-    sys.path.insert(0, str(SRC_PATH))
+    sys.path.insert(1, str(SRC_PATH))
 
 TEST_TMP_ROOT = Path(__file__).resolve().parent.parent / ".tmp_test_fixtures"
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from pathlib import Path
 import re
 import time
 import webbrowser
@@ -24,6 +25,7 @@ from src.drivers.registry import (
     get_driver_name,
 )
 from src.drivers.session.factory import create_session
+from src.plugins.registry import describe_plugin_sources, get_default_plugin_dir
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     FormattedSpinBox,
@@ -36,6 +38,7 @@ from .config_dialogs import (
     PlotConfigDialog,
     PlotGroupDialog,
     PluginConfigDialog,
+    PluginSourceDialog,
     SignalConfigDialog,
 )
 from .config_widgets import (
@@ -121,6 +124,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.signals: List[Dict[str, Any]] = []
         self.plots: List[Dict[str, Any]] = []
         self.plugins: List[Dict[str, Any]] = []
+        self.plugin_search_paths: List[str] = []
+        self.config_source_path: Optional[Path] = None
         self.plot_groups: List[Dict[str, Any]] = []  # New: plot groups for multi-window UI
         self._runtime_locked = False
         self.csv_config: Dict[str, Any] = {
@@ -278,6 +283,15 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plugin_layout.setSpacing(12)
         plugin_layout.setContentsMargins(12, 12, 12, 12)
 
+        self.plugin_sources_label = QtWidgets.QLabel()
+        self.plugin_sources_label.setWordWrap(True)
+        self.plugin_sources_label.setTextFormat(QtCore.Qt.RichText)
+        self.plugin_sources_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.plugin_sources_label.setStyleSheet(
+            "padding: 8px 12px; color: #D7E0EF; background-color: #252526; border: 1px solid #3E3E42; border-radius: 4px;"
+        )
+        plugin_layout.addWidget(self.plugin_sources_label)
+
         self.plugin_table = QtWidgets.QTableWidget()
         self.plugin_table.setColumnCount(3)
         self.plugin_table.setHorizontalHeaderLabels(["Type", "Inputs", "Outputs"])
@@ -301,6 +315,8 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_edit_plugin.clicked.connect(self._edit_plugin)
         self.btn_dup_plugin = QtWidgets.QPushButton("Duplicate Plugin")
         self.btn_dup_plugin.clicked.connect(self._duplicate_plugin)
+        self.btn_plugin_sources = QtWidgets.QPushButton("Plugin Sources...")
+        self.btn_plugin_sources.clicked.connect(self._open_plugin_sources_dialog)
         self.btn_remove_plugin = QtWidgets.QPushButton("Remove Plugin")
         self.btn_remove_plugin.clicked.connect(self._remove_plugin)
 
@@ -308,14 +324,9 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         plugin_btns.addWidget(self.btn_edit_plugin)
         plugin_btns.addWidget(self.btn_dup_plugin)
         plugin_btns.addWidget(self.btn_remove_plugin)
+        plugin_btns.addStretch(1)
+        plugin_btns.addWidget(self.btn_plugin_sources)
         plugin_layout.addLayout(plugin_btns)
-
-        # Help text at bottom
-        plugin_help = create_help_label(
-            "Add data processing plugins to create derived signals (e.g., multiply voltage x current to get power). "
-            "Plugin outputs can be used in plots just like regular signals."
-        )
-        plugin_layout.addWidget(plugin_help)
 
         self.tabs.addTab(plugin_tab, "Plugins")
 
@@ -655,6 +666,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self.btn_edit_plugin.setEnabled(editable and has_plugin_selection)
         self.btn_dup_plugin.setEnabled(editable and has_plugin_selection)
         self.btn_remove_plugin.setEnabled(editable and has_plugin_selection)
+        self.btn_plugin_sources.setEnabled(True)
 
         self.btn_edit_plot.setEnabled(editable and has_plot_selection)
         self.btn_dup_plot.setEnabled(editable and has_plot_selection)
@@ -1409,6 +1421,52 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         self._refresh_summary_banner()
         self._update_action_buttons_state()
 
+    def _refresh_plugin_search_path_list(self) -> None:
+        system_library = self._plugin_system_library_path()
+        extra_count = len(self.plugin_search_paths)
+        source_infos = describe_plugin_sources(self._resolved_plugin_search_paths())
+        plugin_count = len({plugin for info in source_infos for plugin in info.plugin_types})
+        summary_html = (
+            f"<b>Plugin Library</b> &nbsp; "
+            f"<span style='color:#9D9D9D;'>types</span> <b>{plugin_count}</b> &nbsp; "
+            f"<span style='color:#9D9D9D;'>extra sources</span> <b>{extra_count}</b><br>"
+            f"<span style='color:#9D9D9D;'>system</span> "
+            f"<span style=\"font-family:'Consolas','Courier New',monospace; color:#DCDCAA;\">{system_library}</span>"
+        )
+        tooltip_lines = [
+            f"System library: {system_library}",
+            f"Loaded plugin types: {plugin_count}",
+            f"Extra sources: {extra_count}",
+        ]
+        if self.plugin_search_paths:
+            tooltip_lines.append("Configured extra sources:")
+            tooltip_lines.extend(f"  • {path}" for path in self.plugin_search_paths)
+        self.plugin_sources_label.setText(summary_html)
+        self.plugin_sources_label.setToolTip("\n".join(tooltip_lines))
+        self._update_action_buttons_state()
+
+    def set_config_source_path(self, path: str | Path | None) -> None:
+        self.config_source_path = Path(path) if path else None
+        self._refresh_plugin_search_path_list()
+
+    def _plugin_system_library_path(self) -> str:
+        return str(get_default_plugin_dir())
+
+    def _resolved_plugin_search_paths(self) -> List[str]:
+        resolved: List[str] = []
+        seen: set[str] = set()
+        base_dir = self.config_source_path.parent if self.config_source_path is not None else None
+        for raw_path in self.plugin_search_paths:
+            candidate = Path(raw_path).expanduser()
+            if not candidate.is_absolute() and base_dir is not None:
+                candidate = (base_dir / candidate).resolve(strict=False)
+            key = str(candidate.resolve(strict=False)).casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            resolved.append(str(candidate))
+        return resolved
+
     def _get_all_signal_ids(self) -> List[str]:
         ids = [
             self._normalize_id(s.get("id", ""))
@@ -1426,7 +1484,11 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if not self._ensure_editable():
             return
         available = self._get_all_signal_ids()
-        dlg = PluginConfigDialog(self, available_signals=available)
+        dlg = PluginConfigDialog(
+            self,
+            available_signals=available,
+            search_paths=self._resolved_plugin_search_paths(),
+        )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             plugin_cfg = self._normalize_and_validate_plugin_config(dlg.get_config())
             if plugin_cfg is None:
@@ -1444,7 +1506,12 @@ class ConfigEditorWidget(QtWidgets.QWidget):
 
         plugin = copy.deepcopy(self.plugins[row])
         available = self._get_all_signal_ids()
-        dlg = PluginConfigDialog(self, plugin, available_signals=available)
+        dlg = PluginConfigDialog(
+            self,
+            plugin,
+            available_signals=available,
+            search_paths=self._resolved_plugin_search_paths(),
+        )
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
             updated_plugin = self._normalize_and_validate_plugin_config(
                 dlg.get_config(),
@@ -1992,6 +2059,22 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             self._refresh_groups_table()
             self.config_changed.emit()
 
+    def _open_plugin_sources_dialog(self) -> None:
+        dlg = PluginSourceDialog(
+            self,
+            plugin_search_paths=self.plugin_search_paths,
+            config_base_dir=self.config_source_path.parent if self.config_source_path else None,
+            editable=not self._runtime_locked,
+        )
+        if dlg.exec_() != QtWidgets.QDialog.Accepted:
+            return
+        updated_paths = dlg.get_search_paths()
+        if updated_paths == self.plugin_search_paths:
+            return
+        self.plugin_search_paths = updated_paths
+        self._refresh_plugin_search_path_list()
+        self.config_changed.emit()
+
     def _edit_group(self):
         """Edit an existing plot group."""
         if not self._ensure_editable():
@@ -2453,7 +2536,7 @@ class ConfigEditorWidget(QtWidgets.QWidget):
             ),
             "notifications": self.notifications_widget.get_config(),
             "ui": ui_cfg,
-            "plugins": {"search_path": [], "global_plugins": self.plugins},
+            "plugins": {"search_path": list(self.plugin_search_paths), "global_plugins": self.plugins},
         }
 
     def get_notification_runtime_secrets(self) -> Dict[str, Any]:
@@ -2516,11 +2599,18 @@ class ConfigEditorWidget(QtWidgets.QWidget):
         if isinstance(plugins_config, list):
             # Handle legacy or simple list format if any
             self.plugins = plugins_config
+            self.plugin_search_paths = []
         else:
             self.plugins = plugins_config.get("global_plugins", [])
+            self.plugin_search_paths = [
+                str(path).strip()
+                for path in plugins_config.get("search_path", [])
+                if str(path).strip()
+            ]
 
         self._refresh_device_table()
         self._refresh_signal_table()
+        self._refresh_plugin_search_path_list()
         self._refresh_plugin_table()
         self._refresh_plot_table()
         self._refresh_groups_table()

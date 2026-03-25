@@ -10,6 +10,7 @@ from .device_config_dialog import DeviceConfigDialog
 from .plot_config_dialog import PlotConfigDialog
 from .plot_group_dialog import PlotGroupDialog
 from .plugin_config_dialog import PluginConfigDialog
+from .plugin_source_dialog import PluginSourceDialog
 from .signal_config_dialog import SignalConfigDialog
 
 __all__ = [
@@ -17,5 +18,6 @@ __all__ = [
     "DeviceConfigDialog",
     "PlotConfigDialog",
     "PluginConfigDialog",
+    "PluginSourceDialog",
     "PlotGroupDialog",
 ]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 import pyvisa
 
@@ -21,15 +21,11 @@ from src.drivers.session.factory import device_uses_visa
 from src.drivers.base import BaseReadDevice
 from src.plugins.base import BaseSignalPlugin
 from src.plugins.registry import create_plugin_instance
-from src.plugins.worker import PluginWorker
-
-# Auto-load built-in plugins
-try:
-    import src.plugins.builtin  # noqa: F401
-except ImportError:
-    pass
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from src.plugins.worker import PluginWorker
 
 
 class AcquisitionOrchestrator:
@@ -154,7 +150,13 @@ class AcquisitionOrchestrator:
 
         for plugin_cfg in self.config.plugins.global_plugins:
             try:
-                plugin_instance = create_plugin_instance(plugin_cfg.type, plugin_cfg.model_dump())
+                from src.plugins.worker import PluginWorker
+
+                plugin_instance = create_plugin_instance(
+                    plugin_cfg.type,
+                    plugin_cfg.model_dump(),
+                    search_paths=self.config.plugins.search_path,
+                )
 
                 policy = self._resolve_plugin_policy(plugin_cfg)
                 try:

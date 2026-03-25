@@ -23,7 +23,7 @@ class BaseSignalPlugin(ABC):
     """
 
     def __init__(self, config: Dict[str, Any]) -> None:
-        """Initialize with configuration dictionary (params from YAML)."""
+        """Initialize with configuration dictionary."""
         self.config = config
         self.params = config.get("params", {})
 

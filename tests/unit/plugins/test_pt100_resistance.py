@@ -2,7 +2,7 @@
 
 import numpy as np
 from src.core.models import ReadMode, SampleChunk
-from src.plugins.pt100 import (
+from pt100 import (
     Pt100ResistancePlugin,
     calculate_pt100_temperature,
 )

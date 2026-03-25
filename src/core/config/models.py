@@ -363,6 +363,8 @@ class SystemConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_references(self) -> "SystemConfig":
+        from src.plugins.registry import list_registered_plugins
+
         device_ids = [d.id for d in self.devices]
         device_id_set = set(device_ids)
         device_duplicates = [did for did, count in Counter(device_ids).items() if count > 1]
@@ -404,6 +406,20 @@ class SystemConfig(BaseModel):
                 msg = f"Device {device} channel {channel} has duplicate readouts: signals {sigs}"
                 raise ValueError(msg)
 
+        available_plugins = set(list_registered_plugins(self.plugins.search_path))
+        missing_plugin_types = sorted(
+            {
+                plugin_cfg.type
+                for plugin_cfg in self.plugins.global_plugins
+                if str(plugin_cfg.type).strip() and plugin_cfg.type not in available_plugins
+            }
+        )
+        if missing_plugin_types:
+            missing_list = ", ".join(missing_plugin_types)
+            raise ValueError(
+                f"Configuration references plugin type(s) that are not currently loaded: {missing_list}"
+            )
+
         if self.ui.plots:
             known_signals = {sig.id for sig in self.signals}
             for plugin_cfg in self.plugins.global_plugins:
@@ -427,6 +443,18 @@ class SystemConfig(BaseModel):
 class SystemConfigFile(RootModel[SystemConfig]):
     @classmethod
     def load(cls, path: str | Path) -> SystemConfig:
-        with open(path, "r", encoding="utf-8") as fh:
+        config_path = Path(path)
+        with open(config_path, "r", encoding="utf-8") as fh:
             raw = yaml.safe_load(fh)
+        plugins_cfg = raw.get("plugins") if isinstance(raw, dict) else None
+        if isinstance(plugins_cfg, dict):
+            search_path = plugins_cfg.get("search_path")
+            if isinstance(search_path, list):
+                plugins_cfg["search_path"] = [
+                    str((config_path.parent / str(item)).resolve())
+                    if str(item).strip() and not Path(str(item)).expanduser().is_absolute()
+                    else str(Path(str(item)).expanduser())
+                    for item in search_path
+                    if str(item).strip()
+                ]
         return SystemConfig.model_validate(raw)

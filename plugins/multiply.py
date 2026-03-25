@@ -5,9 +5,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 
-from src.core.models import ReadMode, SampleChunk
-from src.plugins.base import BaseSignalPlugin
-from src.plugins.registry import register_plugin
+from plugin_sdk.labdaq_plugin_sdk import BaseSignalPlugin, ReadMode, SampleChunk, register_plugin
 
 logger = logging.getLogger(__name__)
 

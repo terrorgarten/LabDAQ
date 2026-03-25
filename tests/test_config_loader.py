@@ -202,6 +202,56 @@ def test_ui_debug_monitor_fields_load(tmp_path: Path) -> None:
     assert cfg.ui.debug_stale_warn_s == 4.0
 
 
+def test_plugin_search_path_is_resolved_relative_to_config_file(tmp_path: Path) -> None:
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    content = f"""
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: sig1
+        device: dev1
+        channel: ch1
+        unit: V
+    plugins:
+      search_path:
+        - {plugin_dir.name}
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    cfg = load_system_config(file_path)
+
+    assert cfg.plugins.search_path == [str(plugin_dir.resolve())]
+
+
+def test_config_rejects_missing_plugin_type(tmp_path: Path) -> None:
+    content = """
+    devices:
+      - id: dev1
+        resource: TCPIP0::1::INSTR
+    signals:
+      - id: raw_signal
+        device: dev1
+        channel: ch1
+        unit: V
+    plugins:
+      global_plugins:
+        - id: missing_plugin
+          type: definitely_not_loaded
+          inputs: [raw_signal]
+          outputs:
+            - id: derived_signal
+          params: {}
+    """
+    file_path = tmp_path / "config.yaml"
+    file_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="not currently loaded"):
+        load_system_config(file_path)
+
+
 def test_notifications_fields_load(tmp_path: Path) -> None:
     content = """
     devices:

@@ -3,9 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from src.core.models import SampleChunk
-from src.plugins.base import BaseSignalPlugin
-from src.plugins.registry import register_plugin
+from plugin_sdk.labdaq_plugin_sdk import BaseSignalPlugin, SampleChunk, register_plugin
 
 logger = logging.getLogger(__name__)
 

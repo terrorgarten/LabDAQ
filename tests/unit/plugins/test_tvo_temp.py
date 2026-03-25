@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from src.core.models import ReadMode, SampleChunk
-from src.plugins.tvo_temp import (
+from tvo_temp import (
     TVO_CALIBRATION_DATA,
     TVO_SERIAL_NUMBERS,
     TvoTempPlugin,

@@ -2,7 +2,7 @@
 
 import numpy as np
 from src.core.models import ReadMode, SampleChunk
-from src.plugins.pt_100_current import Pt100CurrentPlugin
+from pt_100_current import Pt100CurrentPlugin
 
 
 def test_plugin_describe():

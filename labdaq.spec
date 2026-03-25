@@ -4,6 +4,7 @@ PyInstaller spec file for LabDAQ
 Builds a single-folder executable that supports multiprocessing and UI.
 """
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from pathlib import Path
 import sys
 import os
 
@@ -69,6 +70,7 @@ hiddenimports = [
     'src.ui.configuration.plot_config_dialog',
     'src.ui.configuration.plot_group_dialog',
     'src.ui.configuration.plugin_config_dialog',
+    'src.ui.configuration.plugin_source_dialog',
     'src.ui.configuration.signal_config_dialog',
     # Drivers
     'src.drivers.daq6510',
@@ -79,9 +81,10 @@ hiddenimports = [
     'src.drivers.registry',
     'src.drivers.session.visa_session',
     # Plugins
+    'src.plugin_api',
+    'src.plugins.api',
     'src.plugins.base',
     'src.plugins.registry',
-    'src.plugins.builtin',
     'src.plugins.worker',
     # PyQt5 and PyQtGraph
     'PyQt5.QtCore',
@@ -96,7 +99,6 @@ hiddenimports = [
     'pydantic_core',
     'yaml',
     'pyvisa',
-    'pyvisa_py',
 ]
 
 # Add all pyvisa backends
@@ -106,7 +108,9 @@ hiddenimports.extend(collect_submodules('pyqtgraph'))
 # Data files to include
 datas = [('labdaq.ico', '.')]
 datas += collect_data_files('pyvisa')
-datas += collect_data_files('pyvisa_py')
+datas += [(str(path), 'plugins') for path in Path('plugins').glob('*.py')]
+datas += [(str(path), 'plugins') for path in Path('plugins').glob('*.md')]
+datas += [(str(path), 'plugin_sdk') for path in Path('plugin_sdk').glob('*')]
 
 a = Analysis(
     ['src/cli.py'],

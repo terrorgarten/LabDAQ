@@ -13,6 +13,7 @@ from typing import Optional
 
 import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
+from src.core.config.loader import load_system_config
 from src.core.config.models import DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS
 from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.output_paths import extract_csv_output_directory, resolve_run_configs_dir
@@ -46,7 +47,7 @@ from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.12.3-beta"
+VERSION = "v0.13.3-beta"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"
@@ -320,6 +321,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Config Editor
         self.config_editor = ConfigEditorWidget()
+        self.config_editor.set_config_source_path(None)
         self.config_editor.scan_requested.connect(self.scan_devices)
         self.config_editor.config_changed.connect(self.on_config_changed)
         layout.addWidget(self.config_editor)
@@ -1118,8 +1120,10 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         if path:
             try:
-                with open(path, "r") as f:
+                load_system_config(Path(path))
+                with open(path, "r", encoding="utf-8") as f:
                     config = yaml.safe_load(f)
+                self.config_editor.set_config_source_path(path)
                 self.config_editor.load_config(config)
 
                 self.current_config_path = Path(path)
@@ -1142,6 +1146,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     yaml.dump(config, f, sort_keys=False)
 
                 self.current_config_path = Path(path)
+                self.config_editor.set_config_source_path(path)
                 self.config_dirty = False
                 self.setWindowTitle(
                     f"LabDAQ Control Center {VERSION} - {self.current_config_path.name}"
@@ -1179,6 +1184,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.config_editor.clear_configuration()
         self.current_config_path = None
+        self.config_editor.set_config_source_path(None)
         self.on_config_changed()
         self.status_bar.showMessage("Configuration cleared")
 

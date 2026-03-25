@@ -213,17 +213,26 @@ ui:
 
 ### Plugin Configuration
 
-Built-in plugin function:
+LabDAQ now loads Python plugin scripts at runtime from plugin folders. The executable ships with its native plugin library in the top-level `plugins` folder next to `labdaq.exe`, and a config can add extra folders through `plugins.search_path` so operators can drop in new `.py` plugin files without rebuilding LabDAQ. In the Configuration UI, use `Plugin Sources...` on the Plugins tab to inspect the system library, see which plugin types are currently available, and add extra source folders. The distribution also includes a detached `plugin_sdk` folder with `labdaq_plugin_sdk.py`, `verify_plugin.py`, `example_plugin.py`, and `AGENTS.md` for standalone plugin authoring.
+
+Bundled plugin types include:
 - **Shunt Current** (`shunt_current`): Calculate current from voltage drop (I = V/R)
-- **PT-100 Temperature** (`pt100_temp`): Convert resistance to temperature
-- **Scatter** (`voltage_current_scatter`): Combine two signals for X-Y plots, originally intended for IV curves during IC measurements.
+- **PT-100 Temperature** (`pt100_temp`): Convert voltage/current or fixed current to temperature
+- **PT-100 Resistance Temperature** (`pt100_resistance`): Convert resistance directly to temperature
+- **TVO Temperature** (`tvo_temp`): Convert voltage/current or fixed current to temperature using TVO calibration curves
+- **TVO Resistance Temperature** (`tvo_resistance_temp`): Convert resistance directly to TVO temperature
+- **Scatter** (`voltage_current_scatter`): Combine two signals for X-Y plots, originally intended for IV curves during IC measurements
 - **Multiply** (`multiply`): Multiply two signals (Power = V * I...)
 - **Scale** (`scale`): Apply linear scaling (y = mx + b)
+- **Cryofan RPM** (`cryofan_rpm`): Convert cryofan voltage to RPM
+- **PT-100 Current** (`pt_100_current`): Convert PT100 voltage to current using a fixed resistance
 
 Example:
 
 ```yaml
 plugins:
+  search_path:
+    - C:\LabDAQ\plugins
   global_plugins:
     - id: temp_sensor_1
       type: pt100_temp
@@ -234,6 +243,8 @@ plugins:
         fixed_current: 0.001
         use_fixed_current: true
 ```
+
+See [the plugin guide](docs/ADDING_PLUGINS.md) and the [template plugin](examples/plugins/template_plugin.py) for a copy-paste starting point.
 
 ## Testing
 
@@ -518,43 +529,63 @@ class MyInstrumentDriver(BaseReadDevice):
 
 ### Adding a Plugin
 
-Create a new file in `src/plugins/`:
+Create a new Python file in a plugin folder, for example `C:\LabDAQ\plugins\my_plugin.py`:
 
 ```python
-from typing import Dict, List, Any
-from src.core.models import SampleChunk
-from src.plugins.base import BaseSignalPlugin
-from src.plugins.registry import register_plugin
+from labdaq_plugin_sdk import BaseSignalPlugin, register_plugin
+
 
 @register_plugin("my_plugin")
 class MyPlugin(BaseSignalPlugin):
-    
     @classmethod
-    def describe(cls) -> Dict[str, Any]:
+    def describe(cls):
         return {
-            "description": "My custom processing logic",
+            "description": "Multiply one signal by a configurable factor.",
             "inputs": [{"label": "Input Signal", "type": "signal"}],
             "outputs": [{"label": "Output Signal", "type": "signal"}],
-            "params": [
-                {"name": "factor", "type": "float", "default": 1.0}
-            ]
+            "params": [{"name": "factor", "type": "float", "default": 1.0, "label": "Factor"}],
         }
 
-    def process(self, inputs: Dict[str, SampleChunk]) -> List[SampleChunk]:
-        chunk = inputs.get(self.config["inputs"][0])
+    @property
+    def input_signals(self):
+        return [self.config["inputs"][0]]
+
+    @property
+    def output_signals(self):
+        return [self.config["outputs"][0]["id"]]
+
+    def process(self, inputs):
+        chunk = inputs.get(self.input_signals[0])
         if chunk is None:
             return []
-            
         factor = float(self.params.get("factor", 1.0))
-        result = chunk.values * factor
-        
-        return [self.create_output_chunk(
-            values=result,
-            source_chunk=chunk
-        )]
+        return [
+            self.create_output_chunk(
+                values=chunk.values * factor,
+                source_chunk=chunk,
+                signal_id=self.output_signals[0],
+                extra_meta={"plugin": "my_plugin", "factor": factor},
+            )
+        ]
 ```
 
-Import your plugin in `src/plugins/builtin.py` to register it.
+Then point the config to that folder:
+
+```yaml
+plugins:
+  search_path:
+    - C:\LabDAQ\plugins
+  global_plugins:
+    - id: demo_plugin
+      type: my_plugin
+      inputs: [raw_signal]
+      outputs:
+        - id: scaled_signal
+      params:
+        factor: 2.5
+```
+
+Plugins are trusted Python code. They are intended for local operator-authored extensions, not untrusted third-party scripts.
 
 ## License
 

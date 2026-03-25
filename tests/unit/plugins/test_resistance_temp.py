@@ -2,7 +2,7 @@
 
 import numpy as np
 from src.core.models import ReadMode, SampleChunk
-from src.plugins.resistance_temp import (
+from resistance_temp import (
     ResistanceTempPlugin,
 )
 

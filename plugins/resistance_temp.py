@@ -1,6 +1,6 @@
 """Resistance Temperature Plugin - Convert resistance to temperature using TVO calibration curves.
 
-Calibration data is sourced directly from ``src.plugins.tvo_temp`` so both TVO
+Calibration data is sourced directly from ``plugins.tvo_temp`` so both TVO
 plugins always use the exact same polynomial dataset and serial normalization.
 """
 
@@ -9,16 +9,24 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from src.core.models import SampleChunk
-from src.plugins.base import BaseSignalPlugin
-from src.plugins.registry import register_plugin
-from src.plugins.tvo_temp import (
-    TVO_CALIBRATION_DATA,
-    TVO_SERIAL_NUMBERS,
-    _normalize_serial_number,
-    calculate_tvo_temperature,
-    get_tvo_coefficients,
-)
+from plugin_sdk.labdaq_plugin_sdk import BaseSignalPlugin, SampleChunk, register_plugin
+
+try:
+    from .tvo_temp import (
+        TVO_CALIBRATION_DATA,
+        TVO_SERIAL_NUMBERS,
+        _normalize_serial_number,
+        calculate_tvo_temperature,
+        get_tvo_coefficients,
+    )
+except ImportError:
+    from tvo_temp import (
+        TVO_CALIBRATION_DATA,
+        TVO_SERIAL_NUMBERS,
+        _normalize_serial_number,
+        calculate_tvo_temperature,
+        get_tvo_coefficients,
+    )
 
 logger = logging.getLogger(__name__)
 

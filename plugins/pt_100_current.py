@@ -3,33 +3,30 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List
 
-from src.core.models import SampleChunk
-from src.plugins.base import BaseSignalPlugin
-from src.plugins.registry import register_plugin
+import numpy as np
+
+from plugin_sdk.labdaq_plugin_sdk import BaseSignalPlugin, SampleChunk, register_plugin
 
 logger = logging.getLogger(__name__)
 
 
-@register_plugin("shunt_current")
-class ShuntCurrentPlugin(BaseSignalPlugin):
-    """Convert shunt voltage to current using Ohm's law (I = V / R).
+@register_plugin("pt_100_current")
+class Pt100CurrentPlugin(BaseSignalPlugin):
+    """Convert PT100 voltage readout to current using I = V / R."""
 
-    Config params:
-        resistance_ohms: float - shunt resistance in ohms
-        output_signal: str - ID for the output current signal
-    """
+    _DEFAULT_RESISTANCE = 1992.7
 
     @classmethod
     def describe(cls) -> Dict[str, Any]:
         return {
-            "description": "Convert shunt voltage to current using Ohm's law (I = V / R).",
-            "inputs": [{"label": "Voltage Input", "type": "signal"}],
-            "outputs": [{"label": "Current Output", "type": "signal"}],
+            "description": "Convert PT100 voltage readout to current using I = V / R.",
+            "inputs": [{"label": "PT100 Voltage", "type": "signal"}],
+            "outputs": [{"label": "PT100 Current", "type": "signal"}],
             "params": [
                 {
                     "name": "resistance_ohms",
                     "type": "float",
-                    "default": 0.001,
+                    "default": cls._DEFAULT_RESISTANCE,
                     "label": "Resistance (Ohms)",
                 }
             ],
@@ -37,9 +34,13 @@ class ShuntCurrentPlugin(BaseSignalPlugin):
 
     def __init__(self, config: Dict[str, Any]) -> None:
         super().__init__(config)
+        if not config.get("inputs"):
+            raise ValueError("pt_100_current plugin requires one input signal")
+        if not config.get("outputs"):
+            raise ValueError("pt_100_current plugin requires one output signal")
         self._input_signal = config["inputs"][0]
         self._output_signal = config["outputs"][0]["id"]
-        self._resistance = float(self.params.get("resistance_ohms", 0.001))
+        self._resistance = float(self.params.get("resistance_ohms", self._DEFAULT_RESISTANCE))
         if self._resistance <= 0:
             raise ValueError("resistance_ohms must be positive")
 
@@ -56,20 +57,15 @@ class ShuntCurrentPlugin(BaseSignalPlugin):
         if chunk is None:
             return []
 
-        # I = V / R
-        current_values = chunk.values / self._resistance
+        current_values = np.asarray(chunk.values, dtype=float) / self._resistance
 
-        output_chunk = SampleChunk(
-            signal_id=self._output_signal,
-            t0=chunk.t0,
-            dt=chunk.dt,
+        output_chunk = self.create_output_chunk(
             values=current_values,
-            mode=chunk.mode,
-            meta={
-                **chunk.meta,
-                "derived_from": chunk.signal_id,
+            source_chunk=chunk,
+            signal_id=self._output_signal,
+            extra_meta={
+                "plugin": "pt_100_current",
                 "resistance_ohms": self._resistance,
             },
-            rtt_ms=chunk.rtt_ms,
         )
         return [output_chunk]

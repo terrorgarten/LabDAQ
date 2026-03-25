@@ -4,20 +4,39 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen.">
+    <list default="true" id="fa340494-76a9-4dfe-b68f-63f400461fd0" name="Changes" comment="feat(psu, dmm6500) implemenet high freq DMM, update PSU ui">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/psu/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/__init__.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/psu/contracts.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/contracts.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/psu/control.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/control.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/psu/devices.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/devices.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/psu/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/psu/service.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/core/services/supervisor/service.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/supervisor/service.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/drivers/dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/drivers/dmm6500.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/labdaq.spec" beforeDir="false" afterPath="$PROJECT_DIR$/labdaq.spec" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/scripts/build_exe.bat" beforeDir="false" afterPath="$PROJECT_DIR$/scripts/build_exe.bat" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/config/loader.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/loader.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/config/models.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/config/models.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/core/services/acquisition/runtime/orchestrator.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/core/services/acquisition/runtime/orchestrator.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/plugins/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/base.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/plugins/base.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/builtin.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/cryofan_rpm.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/multiply.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/pt100.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/pt_100_current.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/registry.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/plugins/registry.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/resistance_temp.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/scale.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/scatter.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/shunt.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/plugins/tvo_temp.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/configuration/config_dialogs.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/configuration/config_dialogs.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/configuration/config_editor.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/configuration/config_editor.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/src/ui/configuration/plugin_config_dialog.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/configuration/plugin_config_dialog.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/src/ui/main_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/main_window.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/src/ui/psu_window.py" beforeDir="false" afterPath="$PROJECT_DIR$/src/ui/psu_window.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/unit/core/test_supervisor_psu.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/core/test_supervisor_psu.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/unit/drivers/test_drivers_dmm6500.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/drivers/test_drivers_dmm6500.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/tests/unit/psu/test_control.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/psu/test_control.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/conftest.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/conftest.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_config_loader.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_config_loader.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/plugins/test_cryofan_rpm.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/plugins/test_cryofan_rpm.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/plugins/test_pt100_resistance.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/plugins/test_pt100_resistance.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/plugins/test_pt_100_current.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/plugins/test_pt_100_current.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/plugins/test_resistance_temp.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/plugins/test_resistance_temp.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/plugins/test_scatter.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/plugins/test_scatter.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/unit/plugins/test_tvo_temp.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/unit/plugins/test_tvo_temp.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -92,7 +111,7 @@
     "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
     "RunOnceActivity.git.unshallow": "true",
     "SHARE_PROJECT_CONFIGURATION_FILES": "true",
-    "git-widget-placeholder": "dmm6500-high-freq",
+    "git-widget-placeholder": "feat/runtime-plugin-architecture",
     "last_opened_file_path": "C:/Users/mkonopik/PycharmProjects/labdaq/data/debug",
     "node.js.detected.package.eslint": "true",
     "node.js.detected.package.tslint": "true",
@@ -112,11 +131,11 @@
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\validation" />
     </key>
     <key name="MoveFile.RECENT_KEYS">
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\src\plugins" />
+      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\plugin_sdk" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\debug" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\data\validation" />
       <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\docs" />
-      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\configs" />
-      <recent name="C:\Users\mkonopik\PycharmProjects\labdaq\src\drivers\session" />
     </key>
   </component>
   <component name="RunManager">
@@ -494,7 +513,15 @@
       <option name="project" value="LOCAL" />
       <updated>1774004656833</updated>
     </task>
-    <option name="localTasksCounter" value="41" />
+    <task id="LOCAL-00041" summary="feat(psu, dmm6500) implemenet high freq DMM, update PSU ui">
+      <option name="closed" value="true" />
+      <created>1774354408818</created>
+      <option name="number" value="00041" />
+      <option name="presentableId" value="LOCAL-00041" />
+      <option name="project" value="LOCAL" />
+      <updated>1774354408818</updated>
+    </task>
+    <option name="localTasksCounter" value="42" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -512,7 +539,6 @@
     </option>
   </component>
   <component name="VcsManagerConfiguration">
-    <MESSAGE value="feat: add config examples" />
     <MESSAGE value="feat: improve ux of the plots" />
     <MESSAGE value="feat: plotting improvements and testing" />
     <MESSAGE value="feat: experimental plugin implementation" />
@@ -537,7 +563,8 @@
     <MESSAGE value="chore: remove legacy analyze_benchmark.py file" />
     <MESSAGE value="chore: remove unnecessary test suite test_analysis_notebooks_utils.py" />
     <MESSAGE value="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen." />
-    <option name="LAST_COMMIT_MESSAGE" value="feat(live plotting): Adjust live plotting performance and styling. Add save individual plot and fullscreen." />
+    <MESSAGE value="feat(psu, dmm6500) implemenet high freq DMM, update PSU ui" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat(psu, dmm6500) implemenet high freq DMM, update PSU ui" />
   </component>
   <component name="com.intellij.coverage.CoverageDataManagerImpl">
     <SUITE FILE_PATH="coverage/labdaq$.coverage" NAME=" Coverage Results" MODIFIED="1764084107228" SOURCE_PROVIDER="com.intellij.coverage.DefaultCoverageFileProvider" RUNNER="coverage.py" COVERAGE_BY_TEST_ENABLED="false" COVERAGE_TRACING_ENABLED="false" WORKING_DIRECTORY="$PROJECT_DIR$" />

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any, Iterable
 
 from PyQt5 import QtCore, QtWidgets
 from src.plugins.registry import get_plugin_class, list_registered_plugins
@@ -15,13 +16,20 @@ logger = logging.getLogger(__name__)
 
 
 class PluginConfigDialog(QtWidgets.QDialog):
-    def __init__(self, parent=None, plugin_data=None, available_signals=None):
+    def __init__(
+        self,
+        parent=None,
+        plugin_data=None,
+        available_signals=None,
+        search_paths: Iterable[str] | None = None,
+    ):
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
         self.setWindowTitle("Plugin Configuration")
         self.resize(500, 600)
         self.plugin_data = plugin_data or {}
         self.available_signals = available_signals or []
+        self.search_paths = list(search_paths or [])
         self._existing_plugin_id = str(self.plugin_data.get("id", "")).strip()
         self._existing_output_ids = {
             str(o.get("id", "")).strip() for o in self.plugin_data.get("outputs", [])
@@ -31,6 +39,8 @@ class PluginConfigDialog(QtWidgets.QDialog):
         self.input_widgets = []
         self.output_widgets = []
         self.param_widgets = {}
+        self._input_specs: list[dict[str, Any]] = []
+        self._output_specs: list[dict[str, Any]] = []
 
         self._setup_ui()
         self._load_initial_data()
@@ -42,7 +52,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
         type_layout = QtWidgets.QHBoxLayout()
         type_layout.addWidget(QtWidgets.QLabel("Plugin Type:"))
         self.type_combo = QtWidgets.QComboBox()
-        self.type_combo.addItems(sorted(list_registered_plugins()))
+        self.type_combo.addItems(sorted(list_registered_plugins(self.search_paths)))
         self.type_combo.currentIndexChanged.connect(self._on_type_changed)
         type_layout.addWidget(self.type_combo)
         layout.addLayout(type_layout)
@@ -71,6 +81,8 @@ class PluginConfigDialog(QtWidgets.QDialog):
 
     def _load_initial_data(self):
         if "type" in self.plugin_data:
+            if self.type_combo.findText(self.plugin_data["type"]) < 0:
+                self.type_combo.addItem(self.plugin_data["type"])
             index = self.type_combo.findText(self.plugin_data["type"])
             if index >= 0:
                 self.type_combo.blockSignals(True)
@@ -96,33 +108,40 @@ class PluginConfigDialog(QtWidgets.QDialog):
         self.input_widgets = []
         self.output_widgets = []
         self.param_widgets = {}
+        self._input_specs = []
+        self._output_specs = []
 
         plugin_type = self.type_combo.currentText()
         if not plugin_type:
             return
 
-        cls = get_plugin_class(plugin_type)
+        cls = get_plugin_class(plugin_type, self.search_paths)
         if not cls:
+            self.desc_label.setText("Plugin script not found in the configured plugin folders.")
             return
 
         schema = cls.describe()
         self.desc_label.setText(schema.get("description", ""))
 
         # --- Inputs Section ---
-        inputs = schema.get("inputs", [])
+        inputs = list(schema.get("inputs", []))
+        self._input_specs = inputs
         if inputs:
             group = QtWidgets.QGroupBox("Inputs")
             layout = QtWidgets.QFormLayout(group)
             for i, inp in enumerate(inputs):
                 label = inp.get("label", f"Input {i + 1}")
                 combo = QtWidgets.QComboBox()
+                if inp.get("optional"):
+                    combo.addItem("")
                 combo.addItems(sorted(self.available_signals))
                 layout.addRow(label + ":", combo)
                 self.input_widgets.append(combo)
             self.dynamic_layout.addWidget(group)
 
         # --- Outputs Section ---
-        outputs = schema.get("outputs", [])
+        outputs = list(schema.get("outputs", []))
+        self._output_specs = outputs
         if outputs:
             group = QtWidgets.QGroupBox("Outputs")
             layout = QtWidgets.QFormLayout(group)
@@ -266,8 +285,15 @@ class PluginConfigDialog(QtWidgets.QDialog):
                     widget.setText(str(val))
 
     def get_config(self):
-        inputs = [w.currentText() for w in self.input_widgets]
-        outputs = [{"id": w.text().strip(), "kind": "time_series"} for w in self.output_widgets]
+        inputs = [w.currentText().strip() for w in self.input_widgets if w.currentText().strip()]
+        outputs = []
+        for widget, output_spec in zip(self.output_widgets, self._output_specs):
+            outputs.append(
+                {
+                    "id": widget.text().strip(),
+                    "kind": output_spec.get("kind", "time_series"),
+                }
+            )
 
         params = {}
         for name, widget in self.param_widgets.items():
