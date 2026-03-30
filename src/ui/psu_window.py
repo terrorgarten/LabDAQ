@@ -591,7 +591,7 @@ class PsuControlWindow(QtWidgets.QDialog):
                 "port": int(self.device_port_spin.value()),
                 "voltage_compliance_v": voltage_compliance_v,
                 "timeout_s": float(self.device_timeout_spin.value()),
-                "verify_remote": True,
+                "verify_remote": False,
                 "poll_errors_after_write": False,
                 "allow_negative_current": False,
             }

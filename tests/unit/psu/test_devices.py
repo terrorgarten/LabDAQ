@@ -220,21 +220,20 @@ def test_sm15_device_connect_uses_safe_initialization_sequence_and_queries_limit
         "SYSTem:RSD OFF",
         "SOURce:VOLtage 15.0000",
         "SOURce:CURrent 0.0000",
-        "SOURce:CURrent:NEGative 0.0000",
         "OUTPut OFF",
         "SYSTem:COMmunicate:WATchdog SET,1000",
     ]
     assert "*RST" not in fake_transport.writes
     assert "SOURce:CURrent:MAXimum?" in fake_transport.queries
     assert "SOURce:VOLtage:MAXimum?" in fake_transport.queries
-    assert "SOURce:CURrent:NEGative:MAXimum?" in fake_transport.queries
+    assert "SOURce:CURrent:NEGative:MAXimum?" not in fake_transport.queries
     # verify_remote=True (default): only CV?/CC? are mandatory at connect time.
     assert "SYSTem:REMote:CV?" in fake_transport.queries
     assert "SYSTem:REMote:CC?" in fake_transport.queries
     assert "SYSTem:REMote:CP?" not in fake_transport.queries
     assert device.device_max_current_a == pytest.approx(400.0)
     assert device.device_max_voltage_v == pytest.approx(15.0)
-    assert device.device_max_negative_current_a == pytest.approx(400.0)
+    assert device.device_max_negative_current_a is None
     assert device.connected is True
 
 
@@ -252,10 +251,26 @@ def test_sm15_connect_with_poll_after_write_disabled_does_not_poll_after_writes(
 
     device.connect()
 
-    # _flush_error_queue is called once unconditionally after the SYSTem:REMote:* writes
-    # to attribute any parser errors to that command group.  Individual writes must NOT
-    # poll the error queue when poll_errors_after_write=False.
-    assert fake_transport.queries.count("SYSTem:ERRor?") == 1
+    # With poll_errors_after_write=False, connect must not consume the error queue.
+    assert fake_transport.queries.count("SYSTem:ERRor?") == 0
+
+
+def test_sm15_connect_clamps_voltage_to_device_maximum() -> None:
+    device = Sm15Device(
+        host="192.168.0.50",
+        max_output_current_a=10.0,
+        voltage_compliance_v=15.0,
+        watchdog_ms=None,
+        verify_remote=False,
+    )
+    fake_transport = _FakeTransport()
+    fake_transport._responses["SOURce:VOLtage:MAXimum?"] = ["5.0"]
+    device.transport = fake_transport
+
+    device.connect()
+
+    assert "SOURce:VOLtage 5.0000" in fake_transport.writes
+    assert "SOURce:VOLtage 15.0000" not in fake_transport.writes
 
 
 def test_sm15_readback_uses_local_setpoint_and_surfaces_error_fields() -> None:
@@ -290,9 +305,27 @@ def test_sm15_readback_uses_local_setpoint_and_surfaces_error_fields() -> None:
     assert readback.status["device_max_voltage_v"] == pytest.approx(15.0)
     assert readback.status["supports_remote_cp"] is False
     assert readback.status["output_enabled"] is False  # OUTPut? returns "0"
-    # Status registers must be queried for real mode/remote information.
-    assert "STATus:REGister:A?" in fake_transport.queries
-    assert "STATus:REGister:B?" in fake_transport.queries
+    assert readback.status["status_reg_a"] is None
+    assert readback.status["status_reg_b"] is None
+    assert "STATus:REGister:A?" not in fake_transport.queries
+    assert "STATus:REGister:B?" not in fake_transport.queries
+
+
+def test_sm15_positive_current_does_not_write_negative_channel_when_disabled() -> None:
+    device = Sm15Device(
+        host="192.168.0.50",
+        max_output_current_a=10.0,
+        voltage_compliance_v=15.0,
+        watchdog_ms=None,
+        allow_negative_current=False,
+    )
+    fake_transport = _FakeTransport()
+    device.transport = fake_transport
+    device.connected = True
+
+    device.set_current_reference(1.5)
+
+    assert fake_transport.writes == ["SOURce:CURrent 1.5000"]
 
 
 def test_sm15_device_rejects_negative_current_when_disabled() -> None:

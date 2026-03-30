@@ -48,6 +48,7 @@ class Sm15Device(AbstractPsuDevice):
         self.device_max_current_a: float | None = None
         self.device_max_voltage_v: float | None = None
         self.device_max_negative_current_a: float | None = None
+        self._configured_voltage_v: float = self.voltage_compliance_v
         self._supports_remote_cp = False
         # Last SCPI error seen; only populated via explicit error queue reads (not in readback).
         self._last_error_code: int = 0
@@ -72,19 +73,26 @@ class Sm15Device(AbstractPsuDevice):
             self._cached_idn = self._query("*IDN?")
             self.device_max_current_a = self._query_float("SOURce:CURrent:MAXimum?")
             self.device_max_voltage_v = self._query_float("SOURce:VOLtage:MAXimum?")
-            try:
-                self.device_max_negative_current_a = self._query_float("SOURce:CURrent:NEGative:MAXimum?")
-            except Exception:
-                logger.warning("SM15 SOURce:CURrent:NEGative:MAXimum? failed; negative current limit unknown")
+            self._configured_voltage_v = min(self.voltage_compliance_v, self.device_max_voltage_v)
+            if self._configured_voltage_v < self.voltage_compliance_v:
+                logger.warning(
+                    "SM15 requested compliance %.4f V exceeds device maximum %.4f V; clamping",
+                    self.voltage_compliance_v,
+                    self.device_max_voltage_v,
+                )
+            if self.allow_negative_current:
+                try:
+                    self.device_max_negative_current_a = self._query_float("SOURce:CURrent:NEGative:MAXimum?")
+                except Exception:
+                    logger.warning("SM15 SOURce:CURrent:NEGative:MAXimum? failed; negative current limit unknown")
+                    self.device_max_negative_current_a = None
+            else:
                 self.device_max_negative_current_a = None
 
             # Use the documented token "REMote" (not "Ethernet" which is only an
             # explanatory alias in the manual and rejected by stricter firmware).
             self._write("SYSTem:REMote:CV REMote")
             self._write("SYSTem:REMote:CC REMote")
-            # Flush any parser errors produced by the remote-source commands immediately
-            # so they don't pollute later readback error checks.
-            self._flush_error_queue("after SYSTem:REMote:* setup")
 
             if self.verify_remote:
                 # Only verify the known-good remote channels during connect. CP remote
@@ -120,9 +128,10 @@ class Sm15Device(AbstractPsuDevice):
                     )
 
             self._write("SYSTem:RSD OFF")
-            self._write(f"SOURce:VOLtage {self._fmt(self.voltage_compliance_v)}")
+            self._write(f"SOURce:VOLtage {self._fmt(self._configured_voltage_v)}")
             self._write("SOURce:CURrent 0.0000")
-            self._write("SOURce:CURrent:NEGative 0.0000")
+            if self.allow_negative_current:
+                self._write("SOURce:CURrent:NEGative 0.0000")
             self._write("OUTPut OFF")
             self.output_enabled = False
             self.current_setpoint_a = 0.0
@@ -173,7 +182,8 @@ class Sm15Device(AbstractPsuDevice):
             self.current_setpoint_a = 0.0
             self.negative_current_setpoint_a = 0.0
             self._write("SOURce:CURrent 0.0000")
-            self._write("SOURce:CURrent:NEGative 0.0000")
+            if self.allow_negative_current:
+                self._write("SOURce:CURrent:NEGative 0.0000")
 
     def set_current_reference(self, amps: float) -> None:
         amps = float(amps)
@@ -191,7 +201,8 @@ class Sm15Device(AbstractPsuDevice):
 
         if amps >= 0.0:
             self._write(f"SOURce:CURrent {self._fmt(amps)}")
-            self._write("SOURce:CURrent:NEGative 0.0000")
+            if self.allow_negative_current:
+                self._write("SOURce:CURrent:NEGative 0.0000")
             self.current_setpoint_a = amps
             self.negative_current_setpoint_a = 0.0
         else:
@@ -223,31 +234,7 @@ class Sm15Device(AbstractPsuDevice):
         reg_a: int | None = None
         reg_b: int | None = None
         warnings: list[str] = []
-        try:
-            reg_a = self._query_int("STATus:REGister:A?")
-            reg_b = self._query_int("STATus:REGister:B?")
-        except Exception as exc:
-            logger.debug("SM15 status register query failed: %s", exc)
-
-        # Derive mode from register A when available (bits 0=CV, 1=CC, 2=CP).
-        if not output_on:
-            mode = "OFF"
-        elif reg_a is not None:
-            if reg_a & 0x02:
-                mode = "CC"
-            elif reg_a & 0x01:
-                mode = "CV"
-            elif reg_a & 0x04:
-                mode = "CP"
-            else:
-                mode = "ON"
-        else:
-            mode = "CC"
-
-        # Warn if remote control bits in Reg B are not set (CV=bit0, CC=bit1, CP=bit2).
-        if reg_b is not None and output_on:
-            if not (reg_b & 0x07):
-                warnings.append("Remote control not active (STATus:REGister:B bits 0-2 clear)")
+        mode = "ON" if output_on else "OFF"
 
         # Only surface the last explicitly polled error (populated by poll_errors_after_write
         # or _flush_error_queue calls). Never destructively drain SYSTem:ERRor? here.
