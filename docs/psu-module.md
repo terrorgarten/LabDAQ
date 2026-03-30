@@ -286,10 +286,10 @@ If `STATus:REGister:B?` indicates that remote control is not active while the ou
 | Action | SCPI command |
 |---|---|
 | Enable (once, on connect) | `SYSTem:COMmunicate:WATchdog SET,<ms>` |
-| Heartbeat (every tick) | `SYSTem:COMmunicate:WATchdog?` |
+| Heartbeat (every tick) | None |
 | Disable (on close) | `SYSTem:COMmunicate:WATchdog STOP` |
 
-Any valid SCPI command resets the watchdog timer. The heartbeat query is used rather than re-sending `SET,<ms>` on every tick, which would add unnecessary parser exposure and is redundant per the manual.
+Any valid SCPI command resets the watchdog timer. The driver does not emit a dedicated watchdog heartbeat query during the control loop because some firmware variants time out on `SYSTem:COMmunicate:WATchdog?`.
 
 #### Communication Log
 

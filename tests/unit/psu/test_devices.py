@@ -328,6 +328,22 @@ def test_sm15_positive_current_does_not_write_negative_channel_when_disabled() -
     assert fake_transport.writes == ["SOURce:CURrent 1.5000"]
 
 
+def test_sm15_tick_does_not_query_watchdog() -> None:
+    device = Sm15Device(
+        host="192.168.0.50",
+        max_output_current_a=10.0,
+        voltage_compliance_v=15.0,
+        watchdog_ms=1000,
+    )
+    fake_transport = _FakeTransport()
+    device.transport = fake_transport
+    device.connected = True
+
+    device.tick(0.1)
+
+    assert "SYSTem:COMmunicate:WATchdog?" not in fake_transport.queries
+
+
 def test_sm15_device_rejects_negative_current_when_disabled() -> None:
     device = Sm15Device(
         host="192.168.0.50",

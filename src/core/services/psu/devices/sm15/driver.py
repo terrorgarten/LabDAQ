@@ -214,11 +214,9 @@ class Sm15Device(AbstractPsuDevice):
 
     def tick(self, dt_s: float) -> None:
         _ = float(dt_s)
-        # Any valid command resets the watchdog timer; use WATchdog? as a low-noise
-        # heartbeat rather than re-sending SET,<ms> on every tick (which adds parser
-        # exposure and is redundant per the manual).
-        if self.watchdog_ms is not None and self.connected:
-            self._query("SYSTem:COMmunicate:WATchdog?")
+        # Do not emit watchdog heartbeat queries in the control loop. Some firmware
+        # variants time out on WATchdog?, and the normal command/readback traffic is
+        # already sufficient to keep communication active during ramps.
 
     def readback(self) -> PsuDeviceReadback:
         current_set = self.current_setpoint_a
