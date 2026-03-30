@@ -80,6 +80,7 @@ class Sm15VisaTransport:
                     "SM15 VISA transport already connected resource=%s", self.resource_name
                 )
                 return
+            self._log_comm("INFO", f"connect resource={self.resource_name}")
             logger.info(
                 "SM15 VISA transport connect resource=%s timeout_s=%.2f",
                 self.resource_name,
@@ -101,10 +102,12 @@ class Sm15VisaTransport:
                 self._rm = rm
                 self._inst = inst
                 logger.info("SM15 VISA transport connected resource=%s", self.resource_name)
+                self._log_comm("INFO", f"connected resource={self.resource_name}")
             except PsuCommunicationError:
                 raise
             except Exception as exc:
                 # Clean up any partially opened handles before re-raising.
+                self._log_comm("ERR", f"connect_failed: {exc}")
                 try:
                     if self._inst is not None:
                         self._inst.close()
@@ -123,6 +126,8 @@ class Sm15VisaTransport:
 
     def close(self) -> None:
         with self._lock:
+            if self._inst is not None or self._rm is not None:
+                self._log_comm("INFO", f"close resource={self.resource_name}")
             try:
                 if self._inst is not None:
                     self._inst.close()
@@ -142,6 +147,7 @@ class Sm15VisaTransport:
             finally:
                 self._rm = None
         logger.info("SM15 VISA transport closed resource=%s", self.resource_name)
+        self._log_comm("INFO", f"closed resource={self.resource_name}")
 
     def write(self, command: str) -> None:
         cmd = str(command).strip()
@@ -224,6 +230,7 @@ class Sm15Transport:
         with self._lock:
             if self._sock is not None:
                 return
+            self._log_comm("INFO", f"connect endpoint={self._endpoint()}")
             logger.info(
                 "SM15 socket transport connect endpoint=%s timeout_s=%.2f",
                 self._endpoint(),
@@ -235,8 +242,10 @@ class Sm15Transport:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self._sock = sock
                 logger.info("SM15 socket transport connected endpoint=%s", self._endpoint())
+                self._log_comm("INFO", f"connected endpoint={self._endpoint()}")
             except OSError as exc:
                 self._sock = None
+                self._log_comm("ERR", f"connect_failed: {exc}")
                 raise PsuCommunicationError(
                     f"connect_failed:{self.host}:{self.port}:timeout={self.timeout_s}s:{exc}"
                 ) from exc
@@ -244,12 +253,14 @@ class Sm15Transport:
     def close(self) -> None:
         with self._lock:
             if self._sock is not None:
+                self._log_comm("INFO", f"close endpoint={self._endpoint()}")
                 try:
                     self._sock.close()
                 except Exception:
                     pass
                 self._sock = None
         logger.info("SM15 socket transport closed endpoint=%s", self._endpoint())
+        self._log_comm("INFO", f"closed endpoint={self._endpoint()}")
 
     def write(self, command: str) -> None:
         payload = self._encode_command(command)

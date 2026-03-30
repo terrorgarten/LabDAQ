@@ -370,9 +370,9 @@ class PsuControlWindow(QtWidgets.QDialog):
         comm_log_layout = QtWidgets.QVBoxLayout(self.comm_log_group)
         comm_log_layout.setContentsMargins(6, 6, 6, 6)
         comm_log_layout.setSpacing(4)
-        self.comm_log_text = QtWidgets.QPlainTextEdit()
+        self.comm_log_text = QtWidgets.QTextEdit()
         self.comm_log_text.setReadOnly(True)
-        self.comm_log_text.setMaximumBlockCount(500)
+        self.comm_log_text.document().setMaximumBlockCount(500)
         self.comm_log_text.setFixedHeight(160)
         self.comm_log_text.setStyleSheet(
             "font-family: monospace; font-size: 9pt; "
@@ -992,7 +992,7 @@ class PsuControlWindow(QtWidgets.QDialog):
                 formatted = f'<span style="color:#FF9AAE;font-weight:700;">{text}</span>'
             else:
                 formatted = text
-            self.comm_log_text.appendHtml(formatted)
+            self.comm_log_text.append(formatted)
         if at_bottom:
             scrollbar.setValue(scrollbar.maximum())
 
@@ -1189,7 +1189,7 @@ class PsuControlWindow(QtWidgets.QDialog):
         if isinstance(device_status, dict):
             message = str(device_status.get("message") or "").strip()
             if message and message not in detail:
-                return message
+                detail = message
             devices = device_status.get("devices")
             if isinstance(devices, list):
                 failures: list[str] = []
@@ -1201,8 +1201,34 @@ class PsuControlWindow(QtWidgets.QDialog):
                     if item_message:
                         failures.append(f"{device_id}: {item_message}")
                 if failures:
-                    return "; ".join(failures)
+                    detail = "; ".join(failures)
+        log_tail = self._extract_probe_comm_log_tail(response)
+        if log_tail:
+            return f"{detail} Last SCPI: {log_tail}"
         return detail
+
+    def _extract_probe_comm_log_tail(self, response: Any, *, max_entries: int = 4) -> str:
+        if not isinstance(response, dict):
+            return ""
+        device_status = response.get("device_status")
+        if not isinstance(device_status, dict):
+            return ""
+        devices = device_status.get("devices")
+        if not isinstance(devices, list):
+            return ""
+        for item in devices:
+            if not isinstance(item, dict):
+                continue
+            status = item.get("status")
+            if not isinstance(status, dict):
+                continue
+            entries = status.get("comm_log")
+            if not isinstance(entries, list) or not entries:
+                continue
+            tail = [str(entry).strip() for entry in entries[-max(1, int(max_entries)) :] if str(entry).strip()]
+            if tail:
+                return " | ".join(tail)
+        return ""
 
     def _live_summary_text(self, *, service_state: str, control_state: str) -> str:
         state = str(service_state or "").upper()

@@ -131,6 +131,74 @@ def test_connect_uses_adaptive_supervisor_timeout_for_sm15(
     assert timeout_s == pytest.approx(34.0)
 
 
+def test_show_probe_comm_log_renders_entries_on_failure(
+    window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]],
+) -> None:
+    dlg, _ = window
+
+    response = {
+        "ok": False,
+        "device_status": {
+            "devices": [
+                {
+                    "device_id": "psu-1",
+                    "status": {
+                        "comm_log": [
+                            "12:00:00 INFO connect resource=TCPIP0::192.168.1.124::8462::SOCKET",
+                            "12:00:01 TX *IDN?",
+                            "12:00:01 RX DELTA,SM15K,12345,1.0",
+                            "12:00:03 ERR query_failed: VI_ERROR_TMO (-1073807339)",
+                        ]
+                    },
+                }
+            ]
+        },
+    }
+
+    dlg._show_probe_comm_log(response)
+
+    text = dlg.comm_log_text.toPlainText()
+    assert "TX *IDN?" in text
+    assert "ERR query_failed: VI_ERROR_TMO" in text
+    assert dlg.comm_log_group.isChecked() is True
+
+
+def test_extract_connection_error_detail_includes_probe_comm_log_tail(
+    window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]],
+) -> None:
+    dlg, _ = window
+
+    response = {
+        "ok": False,
+        "error": "psu_connection_failed:Timed out while communicating with 192.168.1.124:8462.",
+        "device_status": {
+            "message": "psu-1: Timed out while communicating with 192.168.1.124:8462.",
+            "devices": [
+                {
+                    "device_id": "psu-1",
+                    "ok": False,
+                    "message": "Timed out while communicating with 192.168.1.124:8462.",
+                    "status": {
+                        "comm_log": [
+                            "12:00:00 INFO connect resource=TCPIP0::192.168.1.124::8462::SOCKET",
+                            "12:00:01 TX *IDN?",
+                            "12:00:01 RX DELTA,SM15K,12345,1.0",
+                            "12:00:03 ERR query_failed: VI_ERROR_TMO (-1073807339)",
+                        ]
+                    },
+                }
+            ],
+        },
+    }
+
+    detail = dlg._extract_connection_error_detail(response)
+
+    assert "psu-1: Timed out while communicating with 192.168.1.124:8462." in detail
+    assert "Last SCPI:" in detail
+    assert "TX *IDN?" in detail
+    assert "ERR query_failed: VI_ERROR_TMO" in detail
+
+
 
 
 
