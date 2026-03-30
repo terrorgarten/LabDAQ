@@ -100,6 +100,7 @@ class PsuControlWindow(QtWidgets.QDialog):
 
         self._setup_setup_page()
         self._setup_monitor_page()
+        self._setup_comm_log(root)
 
         self.message_label = QtWidgets.QLabel("Ready.")
         self.message_label.setWordWrap(True)
@@ -359,6 +360,10 @@ class PsuControlWindow(QtWidgets.QDialog):
         self.details_group.toggled.connect(self._toggle_details_visibility)
         layout.addWidget(self.details_group)
 
+        self.pages.addWidget(page)
+        self._toggle_details_visibility(False)
+
+    def _setup_comm_log(self, root: QtWidgets.QVBoxLayout) -> None:
         self.comm_log_group = QtWidgets.QGroupBox("SCPI Communication Log")
         self.comm_log_group.setCheckable(True)
         self.comm_log_group.setChecked(False)
@@ -383,10 +388,7 @@ class PsuControlWindow(QtWidgets.QDialog):
         comm_log_layout.addLayout(comm_log_header)
         comm_log_layout.addWidget(self.comm_log_text)
         self.comm_log_group.toggled.connect(self.comm_log_text.setVisible)
-        layout.addWidget(self.comm_log_group)
-
-        self.pages.addWidget(page)
-        self._toggle_details_visibility(False)
+        root.addWidget(self.comm_log_group)
         self.comm_log_text.setVisible(False)
 
     def _clear_comm_log(self) -> None:
@@ -411,6 +413,8 @@ class PsuControlWindow(QtWidgets.QDialog):
             return
         self._comm_log_seen_len = 0
         self._update_comm_log(status)
+        if not self.comm_log_group.isChecked():
+            self.comm_log_group.setChecked(True)
 
     def _toggle_details_visibility(self, expanded: bool) -> None:
         for index in range(self.details_form.rowCount()):
