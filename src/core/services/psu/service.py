@@ -13,7 +13,6 @@ from src.core.services.common.runtime import ManagedServiceRuntime, ServiceRunCo
 from src.core.services.common.transport import build_data_topic, deserialize_stream_message
 
 from .contracts import (
-    PSU_SIMULATED_SIGNAL_ID,
     PsuCommandAction,
     PsuControlCommand,
     PsuControlState,
@@ -325,7 +324,12 @@ def _drain_psu_commands(
             raw = command_queue.get_nowait()
         except queue.Empty:
             return
-        except Exception:
+        except Exception as exc:
+            runtime.publish_event(
+                event="psu_command_queue_error",
+                severity="warning",
+                payload={"error": str(exc)},
+            )
             return
         try:
             command = PsuControlCommand.from_payload(raw if isinstance(raw, dict) else {})

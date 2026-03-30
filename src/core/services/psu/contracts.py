@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 PSU_SIMULATED_SIGNAL_ID = "__simulated_device_current__"
 
@@ -112,16 +112,13 @@ def _validate_device_options(
     device_options: dict[str, Any],
     context: str,
 ) -> None:
-    if device_type != "sm15":
-        return
-    host = str(device_options.get("host") or "").strip()
-    if not host:
-        raise ValueError(f"{context}.device_options.host is required for sm15")
-    if "voltage_compliance_v" not in device_options:
-        raise ValueError(f"{context}.device_options.voltage_compliance_v is required for sm15")
-    voltage_compliance_v = float(device_options.get("voltage_compliance_v", 0.0))
-    if voltage_compliance_v <= 0.0:
-        raise ValueError(f"{context}.device_options.voltage_compliance_v must be > 0")
+    from .devices.registry import validate_psu_device_options
+
+    validate_psu_device_options(
+        device_type=device_type,
+        device_options=device_options,
+        context=context,
+    )
 
 
 def summarize_psu_device_type(devices: list[PsuSessionDevice]) -> str:
@@ -190,19 +187,18 @@ class PsuSessionRequest:
         )
 
     def to_payload(self) -> dict[str, Any]:
-        payload = {
-            "device_type": self.device_type,
-            "input_signal_id": self.input_signal_id,
-            "target_current_a": self.target_current_a,
-            "ramp_rate_a_per_s": self.ramp_rate_a_per_s,
-            "max_output_current_a": self.max_output_current_a,
-            "tick_rate_hz": self.tick_rate_hz,
-            "output_enabled": self.output_enabled,
-            "safe_current_a": self.safe_current_a,
-            "devices": [device.to_payload() for device in self.devices],
-        }
+        payload: dict[str, Any] = {}
+        payload["device_type"] = self.device_type
+        payload["input_signal_id"] = self.input_signal_id
+        payload["target_current_a"] = self.target_current_a
+        payload["ramp_rate_a_per_s"] = self.ramp_rate_a_per_s
+        payload["max_output_current_a"] = self.max_output_current_a
+        payload["tick_rate_hz"] = self.tick_rate_hz
+        payload["output_enabled"] = self.output_enabled
+        payload["safe_current_a"] = self.safe_current_a
+        payload["devices"] = [device.to_payload() for device in self.devices]
         if len(self.devices) == 1:
-            payload["device_options"] = dict(self.devices[0].device_options)
+            payload["device_options"] = cast(Any, dict(self.devices[0].device_options))
         return payload
 
 

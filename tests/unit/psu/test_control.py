@@ -138,3 +138,26 @@ def test_session_request_requires_sm15_host_and_voltage_compliance() -> None:
                 "device_options": {"host": "192.168.0.50"},
             }
         )
+
+
+def test_session_request_normalizes_sm15_host_port_endpoint() -> None:
+    session = PsuSessionRequest.from_payload(
+        {
+            "device_type": "sm15",
+            "input_signal_id": "__simulated_device_current__",
+            "target_current_a": 1.0,
+            "ramp_rate_a_per_s": 1.0,
+            "max_output_current_a": 5.0,
+            "tick_rate_hz": 10.0,
+            "device_options": {
+                "host": "192.168.0.50",
+                "port": 8462,
+                "voltage_compliance_v": 15.0,
+            },
+        }
+    )
+
+    assert session.devices[0].device_options["host"] == "192.168.0.50"
+    assert session.devices[0].device_options["port"] == 8462
+
+

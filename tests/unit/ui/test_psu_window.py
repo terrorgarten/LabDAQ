@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from src.core.services.common.protocol import (
+    COMMAND_PSU_CONTROL,
+    COMMAND_STATUS,
+    COMMAND_STOP_PSU,
+    COMMAND_TEST_PSU_CONNECTION,
+)
+
+
+def _active_status(*, control_state: str = "tracking", output_enabled: bool = False) -> dict[str, Any]:
+    return {
+        "services": [
+            {
+                "identity": {"kind": "psu", "instance_id": "psu-main", "display_name": "PSU"},
+                "state": "running",
+                "status": {
+                    "control_state": control_state,
+                    "target_current_a": 2.5,
+                    "ramp_rate_a_per_s": 0.5,
+                    "output_enabled": output_enabled,
+                    "max_output_current_a": 5.0,
+                },
+            }
+        ]
+    }
+
+
+@pytest.fixture(scope="session")
+def qapp() -> Any:
+    QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture()
+def window(
+    monkeypatch: pytest.MonkeyPatch,
+    qapp: Any,
+) -> tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]]:
+    QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
+    from src.ui.psu_window import PsuControlWindow
+
+    _ = qapp
+    calls: list[tuple[str, dict[str, Any] | None, float | None]] = []
+    state: dict[str, Any] = {"status": {}}
+
+    def _fake_send(command: str, payload: dict[str, Any] | None = None, timeout_s: float | None = None) -> dict[str, Any]:
+        calls.append((command, payload, timeout_s))
+        if command == COMMAND_STATUS:
+            return {"ok": True, "status": state["status"]}
+        if command == COMMAND_PSU_CONTROL:
+            return {"ok": True, "status": state["status"]}
+        if command == COMMAND_STOP_PSU:
+            state["status"] = {}
+            return {"ok": True, "status": state["status"]}
+        return {"ok": False, "error": f"unexpected_command:{command}", "status": state["status"]}
+
+    monkeypatch.setattr("src.ui.psu_window.send_supervisor_command", _fake_send)
+
+    dlg = PsuControlWindow(parent=None)
+    dlg._poll_timer.stop()
+    state["status"] = _active_status()
+    dlg._last_status = state["status"]
+    dlg._apply_status(state["status"])
+    return dlg, calls
+
+
+def _last_control_payload(calls: list[tuple[str, dict[str, Any] | None, float | None]]) -> dict[str, Any]:
+    for command, payload, _ in reversed(calls):
+        if command == COMMAND_PSU_CONTROL and isinstance(payload, dict):
+            return payload
+    raise AssertionError("No psu_control command recorded")
+
+
+def test_apply_live_update_sends_update_command(window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]]) -> None:
+    dlg, calls = window
+    dlg.monitor_setpoint_spin.setValue(3.4)
+    dlg.monitor_rate_spin.setValue(0.9)
+    dlg._syncing_output_checkbox = True
+    dlg.output_enabled_checkbox.setChecked(True)
+    dlg._syncing_output_checkbox = False
+
+    dlg.apply_live_update()
+
+    payload = _last_control_payload(calls)
+    assert payload["action"] == "update"
+    assert payload["payload"]["target_current_a"] == pytest.approx(3.4)
+    assert payload["payload"]["ramp_rate_a_per_s"] == pytest.approx(0.9)
+    assert payload["payload"]["output_enabled"] is True
+
+
+def test_hold_resume_output_and_end_send_expected_commands(
+    window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]],
+) -> None:
+    dlg, calls = window
+
+    dlg.hold_loop()
+    assert _last_control_payload(calls)["action"] == "hold"
+
+    dlg.resume_loop()
+    assert _last_control_payload(calls)["action"] == "resume"
+
+    dlg._on_output_enabled_toggled(True)
+    output_payload = _last_control_payload(calls)
+    assert output_payload["action"] == "set_output"
+    assert output_payload["payload"]["output_enabled"] is True
+
+    before_end = len(calls)
+    dlg.end_session()
+    assert len(calls) == before_end + 1
+    assert calls[-1][0] == COMMAND_STOP_PSU
+
+
+def test_connect_uses_adaptive_supervisor_timeout_for_sm15(
+    window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]],
+) -> None:
+    dlg, calls = window
+    dlg.device_type_combo.setCurrentIndex(dlg.device_type_combo.findData("sm15"))
+    dlg.device_address_edit.setText("192.168.0.50")
+    dlg.device_port_spin.setValue(8462)
+    dlg.device_timeout_spin.setValue(4.0)
+
+    dlg.connect_device()
+
+    command, _, timeout_s = calls[-1]
+    assert command == COMMAND_TEST_PSU_CONNECTION
+    assert timeout_s == pytest.approx(34.0)
+
+
+
+
+
+

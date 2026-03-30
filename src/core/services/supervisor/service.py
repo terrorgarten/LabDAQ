@@ -1356,7 +1356,7 @@ class SupervisorRuntime:
                 "run_context_fields": self._run_context.as_log_fields(),
                 "watchdog_endpoint": self._watchdog_endpoint,
                 "observability_endpoint": self._observability_ingest_endpoint,
-                "heartbeat_interval_s": 1.0,
+                "heartbeat_interval_s": 0.25,
             },
             daemon=False,
         )
