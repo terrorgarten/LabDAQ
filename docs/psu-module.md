@@ -227,7 +227,7 @@ Full SCPI driver for the Delta Elektronika SM15K power supply. Source file: `dev
 | `voltage_compliance_v` | required | Compliance voltage written to `SOURce:VOLtage` |
 | `watchdog_ms` | `1000` | Watchdog timeout in ms; `None` to disable |
 | `timeout_s` | `2.0` | SCPI query timeout (s) |
-| `verify_remote` | `True` | Query and confirm remote source after setup |
+| `verify_remote` | `True` | Query and confirm CV/CC remote source after setup |
 | `poll_errors_after_write` | `False` | Drain error queue after every write (debug mode) |
 | `allow_negative_current` | `False` | Enable sink (negative current) operation |
 
@@ -243,13 +243,11 @@ transport.connect()
 
   -> SYSTem:REMote:CV REMote
   -> SYSTem:REMote:CC REMote
-  -> SYSTem:REMote:CP REMote
   -> SYSTem:ERRor?                       (flush parser errors from remote setup)
 
   [if verify_remote=True]
   -> SYSTem:REMote:CV?   (must contain "REM")
   -> SYSTem:REMote:CC?   (must contain "REM")
-  -> SYSTem:REMote:CP?   (must contain "REM")
   -> raises RuntimeError if any response does not contain "REM"
 
   -> SYSTem:RSD OFF
@@ -474,7 +472,7 @@ Specifies one physical (or simulated) device within a session.
 | `port` | No | `8462` | TCP port; overrides embedded port if both given |
 | `timeout_s` | No | `2.0` | SCPI query timeout (s) |
 | `watchdog_ms` | No | `1000` | Watchdog timeout (ms); `0` or omit to disable |
-| `verify_remote` | No | `True` | Confirm remote control after setup |
+| `verify_remote` | No | `True` | Confirm CV/CC remote control after setup |
 | `poll_errors_after_write` | No | `False` | Check error queue after every write (debug) |
 | `allow_negative_current` | No | `False` | Allow negative (sink) current setpoints |
 
@@ -865,8 +863,8 @@ The SM15K error queue (`SYSTem:ERRor?`) is FIFO and **destructive**: each call r
 ### Bring-Up Checklist
 
 1. Enable `poll_errors_after_write=True` temporarily to get immediate attribution of SCPI errors.
-2. Verify that `SYSTem:REMote:CV?`, `SYSTem:REMote:CC?`, `SYSTem:REMote:CP?` all return a value containing `"REM"` after connect.
-3. Check `STATus:REGister:B?` bits 0-2 are set when the output is on (confirms remote control is active).
+2. Verify that `SYSTem:REMote:CV?` and `SYSTem:REMote:CC?` return a value containing `"REM"` after connect.
+3. Check `STATus:REGister:B?` bits 0-2 when the output is on to confirm remote-control state at the integration level.
 4. Open the SCPI Communication Log panel in the PSU window to see the full TX/RX trace during a connection or ramp.
 5. Verify firmware revision matches the manual (P0151). Earlier firmware may reject some query forms.
 

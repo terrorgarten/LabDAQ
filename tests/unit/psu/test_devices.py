@@ -217,7 +217,6 @@ def test_sm15_device_connect_uses_safe_initialization_sequence_and_queries_limit
         "*CLS",
         "SYSTem:REMote:CV REMote",
         "SYSTem:REMote:CC REMote",
-        "SYSTem:REMote:CP REMote",
         "SYSTem:RSD OFF",
         "SOURce:VOLtage 15.0000",
         "SOURce:CURrent 0.0000",
@@ -229,10 +228,10 @@ def test_sm15_device_connect_uses_safe_initialization_sequence_and_queries_limit
     assert "SOURce:CURrent:MAXimum?" in fake_transport.queries
     assert "SOURce:VOLtage:MAXimum?" in fake_transport.queries
     assert "SOURce:CURrent:NEGative:MAXimum?" in fake_transport.queries
-    # verify_remote=True (default): CV?/CC?/CP? must be queried and confirm REM
+    # verify_remote=True (default): only CV?/CC? are mandatory at connect time.
     assert "SYSTem:REMote:CV?" in fake_transport.queries
     assert "SYSTem:REMote:CC?" in fake_transport.queries
-    assert "SYSTem:REMote:CP?" in fake_transport.queries
+    assert "SYSTem:REMote:CP?" not in fake_transport.queries
     assert device.device_max_current_a == pytest.approx(400.0)
     assert device.device_max_voltage_v == pytest.approx(15.0)
     assert device.device_max_negative_current_a == pytest.approx(400.0)
@@ -289,6 +288,7 @@ def test_sm15_readback_uses_local_setpoint_and_surfaces_error_fields() -> None:
     assert readback.status["last_error_message"] == "Settings conflict"
     assert readback.status["device_max_current_a"] == pytest.approx(400.0)
     assert readback.status["device_max_voltage_v"] == pytest.approx(15.0)
+    assert readback.status["supports_remote_cp"] is False
     assert readback.status["output_enabled"] is False  # OUTPut? returns "0"
     # Status registers must be queried for real mode/remote information.
     assert "STATus:REGister:A?" in fake_transport.queries

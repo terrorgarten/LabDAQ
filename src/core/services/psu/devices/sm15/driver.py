@@ -48,6 +48,7 @@ class Sm15Device(AbstractPsuDevice):
         self.device_max_current_a: float | None = None
         self.device_max_voltage_v: float | None = None
         self.device_max_negative_current_a: float | None = None
+        self._supports_remote_cp = False
         # Last SCPI error seen; only populated via explicit error queue reads (not in readback).
         self._last_error_code: int = 0
         self._last_error_message: str = ""
@@ -81,36 +82,31 @@ class Sm15Device(AbstractPsuDevice):
             # explanatory alias in the manual and rejected by stricter firmware).
             self._write("SYSTem:REMote:CV REMote")
             self._write("SYSTem:REMote:CC REMote")
-            self._write("SYSTem:REMote:CP REMote")
             # Flush any parser errors produced by the remote-source commands immediately
             # so they don't pollute later readback error checks.
             self._flush_error_queue("after SYSTem:REMote:* setup")
 
             if self.verify_remote:
-                # Query each remote-source channel independently.  On the SM15 (non-K)
-                # not all channels may be supported; a timeout or communication error on
-                # a query means the channel is absent - log a warning and skip.
-                # Only raise if a response is received but does not contain "REM".
+                # Only verify the known-good remote channels during connect. CP remote
+                # support is firmware/model dependent and must not fail first-pass bring-up.
                 channel_results: dict[str, str | None] = {}
                 for src, cmd in [
                     ("CV", "SYSTem:REMote:CV?"),
                     ("CC", "SYSTem:REMote:CC?"),
-                    ("CP", "SYSTem:REMote:CP?"),
                 ]:
                     try:
                         channel_results[src] = self._query(cmd).strip().upper()
                     except PsuCommunicationError as exc:
                         logger.warning(
-                            "SM15 verify_remote: %s query failed (channel may be unsupported on this model): %s",
+                            "SM15 verify_remote: %s query failed during connect: %s",
                             cmd, exc,
                         )
                         channel_results[src] = None
                 cv = channel_results.get("CV")
                 cc = channel_results.get("CC")
-                cp = channel_results.get("CP")
                 logger.info(
-                    "SM15 remote verify endpoint=%s CV=%s CC=%s CP=%s",
-                    self._endpoint(), cv, cc, cp,
+                    "SM15 remote verify endpoint=%s CV=%s CC=%s",
+                    self._endpoint(), cv, cc,
                 )
                 failed = [
                     f"{src}={val}"
@@ -272,6 +268,7 @@ class Sm15Device(AbstractPsuDevice):
                 "device_max_current_a": self.device_max_current_a,
                 "device_max_voltage_v": self.device_max_voltage_v,
                 "device_max_negative_current_a": self.device_max_negative_current_a,
+                "supports_remote_cp": self._supports_remote_cp,
                 "last_error_code": self._last_error_code,
                 "last_error_message": self._last_error_message,
                 "status_reg_a": reg_a,
