@@ -199,6 +199,53 @@ def test_extract_connection_error_detail_includes_probe_comm_log_tail(
     assert "ERR query_failed: VI_ERROR_TMO" in detail
 
 
+def test_apply_status_appends_live_ramp_comm_log_entries(
+    window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]],
+) -> None:
+    dlg, _ = window
+
+    status = {
+        "services": [
+            {
+                "identity": {"kind": "psu", "instance_id": "psu-main", "display_name": "PSU"},
+                "state": "running",
+                "status": {
+                    "control_state": "tracking",
+                    "target_current_a": 2.0,
+                    "ramp_rate_a_per_s": 0.5,
+                    "output_enabled": True,
+                    "max_output_current_a": 5.0,
+                    "measured_current_a": 1.2,
+                    "command_current_a": 1.3,
+                    "device_current_a": 1.1,
+                    "device_voltage_v": 4.8,
+                    "device_power_w": 5.28,
+                    "device_mode": "ON",
+                    "feedback_age_s": 0.05,
+                    "device_status": {
+                        "host": "192.168.1.124",
+                        "idn": "DELTA",
+                        "device_max_current_a": 5.0,
+                        "device_max_voltage_v": 5.0,
+                        "comm_log": [
+                            "15:40:00 TX SOURce:CURrent 1.2500",
+                            "15:40:00 TX OUTPut?",
+                            "15:40:00 RX 1",
+                        ],
+                    },
+                },
+                "metrics": {},
+            }
+        ]
+    }
+
+    dlg._apply_status(status)
+
+    text = dlg.comm_log_text.toPlainText()
+    assert "TX SOURce:CURrent 1.2500" in text
+    assert "RX 1" in text
+
+
 
 
 
