@@ -25,7 +25,6 @@ from src.core.services.live_plot.plot_style import (
     configure_pyqtgraph_defaults,
     style_plot_widget,
 )
-from src.core.services.psu.contracts import PSU_SIMULATED_SIGNAL_ID
 from src.ui.common_controls import FormattedDoubleSpinBox
 from src.ui.psu_status_model import derive_connection_presentation
 from src.ui.theme import COLORS
@@ -33,7 +32,6 @@ from src.ui.theme import COLORS
 logger = logging.getLogger(__name__)
 
 DEVICE_TYPE_LABELS = {
-    "simulated_sm15": "Simulated SM15",
     "sm15": "SM15",
 }
 
@@ -158,7 +156,6 @@ class PsuControlWindow(QtWidgets.QDialog):
 
         self.device_type_combo = QtWidgets.QComboBox()
         self.device_type_combo.addItem("SM15", "sm15")
-        self.device_type_combo.addItem("Simulated SM15", "simulated_sm15")
         self.device_type_combo.currentIndexChanged.connect(self._sync_device_field_visibility)
 
         self.device_address_edit = QtWidgets.QLineEdit("192.168.0.50")
@@ -471,19 +468,8 @@ class PsuControlWindow(QtWidgets.QDialog):
         label.setStyleSheet(self._BADGE_STYLES.get(str(tone or "idle").lower(), self._BADGE_STYLES["idle"]))
 
     def _sync_device_field_visibility(self) -> None:
-        is_sm15 = str(self.device_type_combo.currentData() or "").strip().lower() == "sm15"
-        for widget in (
-            self.device_address_edit,
-            self.device_port_spin,
-            self.device_voltage_spin,
-            self.device_watchdog_spin,
-            self.device_timeout_spin,
-        ):
-            widget.setEnabled(is_sm15)
         self.device_hint_label.setText(
             "SM15 uses address, port, compliance, watchdog and timeout settings."
-            if is_sm15
-            else "Simulated SM15 uses the configured current limit only."
         )
 
     def _supervisor_timeout_budget_s(self) -> float:
@@ -526,13 +512,14 @@ class PsuControlWindow(QtWidgets.QDialog):
         current_value = self.input_signal_combo.currentData()
         self.input_signal_combo.blockSignals(True)
         self.input_signal_combo.clear()
-        self.input_signal_combo.addItem("Simulated Device Current", PSU_SIMULATED_SIGNAL_ID)
         for signal_id in self._discover_signal_ids():
             self.input_signal_combo.addItem(signal_id, signal_id)
-        if current_value:
+        if current_value is not None:
             index = self.input_signal_combo.findData(current_value)
             if index >= 0:
                 self.input_signal_combo.setCurrentIndex(index)
+        if self.input_signal_combo.count() > 0 and self.input_signal_combo.currentIndex() < 0:
+            self.input_signal_combo.setCurrentIndex(0)
         self.input_signal_combo.blockSignals(False)
 
     def _discover_signal_ids(self) -> list[str]:
@@ -612,7 +599,9 @@ class PsuControlWindow(QtWidgets.QDialog):
         }
 
     def _build_session_payload(self) -> dict[str, Any]:
-        signal_id = str(self.input_signal_combo.currentData() or PSU_SIMULATED_SIGNAL_ID)
+        signal_id = str(self.input_signal_combo.currentData() or "").strip()
+        if not signal_id:
+            raise ValueError("Select a feedback signal produced by the acquisition or a plugin output.")
         device_payload = self._build_devices_payload()
         return {
             **device_payload,

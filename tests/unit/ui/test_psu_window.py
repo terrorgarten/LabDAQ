@@ -130,6 +130,55 @@ def test_connect_uses_adaptive_supervisor_timeout_for_sm15(
     assert timeout_s == pytest.approx(34.0)
 
 
+def test_refresh_signal_choices_uses_plugin_outputs_without_simulated_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    qapp: Any,
+) -> None:
+    pytest.importorskip("PyQt5.QtWidgets")
+    from src.ui.psu_window import PsuControlWindow
+
+    _ = qapp
+
+    def _fake_send(command: str, payload: dict[str, Any] | None = None, timeout_s: float | None = None) -> dict[str, Any]:
+        _ = payload, timeout_s
+        if command == COMMAND_STATUS:
+            return {"ok": True, "status": {}}
+        return {"ok": True, "status": {}}
+
+    monkeypatch.setattr("src.ui.psu_window.send_supervisor_command", _fake_send)
+
+    dlg = PsuControlWindow(parent=None)
+    dlg._poll_timer.stop()
+    monkeypatch.setattr(dlg, "_discover_signal_ids", lambda: ["current", "raw_voltage"])
+    dlg.refresh_signal_choices()
+
+    values = [dlg.input_signal_combo.itemData(index) for index in range(dlg.input_signal_combo.count())]
+    assert values == ["current", "raw_voltage"]
+
+
+def test_build_session_payload_requires_feedback_signal(
+    monkeypatch: pytest.MonkeyPatch,
+    qapp: Any,
+) -> None:
+    pytest.importorskip("PyQt5.QtWidgets")
+    from src.ui.psu_window import PsuControlWindow
+
+    _ = qapp
+
+    def _fake_send(command: str, payload: dict[str, Any] | None = None, timeout_s: float | None = None) -> dict[str, Any]:
+        _ = command, payload, timeout_s
+        return {"ok": True, "status": {}}
+
+    monkeypatch.setattr("src.ui.psu_window.send_supervisor_command", _fake_send)
+
+    dlg = PsuControlWindow(parent=None)
+    dlg._poll_timer.stop()
+    dlg.input_signal_combo.clear()
+
+    with pytest.raises(ValueError, match="Select a feedback signal"):
+        dlg._build_session_payload()
+
+
 def test_show_probe_comm_log_renders_entries_on_failure(
     window: tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]],
 ) -> None:

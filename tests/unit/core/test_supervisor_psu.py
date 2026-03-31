@@ -199,6 +199,35 @@ def test_start_psu_with_real_signal_requires_active_acquisition(runtime: Supervi
     assert response["error"] == "psu_requires_active_acquisition"
 
 
+def test_start_psu_accepts_plugin_output_signal_from_active_config(
+    runtime: SupervisorRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime._acq_process = _FakeProcess()  # type: ignore[attr-defined]
+    runtime._acq_process._alive = True  # type: ignore[attr-defined]
+    runtime._config_path = "dummy.yaml"  # type: ignore[attr-defined]
+
+    plugin_output = type("PluginOutput", (), {"id": "current"})()
+    plugin_cfg = type("PluginCfg", (), {"outputs": [plugin_output]})()
+    fake_cfg = type("Cfg", (), {"signals": [], "plugins": type("Plugins", (), {"global_plugins": [plugin_cfg]})()})()
+    monkeypatch.setattr("src.core.services.supervisor.service.load_system_config", lambda _path: fake_cfg)
+    monkeypatch.setattr("src.core.services.supervisor.service.probe_psu_devices", lambda devices: {"ok": True, "message": "ok", "devices": devices})
+
+    response = runtime.handle_command(
+        "start_psu",
+        {
+            "device_type": "simulated_sm15",
+            "input_signal_id": "current",
+            "target_current_a": 1.0,
+            "ramp_rate_a_per_s": 0.25,
+            "max_output_current_a": 5.0,
+            "tick_rate_hz": 10.0,
+        },
+    )
+
+    assert response["ok"] is True
+
+
 def test_start_psu_rejects_invalid_request_before_process_start(runtime: SupervisorRuntime) -> None:
     response = runtime.handle_command(
         "start_psu",

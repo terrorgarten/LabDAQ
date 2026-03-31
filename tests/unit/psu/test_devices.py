@@ -271,6 +271,27 @@ def test_sm15_connect_clamps_voltage_to_device_maximum() -> None:
     assert "SOURce:VOLtage 15.0000" not in fake_transport.writes
 
 
+def test_sm15_connect_scales_programming_when_reported_limits_match_programming_range() -> None:
+    device = Sm15Device(
+        host="192.168.0.50",
+        max_output_current_a=400.0,
+        voltage_compliance_v=15.0,
+        watchdog_ms=None,
+        verify_remote=False,
+    )
+    fake_transport = _FakeTransport()
+    fake_transport._responses["SOURce:CURrent:MAXimum?"] = ["5.0"]
+    fake_transport._responses["SOURce:VOLtage:MAXimum?"] = ["5.0"]
+    device.transport = fake_transport
+
+    device.connect()
+    device.set_current_reference(1.0)
+
+    assert "SOURce:VOLtage 5.0000" in fake_transport.writes
+    assert "SOURce:CURrent 0.0125" in fake_transport.writes
+    assert device.readback().status["uses_scaled_programming"] is True
+
+
 def test_sm15_readback_uses_local_setpoint_and_surfaces_error_fields() -> None:
     device = Sm15Device(
         host="192.168.0.50",

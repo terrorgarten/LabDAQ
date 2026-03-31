@@ -48,6 +48,11 @@ class Sm15Device(AbstractPsuDevice):
         self.device_max_voltage_v: float | None = None
         self.device_max_negative_current_a: float | None = None
         self._configured_voltage_v: float = self.voltage_compliance_v
+        self._programmed_voltage_limit_v: float = 0.0
+        self._current_programming_scale: float = 1.0
+        self._negative_current_programming_scale: float = 1.0
+        self._voltage_programming_scale: float = 1.0
+        self._uses_scaled_programming = False
         self._supports_remote_cp = False
         # Last SCPI error seen; only populated via explicit error queue reads (not in readback).
         self._last_error_code: int = 0
@@ -72,13 +77,6 @@ class Sm15Device(AbstractPsuDevice):
             self._cached_idn = self._query("*IDN?")
             self.device_max_current_a = self._query_float("SOURce:CURrent:MAXimum?")
             self.device_max_voltage_v = self._query_float("SOURce:VOLtage:MAXimum?")
-            self._configured_voltage_v = min(self.voltage_compliance_v, self.device_max_voltage_v)
-            if self._configured_voltage_v < self.voltage_compliance_v:
-                logger.warning(
-                    "SM15 requested compliance %.4f V exceeds device maximum %.4f V; clamping",
-                    self.voltage_compliance_v,
-                    self.device_max_voltage_v,
-                )
             if self.allow_negative_current:
                 try:
                     self.device_max_negative_current_a = self._query_float("SOURce:CURrent:NEGative:MAXimum?")
@@ -87,6 +85,7 @@ class Sm15Device(AbstractPsuDevice):
                     self.device_max_negative_current_a = None
             else:
                 self.device_max_negative_current_a = None
+            self._configure_programming_scales()
 
             # Use the documented token "REMote" (not "Ethernet" which is only an
             # explanatory alias in the manual and rejected by stricter firmware).
@@ -127,7 +126,7 @@ class Sm15Device(AbstractPsuDevice):
                     )
 
             self._write("SYSTem:RSD OFF")
-            self._write(f"SOURce:VOLtage {self._fmt(self._configured_voltage_v)}")
+            self._write(f"SOURce:VOLtage {self._fmt(self._programmed_voltage_limit_v)}")
             self._write("SOURce:CURrent 0.0000")
             if self.allow_negative_current:
                 self._write("SOURce:CURrent:NEGative 0.0000")
@@ -199,15 +198,17 @@ class Sm15Device(AbstractPsuDevice):
             raise ValueError(f"current exceeds max_output_current_a: {amps}")
 
         if amps >= 0.0:
-            self._write(f"SOURce:CURrent {self._fmt(amps)}")
+            programmed_amps = self._to_programmed_current(amps)
+            self._write(f"SOURce:CURrent {self._fmt(programmed_amps)}")
             if self.allow_negative_current:
                 self._write("SOURce:CURrent:NEGative 0.0000")
             self.current_setpoint_a = amps
             self.negative_current_setpoint_a = 0.0
         else:
             negative_amps = abs(amps)
+            programmed_negative_amps = self._to_programmed_negative_current(negative_amps)
             self._write("SOURce:CURrent 0.0000")
-            self._write(f"SOURce:CURrent:NEGative {self._fmt(negative_amps)}")
+            self._write(f"SOURce:CURrent:NEGative {self._fmt(programmed_negative_amps)}")
             self.current_setpoint_a = 0.0
             self.negative_current_setpoint_a = negative_amps
 
@@ -252,6 +253,10 @@ class Sm15Device(AbstractPsuDevice):
                 "device_max_current_a": self.device_max_current_a,
                 "device_max_voltage_v": self.device_max_voltage_v,
                 "device_max_negative_current_a": self.device_max_negative_current_a,
+                "uses_scaled_programming": self._uses_scaled_programming,
+                "current_programming_scale": self._current_programming_scale,
+                "voltage_programming_scale": self._voltage_programming_scale,
+                "programmed_voltage_limit_v": self._programmed_voltage_limit_v,
                 "supports_remote_cp": self._supports_remote_cp,
                 "last_error_code": self._last_error_code,
                 "last_error_message": self._last_error_message,
@@ -339,4 +344,69 @@ class Sm15Device(AbstractPsuDevice):
     @staticmethod
     def _fmt(value: float) -> str:
         return f"{float(value):.4f}"
+
+    def _configure_programming_scales(self) -> None:
+        current_limit = max(0.0, float(self.max_output_current_a))
+        voltage_limit = max(0.0, float(self.voltage_compliance_v))
+        reported_current_max = max(0.0, float(self.device_max_current_a or 0.0))
+        reported_voltage_max = max(0.0, float(self.device_max_voltage_v or 0.0))
+        reported_negative_current_max = max(0.0, float(self.device_max_negative_current_a or 0.0))
+
+        if current_limit > 0.0 and reported_current_max > 0.0 and current_limit > (reported_current_max * 1.25):
+            self._current_programming_scale = reported_current_max / current_limit
+            self._uses_scaled_programming = True
+            logger.warning(
+                "SM15 endpoint=%s reported current max %.4f below configured current limit %.4f; "
+                "using scaled current programming factor %.8f",
+                self._endpoint(),
+                reported_current_max,
+                current_limit,
+                self._current_programming_scale,
+            )
+        else:
+            self._current_programming_scale = 1.0
+
+        if (
+            self.allow_negative_current
+            and current_limit > 0.0
+            and reported_negative_current_max > 0.0
+            and current_limit > (reported_negative_current_max * 1.25)
+        ):
+            self._negative_current_programming_scale = reported_negative_current_max / current_limit
+            self._uses_scaled_programming = True
+        else:
+            self._negative_current_programming_scale = self._current_programming_scale
+
+        if voltage_limit > 0.0 and reported_voltage_max > 0.0 and voltage_limit > (reported_voltage_max * 1.25):
+            self._voltage_programming_scale = reported_voltage_max / voltage_limit
+            self._uses_scaled_programming = True
+            logger.warning(
+                "SM15 endpoint=%s reported voltage max %.4f below configured compliance %.4f; "
+                "using scaled voltage programming factor %.8f",
+                self._endpoint(),
+                reported_voltage_max,
+                voltage_limit,
+                self._voltage_programming_scale,
+            )
+        else:
+            self._voltage_programming_scale = 1.0
+
+        if self._voltage_programming_scale == 1.0:
+            self._configured_voltage_v = min(voltage_limit, reported_voltage_max) if reported_voltage_max > 0.0 else voltage_limit
+            if reported_voltage_max > 0.0 and self._configured_voltage_v < voltage_limit:
+                logger.warning(
+                    "SM15 requested compliance %.4f V exceeds device maximum %.4f V; clamping",
+                    voltage_limit,
+                    reported_voltage_max,
+                )
+            self._programmed_voltage_limit_v = self._configured_voltage_v
+        else:
+            self._configured_voltage_v = voltage_limit
+            self._programmed_voltage_limit_v = voltage_limit * self._voltage_programming_scale
+
+    def _to_programmed_current(self, amps: float) -> float:
+        return float(amps) * self._current_programming_scale
+
+    def _to_programmed_negative_current(self, amps: float) -> float:
+        return float(amps) * self._negative_current_programming_scale
 

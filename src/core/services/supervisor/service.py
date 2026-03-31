@@ -1163,6 +1163,11 @@ class SupervisorRuntime:
                 except Exception as exc:
                     return {"ok": False, "error": f"psu_config_load_failed:{exc}", "status": self.status_snapshot()}
                 signal_ids = {str(sig.id) for sig in getattr(cfg, "signals", [])}
+                for plugin_cfg in getattr(getattr(cfg, "plugins", None), "global_plugins", []) or []:
+                    for output in getattr(plugin_cfg, "outputs", []) or []:
+                        output_id = getattr(output, "id", None)
+                        if output_id:
+                            signal_ids.add(str(output_id))
                 if input_signal_id not in signal_ids:
                     return {"ok": False, "error": f"unknown_psu_signal:{input_signal_id}", "status": self.status_snapshot()}
             probe = probe_psu_devices(session_request.devices)
