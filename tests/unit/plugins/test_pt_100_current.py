@@ -1,8 +1,8 @@
 """Tests for PT100 current plugin."""
 
 import numpy as np
-from src.core.models import ReadMode, SampleChunk
 from pt_100_current import Pt100CurrentPlugin
+from src.core.models import ReadMode, SampleChunk
 
 
 def test_plugin_describe():

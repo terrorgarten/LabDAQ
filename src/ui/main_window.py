@@ -13,19 +13,15 @@ from typing import Optional
 
 import yaml
 from PyQt5 import QtCore, QtGui, QtWidgets
+
 from src.core.config.loader import load_system_config
 from src.core.config.models import DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS
 from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.output_paths import extract_csv_output_directory, resolve_run_configs_dir
-from src.core.utilities.csv_verticalize import (
-    CsvVerticalizationProgress,
-    build_verticalized_csv_path,
-)
 from src.core.services.acquisition.runtime import DeviceScanner
 from src.core.services.common.contracts import ServiceEvent, ServiceHeartbeat
 from src.core.services.common.protocol import (
     COMMAND_SHUTDOWN_SUPERVISOR,
-    COMMAND_START_RUN,
     COMMAND_STATUS,
     COMMAND_STOP_RUN,
     COMMAND_UI_LEASE,
@@ -37,6 +33,10 @@ from src.core.services.common.protocol import (
 )
 from src.core.services.common.status_snapshot import run_context, service_ready, service_state
 from src.core.services.common.status_subscriber import ServiceStatusSubscriber
+from src.core.utilities.csv_verticalize import (
+    CsvVerticalizationProgress,
+    build_verticalized_csv_path,
+)
 from src.ui.configuration import ConfigEditorWidget
 from src.ui.main_window_helpers import (
     AcquisitionStartResult,
@@ -44,18 +44,17 @@ from src.ui.main_window_helpers import (
     CsvVerticalizeThread,
     DeviceScanThread,
     LogHandler,
-    SupervisorBootstrapThread,
     StartErrorPresentation,
+    SupervisorBootstrapThread,
     format_eta_seconds,
     map_start_error,
-    map_start_error_response,
 )
 from src.ui.psu_window import PsuControlWindow
 from src.ui.theme import apply_modern_theme
 
 logger = logging.getLogger(__name__)
 
-VERSION = "v0.13.13-beta"
+VERSION = "v1.0.0"
 RELEASE_DATE = "23 January 2026"
 AUTHOR = "Matej Konopik"
 EMAILS = "matej.konopik@cern.ch, matejkonopik@gmail.com"

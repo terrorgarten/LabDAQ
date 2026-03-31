@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 from .base import AbstractPsuDevice
 from .composite import CompositePsuDevice, _CompositeMember

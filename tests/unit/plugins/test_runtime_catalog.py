@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-
 from src.core.models import ReadMode, SampleChunk
 from src.plugins.registry import (
     create_plugin_instance,

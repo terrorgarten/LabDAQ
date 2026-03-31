@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import numpy as np
-
 from src.core.models import DataSource, ReadMode
 from src.core.services.common.contracts import (
     ServiceHeartbeat,
@@ -9,8 +8,8 @@ from src.core.services.common.contracts import (
     ServiceKind,
     ServiceState,
 )
-from src.core.services.live_plot.subscriber import ZmqLiveDataSubscriber
 from src.core.services.common.transport import StreamDataEnvelope
+from src.core.services.live_plot.subscriber import ZmqLiveDataSubscriber
 
 
 def _envelope(signal_id: str, value: float, t0: float, seq: int) -> StreamDataEnvelope:

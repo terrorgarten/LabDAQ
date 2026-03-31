@@ -7,7 +7,6 @@ import time
 from collections import deque
 from typing import Any, Protocol
 
-
 logger = logging.getLogger("src.core.services.psu.devices")
 
 

@@ -6,6 +6,7 @@ import logging
 from typing import Any, Iterable
 
 from PyQt5 import QtCore, QtWidgets
+
 from src.plugins.registry import get_plugin_class, list_registered_plugins
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
@@ -287,7 +288,7 @@ class PluginConfigDialog(QtWidgets.QDialog):
     def get_config(self):
         inputs = [w.currentText().strip() for w in self.input_widgets if w.currentText().strip()]
         outputs = []
-        for widget, output_spec in zip(self.output_widgets, self._output_specs):
+        for widget, output_spec in zip(self.output_widgets, self._output_specs, strict=False):
             outputs.append(
                 {
                     "id": widget.text().strip(),

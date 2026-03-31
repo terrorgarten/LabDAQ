@@ -3,8 +3,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from src.core.services.acquisition.runtime.bus import AbstractBus, Subscription
 from src.core.contracts import SampleBatch
+from src.core.services.acquisition.runtime.bus import AbstractBus, Subscription
 from src.core.services.common.transport import (
     DATA_TOPIC_PREFIX,
     StreamDataEnvelope,

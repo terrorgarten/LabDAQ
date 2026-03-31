@@ -19,13 +19,9 @@ from src.core.config.loader import load_system_config
 from src.core.output_paths import resolve_metrics_dir
 from src.core.runtime_context import RunContext
 from src.core.services.acquisition.runtime import run_startup_preflight
-from src.core.services.supervisor.notifications import (
-    EVENT_ACQUISITION_ERROR,
-    EVENT_ACQUISITION_HALTED,
-    EVENT_DEVICE_STOPPED_RESPONDING,
-    EVENT_DEVICE_UNABLE_TO_RESTART,
-    NotificationManager,
-    build_notification_manager,
+from src.core.services.acquisition.service import (
+    check_ni_visa_available,
+    run_acquisition_service,
 )
 from src.core.services.common.contracts import (
     SERVICE_OBSERVABILITY_ENDPOINT,
@@ -39,29 +35,7 @@ from src.core.services.common.contracts import (
     ServiceState,
 )
 from src.core.services.common.process_launch import spawn_detached_command
-from src.core.services.common.status_publisher import (
-    ServiceObservabilityPublisher,
-    SupervisorObservabilityBroker,
-    SupervisorWatchdogCollector,
-)
-from src.core.services.common.status_subscriber import ServiceStatusSubscriber
-from src.core.services.acquisition.service import (
-    check_ni_visa_available,
-    run_acquisition_service,
-)
-from src.core.services.recorder.service import run_recorder_service
-from src.core.services.live_plot.service import run_live_plot_service
-from src.core.services.psu.service import run_psu_service
-from src.core.services.psu.devices import probe_psu_devices
-from src.core.services.psu.contracts import (
-    PSU_SIMULATED_SIGNAL_ID,
-    PsuControlCommand,
-    PsuSessionRequest,
-    normalize_psu_devices_payload,
-)
 from src.core.services.common.protocol import (
-    build_labdaq_command,
-    current_runtime_metadata,
     COMMAND_PING,
     COMMAND_PSU_CONTROL,
     COMMAND_RESTART_UI,
@@ -74,6 +48,32 @@ from src.core.services.common.protocol import (
     COMMAND_TEST_PSU_CONNECTION,
     COMMAND_UI_LEASE,
     CONTROL_ENDPOINT,
+    build_labdaq_command,
+    current_runtime_metadata,
+)
+from src.core.services.common.status_publisher import (
+    ServiceObservabilityPublisher,
+    SupervisorObservabilityBroker,
+    SupervisorWatchdogCollector,
+)
+from src.core.services.common.status_subscriber import ServiceStatusSubscriber
+from src.core.services.live_plot.service import run_live_plot_service
+from src.core.services.psu.contracts import (
+    PSU_SIMULATED_SIGNAL_ID,
+    PsuControlCommand,
+    PsuSessionRequest,
+    normalize_psu_devices_payload,
+)
+from src.core.services.psu.devices import probe_psu_devices
+from src.core.services.psu.service import run_psu_service
+from src.core.services.recorder.service import run_recorder_service
+from src.core.services.supervisor.notifications import (
+    EVENT_ACQUISITION_ERROR,
+    EVENT_ACQUISITION_HALTED,
+    EVENT_DEVICE_STOPPED_RESPONDING,
+    EVENT_DEVICE_UNABLE_TO_RESTART,
+    NotificationManager,
+    build_notification_manager,
 )
 from src.core.services.supervisor.watchdog_policy import (
     WatchdogThresholds,
@@ -99,7 +99,7 @@ def _run_psu_service_entry(
                 report_path.write_text(traceback.format_exc(), encoding="utf-8")
             except Exception:
                 pass
-        raise SystemExit(1)
+        raise SystemExit(1) from None
 
 
 def _read_positive_float_env(name: str, default: float) -> float:
@@ -1289,7 +1289,6 @@ class SupervisorRuntime:
     def _wait_for_acquisition_ready_locked(self, *, timeout_s: float) -> None:
         deadline = time.time() + max(0.5, float(timeout_s))
         while time.time() < deadline:
-            now_s = time.time()
             self._drain_observability_events_locked()
             if self._acq_state == ServiceState.RUNNING.value and bool(
                 (self._acq_last_heartbeat or {}).get("ready")

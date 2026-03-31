@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 import yaml
-
 from src.core.services.common.status_snapshot import first_service_payload, service_state
 from src.core.services.supervisor.service import SupervisorRuntime
 

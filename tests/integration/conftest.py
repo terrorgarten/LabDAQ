@@ -6,7 +6,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-
 from tests.integration.support import (
     SupervisorIntegrationHarness,
     create_supervisor_harness,

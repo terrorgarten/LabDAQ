@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import copy
 import logging
-from pathlib import Path
 import re
 import time
 import webbrowser
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pyvisa
 from PyQt5 import QtCore, QtWidgets
+
 from src.core.config.models import (
     DEFAULT_NOTIFICATION_FROM_ADDR,
     DEFAULT_NOTIFICATION_SMTP_HOST,
@@ -33,6 +34,9 @@ from src.ui.common_controls import (
     format_number_with_spaces,
     setup_table_shortcuts,
 )
+from src.ui.main_window_helpers import _build_default_device_id
+from src.ui.theme import configure_table_modern
+
 from .config_dialogs import (
     DeviceConfigDialog,
     PlotConfigDialog,
@@ -46,8 +50,6 @@ from .config_widgets import (
     DebugUiConfigWidget,
     NotificationsConfigWidget,
 )
-from src.ui.main_window_helpers import _build_default_device_id
-from src.ui.theme import configure_table_modern
 from .plot_group_dialog import _plot_signature, infer_plot_group_id
 
 logger = logging.getLogger(__name__)

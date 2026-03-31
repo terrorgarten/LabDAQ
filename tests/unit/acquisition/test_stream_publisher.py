@@ -3,9 +3,8 @@ from __future__ import annotations
 import time
 
 import numpy as np
-
-from src.core.services.acquisition.runtime.bus import LocalBus
 from src.core.models import DataSource, ReadMode, SampleBatch
+from src.core.services.acquisition.runtime.bus import LocalBus
 from src.core.services.acquisition.stream_publisher import ZmqDataStreamPublisher
 from src.core.services.common.transport import (
     StreamDataEnvelope,

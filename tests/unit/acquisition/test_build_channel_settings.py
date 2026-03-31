@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from src.core.services.acquisition.runtime import build_channel_settings
 from src.core.config.models import SystemConfig
+from src.core.services.acquisition.runtime import build_channel_settings
 
 
 def _config_with_signal(*, signal_channel: str, option_channel: str | None) -> SystemConfig:

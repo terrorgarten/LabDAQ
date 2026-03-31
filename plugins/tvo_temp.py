@@ -10,7 +10,6 @@ import logging
 from typing import Any, Dict, List, Tuple, Union
 
 import numpy as np
-
 from plugin_sdk.labdaq_plugin_sdk import BaseSignalPlugin, SampleChunk, register_plugin
 
 logger = logging.getLogger(__name__)

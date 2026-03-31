@@ -1,11 +1,11 @@
 """Tests for Pt100 Resistance Plugin"""
 
 import numpy as np
-from src.core.models import ReadMode, SampleChunk
 from pt100 import (
     Pt100ResistancePlugin,
     calculate_pt100_temperature,
 )
+from src.core.models import ReadMode, SampleChunk
 
 
 class TestPt100ResistancePlugin:

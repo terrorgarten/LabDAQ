@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import json
-import pytest
 
+import pytest
 import src.core.services.supervisor.service as supervisor_service
 from src.core.services.common.status_snapshot import first_service_payload, service_state
-
 from tests.integration.support import SupervisorIntegrationHarness
 
 

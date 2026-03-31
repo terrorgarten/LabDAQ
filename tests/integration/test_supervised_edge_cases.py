@@ -4,7 +4,6 @@ import queue
 import time
 
 import pytest
-
 from src.core.services.common.contracts import ServiceHeartbeat, ServiceKind, ServiceState
 from src.core.services.common.status_snapshot import first_service_payload, service_state
 from src.core.services.common.status_subscriber import ServiceStatusSubscriber

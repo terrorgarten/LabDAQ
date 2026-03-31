@@ -8,10 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from PyQt5 import QtCore
-from src.core.utilities.csv_verticalize import (
-    CsvVerticalizationCancelled,
-    verticalize_csv_output,
-)
+
 from src.core.services.common.protocol import (
     COMMAND_START_RUN,
     COMMAND_STATUS,
@@ -20,6 +17,10 @@ from src.core.services.common.protocol import (
     send_supervisor_command,
 )
 from src.core.services.common.status_snapshot import service_ready, service_state
+from src.core.utilities.csv_verticalize import (
+    CsvVerticalizationCancelled,
+    verticalize_csv_output,
+)
 
 logger = logging.getLogger(__name__)
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-
 from src.core.services.common.protocol import (
     COMMAND_PSU_CONTROL,
     COMMAND_STATUS,
@@ -41,7 +40,7 @@ def window(
     monkeypatch: pytest.MonkeyPatch,
     qapp: Any,
 ) -> tuple[Any, list[tuple[str, dict[str, Any] | None, float | None]]]:
-    QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
+    pytest.importorskip("PyQt5.QtWidgets")
     from src.ui.psu_window import PsuControlWindow
 
     _ = qapp

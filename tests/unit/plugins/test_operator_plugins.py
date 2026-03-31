@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 import numpy as np
-
-from src.core.models import ReadMode, SampleChunk
 from fuji_pressure_drop import FujiPressureDropPlugin
 from level_gauge import LevelGaugePlugin
 from mass_flow_meter import MassFlowMeterPlugin
+from src.core.models import ReadMode, SampleChunk
 
 
 def test_level_gauge_plugin_process() -> None:

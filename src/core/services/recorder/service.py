@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from src.core.config.loader import load_system_config
-from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.contracts import SampleBatch, SampleChunk
+from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.output_paths import resolve_output_root
 from src.core.services.common.contracts import ServiceIdentity, ServiceKind, ServiceState
 from src.core.services.common.runtime import ManagedServiceRuntime, ServiceRunContext

@@ -1,10 +1,10 @@
 """Tests for Resistance Temperature Plugin"""
 
 import numpy as np
-from src.core.models import ReadMode, SampleChunk
 from resistance_temp import (
     ResistanceTempPlugin,
 )
+from src.core.models import ReadMode, SampleChunk
 
 PRIMARY_SERIAL = "26-2021-11-25-1"
 

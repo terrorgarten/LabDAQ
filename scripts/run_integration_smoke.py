@@ -1,23 +1,31 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import src.core.services.supervisor.service as supervisor_service
-from src.core.services.common.status_snapshot import first_service_payload, service_state
-from src.core.services.supervisor.service import SupervisorRuntime
-from tests.integration.support import (
-    SupervisorIntegrationHarness,
-    build_mock_system_config,
-    reserve_tcp_endpoint,
-    write_config,
-)
+if TYPE_CHECKING:
+    from src.core.services.supervisor.service import SupervisorRuntime
+    from tests.integration.support import SupervisorIntegrationHarness
+
+supervisor_service = importlib.import_module("src.core.services.supervisor.service")
+_status_snapshot = importlib.import_module("src.core.services.common.status_snapshot")
+_integration_support = importlib.import_module("tests.integration.support")
+
+first_service_payload = _status_snapshot.first_service_payload
+service_state = _status_snapshot.service_state
+SupervisorRuntime = supervisor_service.SupervisorRuntime
+SupervisorIntegrationHarness = _integration_support.SupervisorIntegrationHarness
+build_mock_system_config = _integration_support.build_mock_system_config
+reserve_tcp_endpoint = _integration_support.reserve_tcp_endpoint
+write_config = _integration_support.write_config
 
 
 def _build_harness(work_dir: Path) -> SupervisorIntegrationHarness:

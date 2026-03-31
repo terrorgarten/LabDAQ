@@ -4,9 +4,9 @@ import threading
 import time
 
 import numpy as np
+from src.core.models import ReadMode, SampleChunk
 from src.core.services.acquisition.runtime.health import DeviceHealthRegistry
 from src.core.services.acquisition.runtime.worker import DeviceWorker
-from src.core.models import ReadMode, SampleChunk
 from src.drivers.session.exceptions import SessionCommunicationError, SessionTimeoutError
 
 

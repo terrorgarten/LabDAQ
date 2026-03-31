@@ -16,6 +16,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt5 import QtCore, QtWidgets
+
 from src.drivers.schema import (
     DeviceGlobalConfigDefinition,
     DeviceSignalConfigDefinition,

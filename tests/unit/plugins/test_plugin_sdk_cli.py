@@ -4,7 +4,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SDK_DIR = REPO_ROOT / "plugin_sdk"
 VERIFY_SCRIPT = SDK_DIR / "verify_plugin.py"

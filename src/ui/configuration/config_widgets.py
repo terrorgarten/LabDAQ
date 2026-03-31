@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from PyQt5 import QtCore, QtWidgets
+
 from src.core.config.models import (
     DEFAULT_NOTIFICATION_FROM_ADDR,
     DEFAULT_NOTIFICATION_SMTP_HOST,

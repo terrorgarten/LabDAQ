@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import pytest
-
-from src.core.services.psu.control import LinearPsuController
 from src.core.services.psu.contracts import PsuControlState, PsuSessionRequest
+from src.core.services.psu.control import LinearPsuController
 
 
 def test_linear_psu_controller_advances_reference_by_ramp_rate() -> None:

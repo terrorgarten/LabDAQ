@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
-from src.core.models import ReadMode, SampleChunk
 from scatter import VoltageCurrentScatterPlugin
+from src.core.models import ReadMode, SampleChunk
 
 
 def _chunk(signal_id: str, t0: float, dt: float | None, values: list[float]) -> SampleChunk:

@@ -3,9 +3,8 @@ from __future__ import annotations
 import threading
 
 import numpy as np
-
-from src.core.services.acquisition.runtime.worker import DeviceWorker
 from src.core.models import DataSource, ReadMode, SampleBatch, SampleChunk
+from src.core.services.acquisition.runtime.worker import DeviceWorker
 from src.core.services.common.transport import StreamDataEnvelope
 
 

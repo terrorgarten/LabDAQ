@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
 import socket
+from dataclasses import dataclass
 from typing import Any, cast
 
 import pytest
-
 from src.core.services.psu.contracts import PsuSessionDevice
 from src.core.services.psu.devices import (
     AbstractPsuDevice,
@@ -21,7 +20,6 @@ from src.core.services.psu.devices import (
     probe_psu_devices,
     register_psu_device_factory,
 )
-
 
 
 class _FakeTransport:

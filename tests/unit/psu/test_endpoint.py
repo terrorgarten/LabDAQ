@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
 from src.core.services.psu.devices.sm15.endpoint import DEFAULT_SM15_PORT, parse_sm15_endpoint
 
 

@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict
 
 from PyQt5 import QtCore, QtWidgets
+
 from src.drivers.registry import get_driver_class, list_registered_drivers
 
 logger = logging.getLogger(__name__)

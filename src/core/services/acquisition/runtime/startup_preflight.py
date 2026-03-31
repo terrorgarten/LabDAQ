@@ -7,13 +7,13 @@ from typing import Any, Iterable
 
 import pyvisa
 
+from src.core.config.loader import load_system_config
+from src.core.config.models import SystemConfig
 from src.core.services.acquisition.runtime.discovery import (
     DeviceDiscoveryError,
     build_channel_settings,
     discover_devices,
 )
-from src.core.config.loader import load_system_config
-from src.core.config.models import SystemConfig
 from src.drivers.base import BaseReadDevice
 from src.drivers.session.factory import device_uses_visa
 

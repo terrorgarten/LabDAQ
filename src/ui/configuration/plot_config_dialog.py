@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict, List
 
 from PyQt5 import QtCore, QtGui, QtWidgets
+
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     setup_table_shortcuts,

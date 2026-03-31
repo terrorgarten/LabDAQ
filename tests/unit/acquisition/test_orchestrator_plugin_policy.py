@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import pytest
-
-from src.core.services.acquisition.runtime import AcquisitionOrchestrator
-from src.core.services.acquisition.runtime.bus import LocalBus
 from src.core.config.models import (
     CsvSinkConfig,
     DeviceConfig,
@@ -15,6 +12,8 @@ from src.core.config.models import (
     SystemConfig,
     UiConfig,
 )
+from src.core.services.acquisition.runtime import AcquisitionOrchestrator
+from src.core.services.acquisition.runtime.bus import LocalBus
 
 
 def _make_orchestrator() -> AcquisitionOrchestrator:

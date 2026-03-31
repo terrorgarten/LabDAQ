@@ -5,7 +5,6 @@ import logging
 from ..base import AbstractPsuDevice, PsuDeviceReadback
 from .transport import PsuCommunicationError, PsuProtocolError, PsuTransport, Sm15VisaTransport
 
-
 logger = logging.getLogger("src.core.services.psu.devices")
 
 

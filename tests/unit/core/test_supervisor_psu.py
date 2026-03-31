@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import queue as pyqueue
 import socket
 import time
-import queue as pyqueue
 
 import pytest
-
-from src.core.services.common.contracts import ServiceHeartbeat, ServiceIdentity, ServiceKind, ServiceState
+from src.core.services.common.contracts import (
+    ServiceHeartbeat,
+    ServiceIdentity,
+    ServiceKind,
+    ServiceState,
+)
 from src.core.services.common.status_publisher import publish_watchdog_heartbeat_once
 from src.core.services.common.status_snapshot import service_state
 from src.core.services.supervisor.service import SupervisorRuntime

@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from src.core.services.acquisition.runtime import run_startup_preflight
 from src.core.config.models import SystemConfig
 from src.core.models import ReadMode, SampleChunk
+from src.core.services.acquisition.runtime import run_startup_preflight
 
 
 @dataclass

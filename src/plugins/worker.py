@@ -8,8 +8,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Deque, Dict, List
 
-from src.core.services.acquisition.runtime.bus import AbstractBus, Subscription
 from src.core.contracts import DataSource, SampleBatch, SampleChunk
+from src.core.services.acquisition.runtime.bus import AbstractBus, Subscription
 from src.core.services.common.transport import build_data_topic
 from src.plugins.base import BaseSignalPlugin
 

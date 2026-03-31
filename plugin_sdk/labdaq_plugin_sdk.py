@@ -109,6 +109,8 @@ except Exception:
 try:
     from src.plugins.registry import (
         list_registered_plugins as _runtime_list_registered_plugins,
+    )
+    from src.plugins.registry import (
         register_plugin as _runtime_register_plugin,
     )
 except Exception:

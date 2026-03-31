@@ -8,6 +8,7 @@ import time
 from typing import Any, Dict, Iterable
 
 from PyQt5 import QtCore, QtWidgets
+
 from src.ui.common_controls import (
     FormattedDoubleSpinBox,
     FormattedSpinBox,

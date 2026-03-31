@@ -11,7 +11,6 @@ from typing import Any, Dict, Iterable, Mapping
 
 import numpy as np
 
-from src.core.contracts import ReadMode, SampleBatch
 from src.core.services.common.transport import StreamDataEnvelope
 from src.core.services.live_plot.aggregator import DataAggregator, create_decimator
 from src.core.services.live_plot.plot_autocenter import PlotAutoCenterController
@@ -24,8 +23,8 @@ from src.core.services.live_plot.plot_style import (
 
 try:
     import pyqtgraph as pg
-    from pyqtgraph.exporters import ImageExporter
     from PyQt5 import QtCore, QtGui, QtWidgets
+    from pyqtgraph.exporters import ImageExporter
 except ImportError as exc:  # pragma: no cover - optional dependency
     raise RuntimeError(
         "PyQtGraph UI sink requires the 'ui' extra (pip install labdaq[ui])."

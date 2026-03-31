@@ -3,7 +3,6 @@ from __future__ import annotations
 import socket
 
 import pytest
-
 import src.core.services.supervisor.service as supervisor_service
 from src.core.services.common.status_snapshot import service_reason, service_state
 from tests.integration.support import (

@@ -16,6 +16,7 @@ from src.core.services.common.contracts import (
     ServiceKind,
     ServiceState,
 )
+from src.core.services.common.status_publisher import publish_watchdog_heartbeat_once
 from src.core.services.common.status_snapshot import (
     first_service_payload,
     run_context,
@@ -24,7 +25,6 @@ from src.core.services.common.status_snapshot import (
     service_reason,
     service_state,
 )
-from src.core.services.common.status_publisher import publish_watchdog_heartbeat_once
 from src.core.services.supervisor.service import (
     ACQ_RESTART_DELAY_SCHEDULE,
     ACQ_STARTUP_HEARTBEAT_GRACE_S,

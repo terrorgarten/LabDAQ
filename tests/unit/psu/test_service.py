@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
 from src.core.services.common.contracts import ServiceState
 from src.core.services.psu.service import run_psu_service
 
