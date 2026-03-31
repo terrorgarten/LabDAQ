@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 from PyQt5 import QtCore
+from src.core.utilities.csv_verticalize import (
+    CsvVerticalizationCancelled,
+    verticalize_csv_output,
+)
 from src.core.services.common.protocol import (
     COMMAND_START_RUN,
     COMMAND_STATUS,
@@ -307,11 +312,14 @@ class AcquisitionStartThread(QtCore.QThread):
     def run(self) -> None:
         try:
             ensure_supervisor_running()
-        except SupervisorClientError:
+        except SupervisorClientError as exc:
             self.finished_signal.emit(
                 AcquisitionStartResult(
                     outcome="error",
-                    presentation=map_start_error("supervisor_unreachable"),
+                    presentation=StartErrorPresentation(
+                        title="Supervisor Error",
+                        message=str(exc),
+                    ),
                     status_message="Supervisor unavailable",
                 )
             )
@@ -426,6 +434,48 @@ class DeviceScanThread(QtCore.QThread):
             self.finished_signal.emit(devices)
         except Exception as exc:
             self.error_signal.emit(str(exc))
+
+
+class CsvVerticalizeThread(QtCore.QThread):
+    finished_signal = QtCore.pyqtSignal(str)
+    error_signal = QtCore.pyqtSignal(str)
+    progress_signal = QtCore.pyqtSignal(object)
+    cancelled_signal = QtCore.pyqtSignal()
+
+    def __init__(self, input_path: str, output_path: str):
+        super().__init__()
+        self.input_path = str(input_path)
+        self.output_path = str(output_path)
+        self._cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        try:
+            output = verticalize_csv_output(
+                self.input_path,
+                self.output_path,
+                progress_callback=self.progress_signal.emit,
+                cancel_requested=self._cancel_event.is_set,
+            )
+        except CsvVerticalizationCancelled:
+            self.cancelled_signal.emit()
+        except Exception as exc:
+            self.error_signal.emit(str(exc))
+        else:
+            self.finished_signal.emit(str(output))
+
+
+def format_eta_seconds(seconds: float | None) -> str:
+    if seconds is None:
+        return "estimating..."
+    total_seconds = max(0, int(round(seconds)))
+    minutes, secs = divmod(total_seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours > 0:
+        return f"{hours:d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
 
 
 def _build_scanned_device_entries(

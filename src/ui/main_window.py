@@ -17,9 +17,14 @@ from src.core.config.loader import load_system_config
 from src.core.config.models import DEFAULT_NOTIFICATION_SMTP_USE_STARTTLS
 from src.core.logging_config import clear_runtime_log_context, set_runtime_log_context
 from src.core.output_paths import extract_csv_output_directory, resolve_run_configs_dir
+from src.core.utilities.csv_verticalize import (
+    CsvVerticalizationProgress,
+    build_verticalized_csv_path,
+)
 from src.core.services.acquisition.runtime import DeviceScanner
 from src.core.services.common.contracts import ServiceEvent, ServiceHeartbeat
 from src.core.services.common.protocol import (
+    COMMAND_SHUTDOWN_SUPERVISOR,
     COMMAND_START_RUN,
     COMMAND_STATUS,
     COMMAND_STOP_RUN,
@@ -28,6 +33,7 @@ from src.core.services.common.protocol import (
     build_labdaq_command,
     ensure_supervisor_running,
     send_supervisor_command,
+    supervisor_is_running,
 )
 from src.core.services.common.status_snapshot import run_context, service_ready, service_state
 from src.core.services.common.status_subscriber import ServiceStatusSubscriber
@@ -35,10 +41,12 @@ from src.ui.configuration import ConfigEditorWidget
 from src.ui.main_window_helpers import (
     AcquisitionStartResult,
     AcquisitionStartThread,
+    CsvVerticalizeThread,
     DeviceScanThread,
     LogHandler,
     SupervisorBootstrapThread,
     StartErrorPresentation,
+    format_eta_seconds,
     map_start_error,
     map_start_error_response,
 )
@@ -95,6 +103,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._service_stream_degraded = False
         self._ui_log_handler: Optional[LogHandler] = None
         self._psu_window: Optional[PsuControlWindow] = None
+        self._csv_verticalize_thread: Optional[CsvVerticalizeThread] = None
+        self._csv_verticalize_progress: Optional[QtWidgets.QProgressDialog] = None
         self._lease_timer = QtCore.QTimer(self)
         self._lease_timer.setInterval(1000)
         self._lease_timer.timeout.connect(self._send_ui_lease)
@@ -237,8 +247,17 @@ class MainWindow(QtWidgets.QMainWindow):
         btn_data_folder.setMinimumHeight(36)
         btn_data_folder.setToolTip("Open the data output directory in file explorer")
 
+        btn_verticalize_csv = QtWidgets.QPushButton("Verticalize CSV")
+        btn_verticalize_csv.clicked.connect(self.open_csv_verticalize_dialog)
+        btn_verticalize_csv.setMinimumHeight(36)
+        btn_verticalize_csv.setToolTip(
+            "Convert a LabDAQ CSV into grouped per-signal timestamp/value columns."
+        )
+        self.btn_verticalize_csv = btn_verticalize_csv
+
         tools_layout.addWidget(btn_psu, 0, 0)
         tools_layout.addWidget(btn_data_folder, 0, 1)
+        tools_layout.addWidget(btn_verticalize_csv, 1, 0, 1, 2)
         tools_group.setLayout(tools_layout)
         layout.addWidget(tools_group)
 
@@ -953,10 +972,35 @@ class MainWindow(QtWidgets.QMainWindow):
         run_dir = resolve_run_configs_dir(extract_csv_output_directory(config_dict))
         run_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = run_dir / f"run_snapshot_{stamp}.yaml"
+        path = (run_dir / f"run_snapshot_{stamp}.yaml").resolve()
         with open(path, "w", encoding="utf-8") as fh:
             yaml.dump(config_dict, fh, sort_keys=False)
         return path
+
+    def _shutdown_supervisor_on_exit(self) -> bool:
+        try:
+            response = send_supervisor_command(
+                COMMAND_SHUTDOWN_SUPERVISOR,
+                timeout_s=2.0,
+            )
+        except SupervisorClientError as exc:
+            logger.info("Supervisor already unavailable during UI exit: %s", exc)
+            return True
+        if not response.get("ok"):
+            logger.warning(
+                "Supervisor shutdown request on UI exit failed: %s",
+                response.get("error"),
+            )
+            return False
+
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            QtWidgets.QApplication.processEvents()
+            if not supervisor_is_running(timeout_s=0.4):
+                return True
+            time.sleep(0.1)
+        logger.warning("Supervisor still reachable after UI exit shutdown request")
+        return False
 
     def scan_devices(self):
         if self._is_acquisition_running():
@@ -1066,6 +1110,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 )
                 event.ignore()
                 return
+        logger.info("Shutting down supervisor due to intentional UI close")
+        if not self._shutdown_supervisor_on_exit():
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Shutdown Pending",
+                "Supervisor did not confirm shutdown yet. Try again in a few seconds.",
+            )
+            event.ignore()
+            return
         subscriber = self._service_status_subscriber
         if subscriber is not None:
             subscriber.stop()
@@ -1380,6 +1433,136 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_psu_window_destroyed(self) -> None:
         self._psu_window = None
+
+    def _default_csv_browser_dir(self) -> str:
+        try:
+            config = self.config_editor.get_full_config()
+            csv_config = config.get("csv_sink", {})
+            directory = Path(str(csv_config.get("directory") or "data"))
+            if not directory.is_absolute():
+                directory = Path.cwd() / directory
+            return str(directory.resolve())
+        except Exception:
+            return str(Path.cwd())
+
+    def open_csv_verticalize_dialog(self) -> None:
+        if self._csv_verticalize_thread and self._csv_verticalize_thread.isRunning():
+            QtWidgets.QMessageBox.information(
+                self,
+                "CSV Conversion Running",
+                "A CSV verticalization job is already running.",
+            )
+            return
+
+        input_path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Select LabDAQ CSV",
+            self._default_csv_browser_dir(),
+            "CSV Files (*.csv)",
+        )
+        if not input_path:
+            return
+
+        source = Path(input_path)
+        output_path = build_verticalized_csv_path(source)
+        self._start_csv_verticalize_job(source, output_path)
+
+    def _start_csv_verticalize_job(self, input_path: Path, output_path: Path) -> None:
+        self.btn_verticalize_csv.setEnabled(False)
+        self.status_bar.showMessage(f"Preparing CSV conversion for {input_path.name}...")
+
+        progress = QtWidgets.QProgressDialog("Counting input rows...", "Cancel", 0, 1000, self)
+        progress.setWindowTitle("Verticalize CSV")
+        progress.setWindowModality(QtCore.Qt.WindowModal)
+        progress.setWindowFlags(progress.windowFlags() & ~QtCore.Qt.WindowContextHelpButtonHint)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setMinimumWidth(460)
+        progress.setValue(0)
+        progress.show()
+        self._csv_verticalize_progress = progress
+
+        thread = CsvVerticalizeThread(str(input_path), str(output_path))
+        thread.progress_signal.connect(self._on_csv_verticalize_progress)
+        thread.finished_signal.connect(self._on_csv_verticalize_finished)
+        thread.error_signal.connect(self._on_csv_verticalize_error)
+        thread.cancelled_signal.connect(self._on_csv_verticalize_cancelled)
+        progress.canceled.connect(thread.cancel)
+
+        self._csv_verticalize_thread = thread
+        thread.start()
+
+    def _on_csv_verticalize_progress(self, progress: CsvVerticalizationProgress) -> None:
+        dialog = self._csv_verticalize_progress
+        if dialog is None:
+            return
+
+        percent = max(0.0, min(100.0, progress.overall_progress * 100.0))
+        dialog.setValue(int(round(progress.overall_progress * 1000)))
+        eta_text = format_eta_seconds(progress.eta_s)
+        dialog.setLabelText(f"{progress.message}\nProgress: {percent:.1f}%   ETA: {eta_text}")
+        self.status_bar.showMessage(progress.message)
+
+    def _on_csv_verticalize_finished(self, output_path: str) -> None:
+        output = Path(output_path)
+        self._teardown_csv_verticalize_job()
+        self.status_bar.showMessage(f"CSV verticalized to {output.name}")
+        logger.info("CSV verticalization completed: %s", output)
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("CSV Conversion Complete")
+        box.setIcon(QtWidgets.QMessageBox.Information)
+        box.setText(f"Created:\n{output}")
+        open_button = box.addButton("Open", QtWidgets.QMessageBox.ActionRole)
+        box.addButton(QtWidgets.QMessageBox.Close)
+        box.exec_()
+        if box.clickedButton() is open_button:
+            self._open_file_with_default_app(output)
+
+    def _on_csv_verticalize_error(self, error_msg: str) -> None:
+        self._teardown_csv_verticalize_job()
+        self.status_bar.showMessage("CSV conversion failed")
+        logger.error("CSV verticalization failed: %s", error_msg)
+        QtWidgets.QMessageBox.critical(
+            self,
+            "CSV Conversion Failed",
+            error_msg,
+        )
+
+    def _on_csv_verticalize_cancelled(self) -> None:
+        self._teardown_csv_verticalize_job()
+        self.status_bar.showMessage("CSV conversion cancelled")
+        logger.info("CSV verticalization cancelled by user")
+
+    def _teardown_csv_verticalize_job(self) -> None:
+        if self._csv_verticalize_progress is not None:
+            self._csv_verticalize_progress.close()
+            self._csv_verticalize_progress.deleteLater()
+            self._csv_verticalize_progress = None
+        if self._csv_verticalize_thread is not None:
+            self._csv_verticalize_thread.wait(100)
+            self._csv_verticalize_thread.deleteLater()
+            self._csv_verticalize_thread = None
+        self.btn_verticalize_csv.setEnabled(True)
+
+    def _open_file_with_default_app(self, path: Path) -> None:
+        try:
+            import platform
+            import subprocess
+
+            if platform.system() == "Windows":
+                os.startfile(str(path))
+            elif platform.system() == "Darwin":
+                subprocess.run(["open", str(path)], check=False)
+            else:
+                subprocess.run(["xdg-open", str(path)], check=False)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Open Failed",
+                f"Failed to open file:\n{path}\n\n{exc}",
+            )
+            logger.error("Failed to open generated CSV %s: %s", path, exc)
 
     def open_data_folder(self):
         """Open the data folder in file explorer."""

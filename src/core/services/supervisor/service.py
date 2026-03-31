@@ -61,6 +61,7 @@ from src.core.services.psu.contracts import (
 )
 from src.core.services.common.protocol import (
     build_labdaq_command,
+    current_runtime_metadata,
     COMMAND_PING,
     COMMAND_PSU_CONTROL,
     COMMAND_RESTART_UI,
@@ -547,6 +548,7 @@ class SupervisorRuntime:
     def status_snapshot(self) -> dict[str, Any]:
         with self._lock:
             now_s = time.time()
+            runtime_payload = current_runtime_metadata()
             service_payloads = [
                 item.to_payload() for item in self._build_services_locked(now_s=now_s)
             ]
@@ -647,6 +649,7 @@ class SupervisorRuntime:
             }
             return {
                 "schema_version": SUPERVISOR_STATUS_SCHEMA_VERSION,
+                "runtime": runtime_payload,
                 "run": run_payload,
                 "ui": ui_payload,
                 "observability": observability_payload,
